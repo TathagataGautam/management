@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Plus,
   Search,
@@ -23,12 +23,13 @@ import {
   downloadFile,
   formatDate,
   formatINR,
+  formatMonthLabel,
   initials,
   todayISO,
   toCSV,
   whatsappUrl,
 } from "../lib/utils";
-import type { Batch, Student } from "../lib/types";
+import type { Batch, FeePayment, Student } from "../lib/types";
 import {
   Button,
   Card,
@@ -47,7 +48,8 @@ import {
 export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const { students, batches, profile, isManager, isAdmin, hasRight, logoSrc, refreshCore } =
     useAppData();
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
+  const hi = lang === "hi";
   const { toast } = useToast();
 
   const [tab, setTab] = useState(initialSub === "batches" ? "batches" : "students");
@@ -61,6 +63,100 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const [editBatch, setEditBatch] = useState<Partial<Batch> | null>(null);
   const [docStudent, setDocStudent] = useState<{ s: Student; type: "id" | "letter" } | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Student profile sheet (opens on tapping the name)
+  const [profileStudent, setProfileStudent] = useState<Student | null>(null);
+  const [profilePayments, setProfilePayments] = useState<FeePayment[]>([]);
+  const [profileAttendance, setProfileAttendance] = useState<
+    Array<{ date: string; status: string }>
+  >([]);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    if (!profileStudent) return;
+    setProfileLoading(true);
+    setProfileError(null);
+    setProfilePayments([]);
+    setProfileAttendance([]);
+    (async () => {
+      const [payRes, attRes] = await Promise.all([
+        sb
+          .from("fees_payments")
+          .select("*")
+          .eq("student_id", profileStudent.id)
+          .is("deleted_at", null)
+          .order("month", { ascending: false }),
+        sb
+          .from("attendance")
+          .select("date,status")
+          .eq("student_id", profileStudent.id)
+          .is("deleted_at", null)
+          .order("date", { ascending: false }),
+      ]);
+      if (!alive) return;
+      const errors = [payRes.error, attRes.error].filter(Boolean);
+      if (errors.length > 0) {
+        setProfileError(
+          hi
+            ? `जानकारी लोड नहीं हो सकी: ${errors.map((e) => e?.message).join("; ")}`
+            : `Could not load details: ${errors.map((e) => e?.message).join("; ")}`
+        );
+      }
+      setProfilePayments((payRes.data as FeePayment[]) || []);
+      setProfileAttendance(attRes.data || []);
+      setProfileLoading(false);
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profileStudent]);
+
+  const profileFees = useMemo(() => {
+    const byMonth = new Map<string, { due: number; carried: number; paid: number }>();
+    profilePayments.forEach((p) => {
+      const m = (p.month || "").slice(0, 7);
+      const row = byMonth.get(m) || { due: 0, carried: 0, paid: 0 };
+      row.due = Math.max(row.due, Number(p.amount_due || 0));
+      row.carried = Math.max(row.carried, Number(p.previous_balance || 0));
+      row.paid += Number(p.amount_paid || 0);
+      byMonth.set(m, row);
+    });
+    let owed = 0;
+    let paid = 0;
+    byMonth.forEach((r) => {
+      owed += Math.max(0, r.due - r.carried);
+      paid += r.paid;
+    });
+    return { paid, balance: Math.max(0, owed - paid) };
+  }, [profilePayments]);
+
+  const profileAtt = useMemo(() => {
+    const total = profileAttendance.length;
+    const present = profileAttendance.filter((a) => a.status === "present").length;
+    const absent = profileAttendance.filter((a) => a.status === "absent").length;
+    const leave = profileAttendance.filter((a) => a.status === "leave").length;
+    const thisMonth = todayISO().slice(0, 7);
+    const monthRows = profileAttendance.filter(
+      (a) => (a.date || "").slice(0, 7) === thisMonth
+    );
+    const monthPresent = monthRows.filter((a) => a.status === "present").length;
+    return {
+      total,
+      present,
+      absent,
+      leave,
+      pct: total > 0 ? Math.round((present / total) * 100) : null,
+      monthTotal: monthRows.length,
+      monthPresent,
+      monthPct:
+        monthRows.length > 0
+          ? Math.round((monthPresent / monthRows.length) * 100)
+          : null,
+    };
+  }, [profileAttendance]);
 
   const canAdd = isManager || hasRight("admission");
 
@@ -349,9 +445,13 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                                 </div>
                               )}
                               <div className="min-w-0">
-                                <div className="font-medium text-slate-900 dark:text-white truncate">
+                                <button
+                                  type="button"
+                                  onClick={() => setProfileStudent(s)}
+                                  className="font-medium text-slate-900 dark:text-white truncate text-left cursor-pointer hover:underline"
+                                >
                                   {s.name}
-                                </div>
+                                </button>
                                 <div className="text-[11px] text-slate-500 font-mono tabular-nums">
                                   {s.admission_no || "No ID"}
                                 </div>
@@ -458,9 +558,13 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                             {initials(s.name)}
                           </div>
                           <div className="min-w-0">
-                            <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                            <button
+                              type="button"
+                              onClick={() => setProfileStudent(s)}
+                              className="text-sm font-semibold text-slate-900 dark:text-white truncate text-left cursor-pointer"
+                            >
                               {s.name}
-                            </div>
+                            </button>
                             <div className="text-xs text-slate-500 truncate tabular-nums">
                               {[batch?.name, s.admission_no, s.mobile]
                                 .filter(Boolean)
@@ -738,6 +842,255 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             </Field>
           </form>
         )}
+      </Sheet>
+
+      {/* Student Profile Sheet */}
+      <Sheet
+        open={!!profileStudent}
+        onClose={() => setProfileStudent(null)}
+        title={hi ? "विद्यार्थी प्रोफ़ाइल" : "Student Profile"}
+        subtitle={profileStudent?.admission_no || undefined}
+        size="lg"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setProfileStudent(null)}>
+              {t("close")}
+            </Button>
+            {profileStudent && isManager && (
+              <Button
+                onClick={() => {
+                  setEditStudent(profileStudent);
+                  setProfileStudent(null);
+                }}
+              >
+                <Edit3 size={14} /> {hi ? "बदलें" : "Edit"}
+              </Button>
+            )}
+          </>
+        }
+      >
+        {profileStudent &&
+          (() => {
+            const s = profileStudent;
+            const batch = batchMap.get(s.batch_id || "");
+            const fee = Number(
+              s.fee_amount ?? batch?.monthly_fee ?? batch?.fee_amount ?? 0
+            );
+            const mobile = s.mobile || s.father_mobile || s.mother_mobile;
+            const chips = Array.from(
+              new Set([batch?.name, s.class_name].filter(Boolean) as string[])
+            );
+            const info: Array<[string, string]> = (
+              [
+                [hi ? "प्रवेश क्रमांक" : "Admission No.", s.admission_no],
+                [
+                  hi ? "प्रवेश तिथि" : "Admission Date",
+                  s.admission_date ? formatDate(s.admission_date, lang) : null,
+                ],
+                [hi ? "पिता का नाम" : "Father's Name", s.father_name || s.parent_name],
+                [hi ? "माता का नाम" : "Mother's Name", s.mother_name],
+                [hi ? "मोबाइल" : "Mobile", s.mobile],
+                [hi ? "पिता का मोबाइल" : "Father's Mobile", s.father_mobile],
+                [hi ? "माता का मोबाइल" : "Mother's Mobile", s.mother_mobile],
+                [
+                  hi ? "जन्म तिथि" : "Date of Birth",
+                  s.dob ? formatDate(s.dob, lang) : null,
+                ],
+                [hi ? "लिंग" : "Gender", s.gender],
+                [hi ? "वर्ग" : "Category", s.category],
+                [hi ? "धर्म" : "Religion", s.religion],
+                [hi ? "पता" : "Address", s.address],
+                [
+                  hi ? "मासिक फीस" : "Monthly Fee",
+                  fee > 0
+                    ? `${formatINR(Math.max(0, fee - Number(s.discount || 0)))}${
+                        Number(s.discount || 0) > 0
+                          ? ` (${hi ? "छूट" : "Discount"} ${formatINR(s.discount)})`
+                          : ""
+                      }`
+                    : null,
+                ],
+              ] as Array<[string, string | null | undefined]>
+            ).filter(([, v]) => !!v) as Array<[string, string]>;
+            return (
+              <div className="space-y-4">
+                <div className="flex items-center gap-3">
+                  {s.photo_url ? (
+                    <img
+                      src={s.photo_url}
+                      alt={s.name}
+                      className="w-14 h-14 rounded-xl object-cover shrink-0"
+                    />
+                  ) : (
+                    <div className="w-14 h-14 rounded-xl bg-navy-50 dark:bg-navy-800 text-navy-800 dark:text-gold-400 text-base font-bold flex items-center justify-center shrink-0">
+                      {initials(s.name)}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-lg font-bold text-slate-900 dark:text-white truncate">
+                      {s.name}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      {chips.map((chip) => (
+                        <span
+                          key={chip}
+                          className="text-xs font-medium px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                        >
+                          {chip}
+                        </span>
+                      ))}
+                      <StatusText tone={s.active ? "success" : "danger"}>
+                        {s.active
+                          ? hi
+                            ? "सक्रिय"
+                            : "Active"
+                          : hi
+                            ? "निष्क्रिय"
+                            : "Inactive"}
+                      </StatusText>
+                    </div>
+                  </div>
+                </div>
+
+                {mobile && (
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={`tel:${mobile}`}
+                      className="min-h-[42px] px-4 rounded-lg bg-navy-900 text-white text-sm font-medium inline-flex items-center gap-1.5"
+                    >
+                      <Phone size={15} /> {hi ? "कॉल कीजिए" : "Call"} · {mobile}
+                    </a>
+                    <a
+                      href={whatsappUrl(
+                        mobile,
+                        hi
+                          ? `नमस्ते, तथागत PSC अकादमी से ${s.name} के संबंध में संदेश है।`
+                          : `Hello, this is Tathagata PSC Academy regarding ${s.name}.`
+                      )}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="min-h-[42px] px-4 rounded-lg bg-emerald-700 text-white text-sm font-medium inline-flex items-center gap-1.5"
+                    >
+                      <MessageCircle size={15} /> WhatsApp
+                    </a>
+                  </div>
+                )}
+
+                {profileError && (
+                  <p className="text-sm text-rose-700 dark:text-rose-400">{profileError}</p>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47]">
+                    <div className="text-[11px] text-slate-500">
+                      {hi ? "फीस जमा (कुल)" : "Fees Paid (Total)"}
+                    </div>
+                    <div className="font-mono font-bold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
+                      {profileLoading ? "…" : formatINR(profileFees.paid)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47]">
+                    <div className="text-[11px] text-slate-500">
+                      {hi ? "फीस बकाया" : "Fees Balance"}
+                    </div>
+                    <div className="font-mono font-bold text-rose-700 dark:text-rose-400 tabular-nums mt-0.5">
+                      {profileLoading ? "…" : formatINR(profileFees.balance)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47]">
+                    <div className="text-[11px] text-slate-500">
+                      {hi ? "उपस्थिति (कुल)" : "Attendance (Overall)"}
+                    </div>
+                    <div className="font-mono font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                      {profileLoading
+                        ? "…"
+                        : profileAtt.pct === null
+                          ? "—"
+                          : `${profileAtt.pct}%`}
+                    </div>
+                    <div className="text-[11px] text-slate-500 tabular-nums">
+                      {hi
+                        ? `${profileAtt.present}/${profileAtt.total} दिन`
+                        : `${profileAtt.present}/${profileAtt.total} days`}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47]">
+                    <div className="text-[11px] text-slate-500">
+                      {hi ? "उपस्थिति (इस महीने)" : "Attendance (This Month)"}
+                    </div>
+                    <div className="font-mono font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                      {profileLoading
+                        ? "…"
+                        : profileAtt.monthPct === null
+                          ? "—"
+                          : `${profileAtt.monthPct}%`}
+                    </div>
+                    <div className="text-[11px] text-slate-500 tabular-nums">
+                      {hi
+                        ? `${profileAtt.monthPresent}/${profileAtt.monthTotal} दिन · अनुपस्थित ${profileAtt.absent} · अवकाश ${profileAtt.leave}`
+                        : `${profileAtt.monthPresent}/${profileAtt.monthTotal} days · Absent ${profileAtt.absent} · Leave ${profileAtt.leave}`}
+                    </div>
+                  </div>
+                </div>
+
+                {info.length > 0 && (
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-2">
+                      {hi ? "जानकारी" : "Details"}
+                    </h3>
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                      {info.map(([label, value]) => (
+                        <div key={label} className="flex justify-between gap-3">
+                          <dt className="text-slate-500 shrink-0">{label}</dt>
+                          <dd className="text-slate-900 dark:text-white text-right break-words">
+                            {value}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                )}
+
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-2">
+                    {hi ? "हाल की फीस जमा" : "Recent Fee Payments"}
+                  </h3>
+                  {profileLoading ? (
+                    <p className="text-sm text-slate-500">{t("loading")}</p>
+                  ) : profilePayments.length === 0 ? (
+                    <p className="text-sm text-slate-500">
+                      {hi
+                        ? "अभी कोई फीस जमा दर्ज नहीं है।"
+                        : "No fee payments recorded yet."}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                      {profilePayments.slice(0, 6).map((p) => (
+                        <div
+                          key={p.id}
+                          className="py-2 flex items-center justify-between gap-3 text-sm"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-slate-900 dark:text-white">
+                              {formatMonthLabel(p.month, lang)}
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                              {[p.receipt_no, formatDate(p.paid_on, lang)]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </div>
+                          </div>
+                          <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
+                            {formatINR(p.amount_paid)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
       </Sheet>
 
       {/* Printable ID Card / Admission Letter Sheet */}
