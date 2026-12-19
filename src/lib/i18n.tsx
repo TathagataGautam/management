@@ -115,6 +115,7 @@ interface I18nValue {
   setLang: (l: Lang) => void;
   toggleLang: () => void;
   t: (key: string, fallback?: string) => string;
+  tx: (en: string, hi: string) => string;
 }
 
 const I18nContext = createContext<I18nValue>({
@@ -122,6 +123,7 @@ const I18nContext = createContext<I18nValue>({
   setLang: () => {},
   toggleLang: () => {},
   t: (k, f) => f || DICT[k]?.[0] || k,
+  tx: (en) => en,
 });
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -155,8 +157,10 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [lang]
   );
 
+  const tx = useCallback((en: string, hi: string) => (lang === "hi" ? hi : en), [lang]);
+
   return (
-    <I18nContext.Provider value={{ lang, setLang, toggleLang, t }}>
+    <I18nContext.Provider value={{ lang, setLang, toggleLang, t, tx }}>
       {children}
     </I18nContext.Provider>
   );

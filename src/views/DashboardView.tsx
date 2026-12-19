@@ -46,6 +46,7 @@ import {
   TableSkeleton,
   useToast,
 } from "../components/ui/Primitives";
+import EmployeeDashboardView from "./EmployeeDashboardView";
 
 // Janmadin SMS template: Settings se app_settings.birthday_sms_template
 // me badla ja sakta hai. {naam} ki jagah poora naam, jaise likha hai,
@@ -468,6 +469,12 @@ export const DashboardView: React.FC<{
       setSendingBirthdayKey(null);
     }
   };
+
+  // Teacher/staff ko unka apna dashboard (web wale system se laya gaya):
+  // apni haaziri, batch, chhutti, notice aur aane wale test.
+  if (profile?.role === "teacher" || profile?.role === "staff") {
+    return <EmployeeDashboardView onNavigate={onNavigate} />;
+  }
 
   return (
     <div className="space-y-5">

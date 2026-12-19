@@ -17,8 +17,8 @@ export default defineConfig({
       ],
       manifest: {
         id: "./",
-        name: "Tathagata PSC Academy Management",
-        short_name: "TPA Manage",
+        name: "तथागत PSC Academy",
+        short_name: "तथागत PSC",
         description:
           "Academy, student, attendance, fees, library, staff, and accounts management for Tathagata PSC Academy.",
         theme_color: "#0B1F3A",
