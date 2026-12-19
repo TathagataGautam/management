@@ -12,6 +12,7 @@ import {
   Link2Off,
   RefreshCw,
   TriangleAlert,
+  Undo2,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -25,11 +26,15 @@ import {
   toCSV,
 } from "../lib/utils";
 import type { ActivityLog, Profile, Role } from "../lib/types";
+import { checkUndo, undoActivity, undoBlockLabel } from "../lib/undo";
+import { logActivity } from "../lib/activity";
+import { invalidateCache } from "../lib/cache";
 import {
   Button,
   Card,
   EmptyState,
   Field,
+  Input,
   SectionHeader,
   SegmentedTabs,
   Select,
@@ -37,6 +42,7 @@ import {
   Textarea,
   useToast,
 } from "../components/ui/Primitives";
+import { UpiSettingsSection } from "./UpiSettingsSection";
 
 // Janmadin SMS template app_settings.birthday_sms_template me save hota
 // hai; Dashboard par button dabane par hi SMS queue me jata hai
@@ -100,6 +106,33 @@ const BACKUP_CONFLICT: Record<string, string> = {
   profile_batches: "profile_id,batch_id",
   profile_rights: "profile_id,right_name",
 };
+// Ek-ek suchi ki CSV (sirf Admin): pramukh suchiyan aur report.
+// sms_queue / parent_links jaan-boojh kar nahi hain — unme mobile
+// number, sandesh aur link ke hash hote hain.
+const CSV_TABLES: Array<{ table: string; en: string; hi: string }> = [
+  { table: "students", en: "Students", hi: "विद्यार्थी" },
+  { table: "batches", en: "Batches", hi: "बैच" },
+  { table: "attendance", en: "Student attendance", hi: "विद्यार्थी उपस्थिति" },
+  { table: "fees_payments", en: "Fee receipts", hi: "फीस रसीदें" },
+  { table: "fee_installments", en: "Fee instalments", hi: "फीस किस्तें" },
+  { table: "online_payment_requests", en: "Online payments", hi: "ऑनलाइन भुगतान" },
+  { table: "teachers", en: "Teachers", hi: "शिक्षक" },
+  { table: "staff", en: "Staff", hi: "स्टाफ" },
+  { table: "staff_payments", en: "Salary payments", hi: "वेतन भुगतान" },
+  { table: "library_members", en: "Library members", hi: "लाइब्रेरी सदस्य" },
+  { table: "library_payments", en: "Library receipts", hi: "लाइब्रेरी रसीदें" },
+  { table: "books", en: "Books", hi: "पुस्तकें" },
+  { table: "book_issues", en: "Book issues", hi: "पुस्तक निर्गम" },
+  { table: "enquiries", en: "Enquiries", hi: "पूछताछ" },
+  { table: "notices", en: "Notices", hi: "सूचनाएँ" },
+  { table: "inventory_items", en: "Inventory", hi: "सामान सूची" },
+  { table: "income_entries", en: "Income", hi: "आय" },
+  { table: "expenses", en: "Expenses", hi: "व्यय" },
+  { table: "tests", en: "Tests", hi: "परीक्षाएँ" },
+  { table: "timetable", en: "Timetable", hi: "समय-सारणी" },
+  { table: "activity_log", en: "Activity log", hi: "गतिविधि विवरण" },
+];
+const LOG_PAGE = 100;
 const EXPORT_PAGE = 1000; // Supabase ek baar me itne hi record deta hai
 const RESTORE_CHUNK = 500;
 
@@ -166,17 +199,70 @@ const SMS_KIND_LABELS: Record<string, [string, string]> = {
 const smsCountOf = (message: string) =>
   Math.max(1, Math.ceil((message || "").length / SMS_CHAR_LIMIT));
 
-export const SettingsView: React.FC = () => {
-  const { profile, isAdmin, isManager, logoSrc, refreshCore, settings, students, teachers, staff } =
-    useAppData();
+type RightName = "library_manage" | "library_attendance" | "admission";
+const RIGHT_NAMES: RightName[] = [
+  "library_manage",
+  "library_attendance",
+  "admission",
+];
+
+export const SettingsView: React.FC<{ initialSub?: string }> = ({
+  initialSub,
+}) => {
+  const {
+    profile,
+    isAdmin,
+    isManager,
+    logoSrc,
+    refreshCore,
+    settings,
+    students,
+    teachers,
+    staff,
+    batches,
+  } = useAppData();
   const { lang } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
 
   // Backup sirf Admin ko hai; Principal SMS screen se shuru karega.
-  const [tab, setTab] = useState(isAdmin ? "backup" : "sms");
+  // Notification/search se aane par seedha wahi tab khulta hai
+  // (jaise #/settings/sms ya #/settings/history).
+  const allowedTab = (sub?: string): string | null => {
+    if (!sub) return null;
+    if (sub === "history") return "history";
+    if (sub === "sms" && isManager) return "sms";
+    if (["backup", "rights", "brand", "birthday"].includes(sub) && isAdmin)
+      return sub;
+    return null;
+  };
+  const [tab, setTab] = useState(
+    allowedTab(initialSub) || (isAdmin ? "backup" : "sms")
+  );
+  useEffect(() => {
+    const next = allowedTab(initialSub);
+    if (next) setTab(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSub]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  // Har profile ke batch tick (profile_batches) aur adhikar tick
+  // (profile_rights). Base = database se aayi sthiti; Save par sirf
+  // badla hua hissa (joda/hataya) database me jata hai, poori suchi
+  // mita kar dobara nahi likhi jati.
+  const [profileBatches, setProfileBatches] = useState<Record<string, string[]>>({});
+  const [profileBatchesBase, setProfileBatchesBase] = useState<Record<string, string[]>>({});
+  const [profileRights, setProfileRights] = useState<Record<string, string[]>>({});
+  const [profileRightsBase, setProfileRightsBase] = useState<Record<string, string[]>>({});
+  const [rightsLoaded, setRightsLoaded] = useState(false);
+  const [rightsError, setRightsError] = useState<string | null>(null);
+  const [savingAccessId, setSavingAccessId] = useState<string | null>(null);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
+  const [logsHasMore, setLogsHasMore] = useState(false);
+  const [logsLoadingMore, setLogsLoadingMore] = useState(false);
+  const [logQuery, setLogQuery] = useState("");
+  const [logAction, setLogAction] = useState("all");
+  const [undoConfirmId, setUndoConfirmId] = useState<string | null>(null);
+  const [undoingId, setUndoingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [importPreview, setImportPreview] = useState<{
     table: string;
@@ -267,14 +353,50 @@ export const SettingsView: React.FC = () => {
   };
 
   const loadAdminData = useCallback(async () => {
-    const [pRes, lRes] = await Promise.all([
+    const [pRes, pbRes, prRes, lRes] = await Promise.all([
       isAdmin
         ? sb.from("profiles").select("*").order("created_at", { ascending: false })
-        : Promise.resolve({ data: [] }),
-      sb.from("activity_log").select("*").order("created_at", { ascending: false }).limit(50),
+        : Promise.resolve({ data: [], error: null }),
+      isAdmin
+        ? sb.from("profile_batches").select("profile_id,batch_id")
+        : Promise.resolve({ data: [], error: null }),
+      isAdmin
+        ? sb.from("profile_rights").select("profile_id,right_name")
+        : Promise.resolve({ data: [], error: null }),
+      sb.from("activity_log").select("*").order("created_at", { ascending: false }).limit(LOG_PAGE),
     ]);
     setProfiles((pRes.data as Profile[]) || []);
     setLogs((lRes.data as ActivityLog[]) || []);
+    setLogsHasMore(((lRes.data as ActivityLog[]) || []).length >= LOG_PAGE);
+    if (!isAdmin) return;
+    const accessError = pbRes.error || prRes.error;
+    if (accessError) {
+      // Tick load na hon to Save band rahega, warna khali suchi
+      // save hokar purane adhikar mit sakte hain.
+      setRightsLoaded(false);
+      setRightsError(accessError.message);
+      return;
+    }
+    const batchMap: Record<string, string[]> = {};
+    for (const row of (pbRes.data || []) as Array<{
+      profile_id: string;
+      batch_id: string;
+    }>) {
+      (batchMap[row.profile_id] ||= []).push(row.batch_id);
+    }
+    const rightMap: Record<string, string[]> = {};
+    for (const row of (prRes.data || []) as Array<{
+      profile_id: string;
+      right_name: string;
+    }>) {
+      (rightMap[row.profile_id] ||= []).push(row.right_name);
+    }
+    setProfileBatches(batchMap);
+    setProfileBatchesBase(batchMap);
+    setProfileRights(rightMap);
+    setProfileRightsBase(rightMap);
+    setRightsError(null);
+    setRightsLoaded(true);
   }, [isAdmin]);
 
   useEffect(() => {
@@ -764,6 +886,112 @@ export const SettingsView: React.FC = () => {
     await loadAdminData();
   };
 
+  const toggleInMap = (
+    setter: React.Dispatch<React.SetStateAction<Record<string, string[]>>>,
+    profileId: string,
+    value: string,
+    on: boolean
+  ) =>
+    setter((prev) => {
+      const cur = prev[profileId] || [];
+      const next = on
+        ? cur.includes(value)
+          ? cur
+          : [...cur, value]
+        : cur.filter((v) => v !== value);
+      return { ...prev, [profileId]: next };
+    });
+
+  const accessDirty = (profileId: string): boolean => {
+    const same = (a: string[] = [], b: string[] = []) =>
+      a.length === b.length && a.every((v) => b.includes(v));
+    return (
+      !same(profileBatches[profileId], profileBatchesBase[profileId]) ||
+      !same(profileRights[profileId], profileRightsBase[profileId])
+    );
+  };
+
+  const rightLabel = (right: RightName): string => {
+    const labels: Record<RightName, [string, string]> = {
+      library_manage: ["Library management", "लाइब्रेरी प्रबंधन"],
+      library_attendance: ["Library attendance", "लाइब्रेरी उपस्थिति"],
+      admission: ["New admission", "नया प्रवेश"],
+    };
+    return hi ? labels[right][1] : labels[right][0];
+  };
+
+  // Tick Save: pehle naye tick jodiye, phir hataye hue mitaiye —
+  // beech me galti ho to purane adhikar bane rahenge, aur screen
+  // database ki asal sthiti se phir mil jayegi.
+  const saveProfileAccess = async (p: Profile) => {
+    if (!isAdmin || !rightsLoaded || savingAccessId) return;
+    const nextBatches = profileBatches[p.id] || [];
+    const baseBatches = profileBatchesBase[p.id] || [];
+    const nextRights = profileRights[p.id] || [];
+    const baseRights = profileRightsBase[p.id] || [];
+    const addBatches = nextBatches.filter((id) => !baseBatches.includes(id));
+    const removeBatches = baseBatches.filter((id) => !nextBatches.includes(id));
+    const addRights = nextRights.filter((r) => !baseRights.includes(r));
+    const removeRights = baseRights.filter((r) => !nextRights.includes(r));
+    setSavingAccessId(p.id);
+    try {
+      if (addBatches.length > 0) {
+        const { error } = await sb
+          .from("profile_batches")
+          .upsert(
+            addBatches.map((batch_id) => ({ profile_id: p.id, batch_id })),
+            { onConflict: "profile_id,batch_id", ignoreDuplicates: true }
+          );
+        if (error) throw error;
+      }
+      if (addRights.length > 0) {
+        const { error } = await sb
+          .from("profile_rights")
+          .upsert(
+            addRights.map((right_name) => ({ profile_id: p.id, right_name })),
+            { onConflict: "profile_id,right_name", ignoreDuplicates: true }
+          );
+        if (error) throw error;
+      }
+      if (removeBatches.length > 0) {
+        const { error } = await sb
+          .from("profile_batches")
+          .delete()
+          .eq("profile_id", p.id)
+          .in("batch_id", removeBatches);
+        if (error) throw error;
+      }
+      if (removeRights.length > 0) {
+        const { error } = await sb
+          .from("profile_rights")
+          .delete()
+          .eq("profile_id", p.id)
+          .in("right_name", removeRights);
+        if (error) throw error;
+      }
+      setProfileBatchesBase((prev) => ({ ...prev, [p.id]: nextBatches }));
+      setProfileRightsBase((prev) => ({ ...prev, [p.id]: nextRights }));
+      toast(
+        hi
+          ? `${p.name} के बैच और अधिकार सहेज दिए गए हैं।`
+          : `Batches and rights saved for ${p.name}.`,
+        { tone: "success" }
+      );
+      if (p.id === profile?.id) await refreshCore(true);
+    } catch (err) {
+      toast(
+        (hi
+          ? "अधिकार सहेजे नहीं जा सके: "
+          : "Could not save the rights: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
+      await loadAdminData();
+    } finally {
+      setSavingAccessId(null);
+    }
+  };
+
   const handleLogoUpload = async (file: File) => {
     try {
       const { dataUrl } = await compressImage(file, 360, 0.85);
@@ -799,6 +1027,102 @@ export const SettingsView: React.FC = () => {
       student: "विद्यार्थी",
     };
     return labels[role] || role;
+  };
+
+
+  // ---- Gatividhi vivaran: khoj, chhaant, CSV, undo ----
+  const logActions = Array.from(new Set(logs.map((l) => l.action))).sort();
+  const filteredLogs = logs.filter((l) => {
+    if (logAction !== "all" && l.action !== logAction) return false;
+    const q = logQuery.trim().toLowerCase();
+    if (!q) return true;
+    return [l.description, l.actor_name, l.action, l.table_name]
+      .filter(Boolean)
+      .some((v) => String(v).toLowerCase().includes(q));
+  });
+
+  const loadMoreLogs = async () => {
+    if (logsLoadingMore) return;
+    setLogsLoadingMore(true);
+    try {
+      const { data, error } = await sb
+        .from("activity_log")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .range(logs.length, logs.length + LOG_PAGE - 1);
+      if (error) throw error;
+      const rows = (data as ActivityLog[]) || [];
+      setLogs((prev) => [...prev, ...rows]);
+      setLogsHasMore(rows.length >= LOG_PAGE);
+    } catch (err) {
+      toast(
+        (hi ? "और गतिविधियाँ लोड नहीं हो सकीं: " : "Could not load more activity: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
+    } finally {
+      setLogsLoadingMore(false);
+    }
+  };
+
+  const exportLogsCSV = () => {
+    if (!filteredLogs.length)
+      return toast(
+        hi ? "डाउनलोड के लिए कोई गतिविधि नहीं है।" : "No activity to download."
+      );
+    downloadFile(
+      `activity-log-${todayISO()}.csv`,
+      toCSV(
+        filteredLogs.map((l) => ({
+          date_time: l.created_at,
+          actor: l.actor_name || "",
+          action: l.action,
+          table: l.table_name || "",
+          record_id: l.record_id || "",
+          description: l.description || "",
+          undone: l.undone ? "yes" : "no",
+          has_before_data: l.before_data ? "yes" : "no",
+        }))
+      )
+    );
+  };
+
+  // Undo sirf Admin ko, aur sirf tab jab before_data surakshit ho
+  // (lib/undo.ts ke niyam). Do baar tap: pehle pushti, phir undo.
+  const handleUndo = async (log: ActivityLog) => {
+    if (undoingId) return;
+    setUndoingId(log.id);
+    try {
+      const { currentBeforeUndo } = await undoActivity(log);
+      await logActivity({
+        actor: profile,
+        action: "restore",
+        tableName: log.table_name || "",
+        recordId: log.record_id,
+        description: `Undo: ${log.description || `${log.action} ${log.table_name}`}`,
+        beforeData: currentBeforeUndo,
+      });
+      setLogs((prev) =>
+        prev.map((l) => (l.id === log.id ? { ...l, undone: true } : l))
+      );
+      setUndoConfirmId(null);
+      invalidateCache("dash:");
+      await refreshCore(true);
+      toast(
+        hi
+          ? "रिकॉर्ड पहले जैसी स्थिति में वापस रख दिया गया है।"
+          : "The record has been put back as it was.",
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        (hi ? "वापस नहीं लिया जा सका: " : "Could not undo: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
+    } finally {
+      setUndoingId(null);
+    }
   };
 
   const importTotal = importPreview
@@ -853,6 +1177,15 @@ export const SettingsView: React.FC = () => {
                 },
               ]
             : []),
+          // Online UPI settings — alag section, sirf Admin
+          ...(isAdmin
+            ? [
+                {
+                  id: "upi",
+                  label: hi ? "ऑनलाइन UPI" : "Online UPI",
+                },
+              ]
+            : []),
           {
             id: "history",
             label: hi ? "गतिविधि विवरण" : "Activity Log",
@@ -894,25 +1227,22 @@ export const SettingsView: React.FC = () => {
                     : "Export a single table (CSV)"}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {[
-                    "students",
-                    "batches",
-                    "fees_payments",
-                    "attendance",
-                    "teachers",
-                    "staff",
-                    "library_members",
-                    "expenses",
-                  ].map((tbl) => (
+                  {CSV_TABLES.map((item) => (
                     <Button
-                      key={tbl}
+                      key={item.table}
                       size="sm"
                       variant="secondary"
-                      onClick={() => exportTableCSV(tbl)}
+                      disabled={busy}
+                      onClick={() => exportTableCSV(item.table)}
                     >
-                      {tbl}
+                      <Download size={13} /> {hi ? item.hi : item.en}
                     </Button>
                   ))}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-2">
+                  {hi
+                    ? "SMS सूची और अभिभावक लिंक CSV में नहीं दिए जाते — उनमें मोबाइल नंबर और लिंक की जानकारी होती है।"
+                    : "The SMS list and parent links are not given as CSV — they hold mobile numbers and link details."}
                 </div>
               </div>
             </div>
@@ -1322,58 +1652,175 @@ export const SettingsView: React.FC = () => {
             title={hi ? "उपयोगकर्ता और अधिकार" : "Users & Access Control"}
             subtitle={
               hi
-                ? "भूमिका और लॉगिन चालू/बंद करना यहाँ से होता है।"
-                : "Manage roles and active login status."
+                ? "भूमिका, लॉगिन चालू/बंद, बैच और अधिकार यहाँ से तय होते हैं। Admin और Principal को सभी बैच अपने आप मिलते हैं — बैच के टिक शिक्षक/स्टाफ के लिए हैं। टिक बदलकर सहेजिए दबाइए।"
+                : "Roles, active login, batches and rights are set here. Admin and Principal get every batch automatically — batch ticks are for teachers/staff. Change the ticks, then press Save."
             }
           />
+          {rightsError && (
+            <div className="mb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-200 text-sm">
+              <span className="break-words">
+                {(hi
+                  ? "बैच और अधिकार की सूची नहीं खुल सकी, इसलिए टिक सहेजना बंद है: "
+                  : "The batch and rights list could not be loaded, so saving ticks is off: ") +
+                  rightsError}
+              </span>
+              <Button size="sm" variant="secondary" onClick={loadAdminData}>
+                <RefreshCw size={13} /> {hi ? "फिर से देखिए" : "Try again"}
+              </Button>
+            </div>
+          )}
           <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
             {profiles.map((p) => (
-              <div
-                key={p.id}
-                className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-              >
-                <div>
-                  <div className="text-sm font-medium text-slate-900 dark:text-white">
-                    {p.name}
+              <div key={p.id} className="py-3.5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div>
+                    <div className="text-sm font-medium text-slate-900 dark:text-white">
+                      {p.name}
+                      {!p.active && (
+                        <span className="ml-2">
+                          <StatusText tone="danger">
+                            {hi ? "बंद है" : "Disabled"}
+                          </StatusText>
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-500">{p.email || p.id}</div>
                   </div>
-                  <div className="text-xs text-slate-500">{p.email || p.id}</div>
+                  <div className="flex items-center gap-2">
+                    <Select
+                      disabled={p.id === profile?.id}
+                      value={p.role}
+                      onChange={(e) =>
+                        updateUserRole(p, e.target.value as Role, p.active)
+                      }
+                      className="w-36"
+                    >
+                      <option value="admin">{roleLabel("admin")}</option>
+                      <option value="principal">{roleLabel("principal")}</option>
+                      <option value="teacher">{roleLabel("teacher")}</option>
+                      <option value="staff">{roleLabel("staff")}</option>
+                      <option value="student">{roleLabel("student")}</option>
+                    </Select>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={p.id === profile?.id}
+                      onClick={() => updateUserRole(p, p.role, !p.active)}
+                    >
+                      <Shield size={13} />{" "}
+                      {p.active
+                        ? hi
+                          ? "बंद कीजिए"
+                          : "Disable"
+                        : hi
+                          ? "चालू कीजिए"
+                          : "Enable"}
+                    </Button>
+                  </div>
                 </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                      {hi ? "बैच" : "Batches"}
+                    </div>
+                    {batches.filter((b) => b.active).length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        {hi ? "कोई सक्रिय बैच नहीं है।" : "No active batches."}
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-x-4 gap-y-1">
+                        {batches
+                          .filter((b) => b.active)
+                          .map((b) => (
+                            <label
+                              key={b.id}
+                              className="flex items-center gap-2 cursor-pointer min-h-[36px] text-sm text-slate-800 dark:text-slate-100"
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={!rightsLoaded || savingAccessId === p.id}
+                                checked={(profileBatches[p.id] || []).includes(b.id)}
+                                onChange={(e) =>
+                                  toggleInMap(
+                                    setProfileBatches,
+                                    p.id,
+                                    b.id,
+                                    e.target.checked
+                                  )
+                                }
+                                className="w-5 h-5 accent-emerald-700 shrink-0"
+                              />
+                              {b.name}
+                            </label>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                      {hi ? "अधिकार" : "Rights"}
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      {RIGHT_NAMES.map((right) => (
+                        <label
+                          key={right}
+                          className="flex items-center gap-2 cursor-pointer min-h-[36px] text-sm text-slate-800 dark:text-slate-100"
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!rightsLoaded || savingAccessId === p.id}
+                            checked={(profileRights[p.id] || []).includes(right)}
+                            onChange={(e) =>
+                              toggleInMap(
+                                setProfileRights,
+                                p.id,
+                                right,
+                                e.target.checked
+                              )
+                            }
+                            className="w-5 h-5 accent-emerald-700 shrink-0"
+                          />
+                          {rightLabel(right)}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="flex items-center gap-2">
-                  <Select
-                    disabled={p.id === profile?.id}
-                    value={p.role}
-                    onChange={(e) =>
-                      updateUserRole(p, e.target.value as Role, p.active)
-                    }
-                    className="w-36"
-                  >
-                    <option value="admin">{roleLabel("admin")}</option>
-                    <option value="principal">{roleLabel("principal")}</option>
-                    <option value="teacher">{roleLabel("teacher")}</option>
-                    <option value="staff">{roleLabel("staff")}</option>
-                    <option value="student">{roleLabel("student")}</option>
-                  </Select>
                   <Button
                     size="sm"
-                    variant="secondary"
-                    disabled={p.id === profile?.id}
-                    onClick={() => updateUserRole(p, p.role, !p.active)}
+                    disabled={
+                      !rightsLoaded ||
+                      savingAccessId === p.id ||
+                      !accessDirty(p.id)
+                    }
+                    onClick={() => saveProfileAccess(p)}
                   >
-                    <Shield size={13} />{" "}
-                    {p.active
+                    {savingAccessId === p.id
                       ? hi
-                        ? "बंद कीजिए"
-                        : "Disable"
+                        ? "सहेजा जा रहा है…"
+                        : "Saving…"
                       : hi
-                        ? "चालू कीजिए"
-                        : "Enable"}
+                        ? "बैच और अधिकार सहेजिए"
+                        : "Save batches & rights"}
                   </Button>
+                  {rightsLoaded && accessDirty(p.id) && (
+                    <span className="text-xs text-amber-700 dark:text-amber-400">
+                      {hi
+                        ? "बदलाव अभी सहेजा नहीं गया है।"
+                        : "Changes are not saved yet."}
+                    </span>
+                  )}
                 </div>
               </div>
             ))}
           </div>
         </Card>
       )}
+
+      {tab === "upi" && isAdmin && <UpiSettingsSection />}
 
       {tab === "brand" && isAdmin && (
         <Card className="max-w-md">
@@ -1502,32 +1949,163 @@ export const SettingsView: React.FC = () => {
         <Card>
           <SectionHeader
             title={hi ? "गतिविधि विवरण" : "Activity Audit Log"}
+            subtitle={
+              hi
+                ? "किसने, कब, क्या बदला। जहाँ पहले की जानकारी सहेजी गई है, वहाँ एडमिन उस बदलाव को वापस ले सकता है।"
+                : "Who changed what, and when. Where the earlier data was saved, the Admin can undo that change."
+            }
+            action={
+              <Button size="sm" variant="secondary" onClick={exportLogsCSV}>
+                <Download size={14} /> CSV
+              </Button>
+            }
           />
-          <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
-            {logs.map((l) => (
-              <div
-                key={l.id}
-                className="py-2.5 flex items-center justify-between gap-3 text-xs"
+          <div className="flex flex-col sm:flex-row gap-2 mb-3">
+            <div className="flex-1">
+              <Input
+                value={logQuery}
+                onChange={(e) => setLogQuery(e.target.value)}
+                placeholder={
+                  hi
+                    ? "विवरण, नाम या तालिका खोजें…"
+                    : "Search description, name, or table…"
+                }
+              />
+            </div>
+            <div className="sm:w-44">
+              <Select
+                value={logAction}
+                onChange={(e) => setLogAction(e.target.value)}
+                aria-label={hi ? "कार्रवाई छाँटें" : "Filter by action"}
               >
-                <div>
-                  <div className="font-medium text-slate-800 dark:text-slate-100">
-                    {l.description || `${l.action} ${l.table_name}`}
+                <option value="all">
+                  {hi ? "सभी कार्रवाइयाँ" : "All actions"}
+                </option>
+                {logActions.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-2 tabular-nums">
+            {hi
+              ? `${filteredLogs.length} गतिविधियाँ दिख रही हैं`
+              : `Showing ${filteredLogs.length} activities`}
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+            {filteredLogs.map((l) => {
+              const check = checkUndo(l);
+              const confirming = undoConfirmId === l.id;
+              return (
+                <div
+                  key={l.id}
+                  className="py-2.5 flex items-start justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-800 dark:text-slate-100 break-words">
+                      {l.description || `${l.action} ${l.table_name}`}
+                    </div>
+                    <div className="text-slate-500 mt-0.5 tabular-nums">
+                      {l.actor_name || (hi ? "व्यवस्था" : "System")} ·{" "}
+                      {formatDate(l.created_at, lang)} ·{" "}
+                      {new Date(l.created_at).toLocaleTimeString(
+                        hi ? "hi-IN" : "en-IN",
+                        { hour: "2-digit", minute: "2-digit" }
+                      )}
+                      {l.table_name ? ` · ${l.table_name}` : ""}
+                    </div>
+                    {isAdmin && !check.ok && !l.undone && (
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {undoBlockLabel(check.reason, hi)}
+                      </div>
+                    )}
+                    {confirming && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] text-rose-700 dark:text-rose-300">
+                          {hi
+                            ? "रिकॉर्ड पहले जैसी स्थिति में रख दिया जाएगा। पक्का?"
+                            : "The record will be put back as it was. Sure?"}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={undoingId === l.id}
+                          onClick={() => handleUndo(l)}
+                        >
+                          {undoingId === l.id
+                            ? hi
+                              ? "वापस लिया जा रहा है…"
+                              : "Undoing…"
+                            : hi
+                              ? "हाँ, वापस लीजिए"
+                              : "Yes, undo"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={undoingId === l.id}
+                          onClick={() => setUndoConfirmId(null)}
+                        >
+                          {hi ? "रद्द करें" : "Cancel"}
+                        </Button>
+                      </div>
+                    )}
                   </div>
-                  <div className="text-slate-500 mt-0.5">
-                    {l.actor_name || (hi ? "व्यवस्था" : "System")} ·{" "}
-                    {formatDate(l.created_at, lang)}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {l.undone ? (
+                      <StatusText tone="warning">
+                        {hi ? "वापस लिया गया" : "Undone"}
+                      </StatusText>
+                    ) : (
+                      <StatusText tone="neutral">{l.action}</StatusText>
+                    )}
+                    {isAdmin && check.ok && !confirming && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setUndoConfirmId(l.id)}
+                      >
+                        <Undo2 size={13} /> {hi ? "वापस लें" : "Undo"}
+                      </Button>
+                    )}
                   </div>
                 </div>
-                <StatusText tone="neutral">{l.action}</StatusText>
-              </div>
-            ))}
-            {logs.length === 0 && (
+              );
+            })}
+            {filteredLogs.length === 0 && (
               <div className="py-8 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
                 <History size={20} className="text-slate-400" />
-                {hi ? "अभी कोई गतिविधि दर्ज नहीं है" : "No audit entries yet"}
+                {logs.length === 0
+                  ? hi
+                    ? "अभी कोई गतिविधि दर्ज नहीं है"
+                    : "No audit entries yet"
+                  : hi
+                    ? "इस खोज से कोई गतिविधि नहीं मिली"
+                    : "No activity matches this search"}
               </div>
             )}
           </div>
+          {logsHasMore && (
+            <div className="mt-3">
+              <Button
+                size="sm"
+                variant="secondary"
+                className="w-full"
+                disabled={logsLoadingMore}
+                onClick={loadMoreLogs}
+              >
+                {logsLoadingMore
+                  ? hi
+                    ? "लोड हो रहा है…"
+                    : "Loading…"
+                  : hi
+                    ? "और पुरानी गतिविधियाँ दिखाइए"
+                    : "Show older activity"}
+              </Button>
+            </div>
+          )}
         </Card>
       )}
     </div>

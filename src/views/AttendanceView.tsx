@@ -22,8 +22,16 @@ type StudentStatus = "present" | "absent" | "leave";
 type StaffStatus = "present" | "absent" | "leave" | "half_day";
 
 export const AttendanceView: React.FC = () => {
-  const { students, batches, teachers, staff, profile, isManager, myBatchIds, loadingCore } =
-    useAppData();
+  const {
+    students,
+    batches,
+    teachers,
+    staff,
+    profile,
+    isManager,
+    canAccessBatch,
+    loadingCore,
+  } = useAppData();
   const { lang, t } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
@@ -47,26 +55,32 @@ export const AttendanceView: React.FC = () => {
   const [tMarks, setTMarks] = useState<Record<string, StaffStatus>>({});
   const [sMarks, setSMarks] = useState<Record<string, StaffStatus>>({});
 
-  const visibleBatches = useMemo(() => {
-    const active = batches.filter((b) => b.active);
-    if (isManager) return active;
-    if (myBatchIds.length === 0) return active;
-    return active.filter((b) => myBatchIds.includes(b.id));
-  }, [batches, isManager, myBatchIds]);
+  // Manager ko sab batch; teacher/staff ko sirf tick kiye hue
+  // batch (koi tick nahi = koi batch nahi).
+  const visibleBatches = useMemo(
+    () => batches.filter((b) => b.active && canAccessBatch(b.id)),
+    [batches, canAccessBatch]
+  );
 
   const activeStudents = useMemo(() => {
     const q = query.trim().toLowerCase();
     const allowedBatchSet = new Set(visibleBatches.map((b) => b.id));
     return students.filter((s) => {
       if (!s.active) return false;
-      if (s.batch_id && !allowedBatchSet.has(s.batch_id)) return false;
+      // Bina batch ke student sirf manager ko; teacher ko sirf
+      // apne tick wale batch ke student.
+      if (isManager) {
+        if (s.batch_id && !allowedBatchSet.has(s.batch_id)) return false;
+      } else if (!s.batch_id || !allowedBatchSet.has(s.batch_id)) {
+        return false;
+      }
       if (batchId !== "all" && s.batch_id !== batchId) return false;
       if (q && !s.name.toLowerCase().includes(q) && !(s.admission_no || "").toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [students, visibleBatches, batchId, query]);
+  }, [students, visibleBatches, batchId, query, isManager]);
 
   // Quick 7-day scroller
   const recentDays = useMemo(() => {
@@ -196,9 +210,13 @@ export const AttendanceView: React.FC = () => {
   const absentToday = useMemo(
     () =>
       students.filter(
-        (s) => s.active && savedIds.has(s.id) && marks[s.id] === "absent"
+        (s) =>
+          s.active &&
+          savedIds.has(s.id) &&
+          marks[s.id] === "absent" &&
+          canAccessBatch(s.batch_id)
       ),
-    [students, savedIds, marks]
+    [students, savedIds, marks, canAccessBatch]
   );
 
   const sendAbsentSms = async () => {
@@ -460,9 +478,13 @@ export const AttendanceView: React.FC = () => {
               icon={<CalendarCheck size={20} />}
               title={hi ? "कोई सक्रिय विद्यार्थी नहीं मिला" : "No active students found"}
               description={
-                hi
-                  ? "दैनिक उपस्थिति लगाने के लिए विद्यार्थियों को बैच में जोड़िए।"
-                  : "Assign students to a batch to start marking daily attendance."
+                !isManager && visibleBatches.length === 0
+                  ? hi
+                    ? "आपको अभी कोई बैच नहीं दिया गया है। कृपया Admin से अपने बैच का टिक लगवाइए।"
+                    : "No batch has been given to you yet. Please ask the Admin to tick your batch."
+                  : hi
+                    ? "दैनिक उपस्थिति लगाने के लिए विद्यार्थियों को बैच में जोड़िए।"
+                    : "Assign students to a batch to start marking daily attendance."
               }
             />
           ) : (

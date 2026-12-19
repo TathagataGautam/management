@@ -9,6 +9,7 @@ import {
   Library,
   Users,
   Megaphone,
+  BarChart3,
   Settings,
   Search,
   Menu,
@@ -28,6 +29,7 @@ import { OfflineBanner, PWAInstallButton } from "../lib/pwa";
 import { ACADEMY_INFO, cn, initials } from "../lib/utils";
 import type { AppRoute } from "../lib/types";
 import { QuickSearchModal } from "./QuickSearchModal";
+import { NotificationCentre } from "./NotificationCentre";
 
 interface NavItem {
   id: AppRoute["id"];
@@ -67,6 +69,12 @@ export const AppShell: React.FC<{
         { id: "students", labelKey: "navStudents", icon: GraduationCap, visible: true },
         { id: "attendance", labelKey: "navAttendance", icon: CalendarCheck, visible: true },
         { id: "academics", labelKey: "navAcademics", icon: BookOpen, visible: true },
+        {
+          id: "reports",
+          labelKey: "navReports",
+          icon: BarChart3,
+          visible: isManager || profile?.role === "teacher",
+        },
       ],
     },
     {
@@ -324,7 +332,11 @@ export const AppShell: React.FC<{
               className="hidden md:flex items-center gap-2 min-h-[36px] px-3 rounded-lg bg-slate-100 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47] text-xs text-slate-500 dark:text-slate-400 hover:border-slate-300 cursor-pointer w-56 lg:w-64"
             >
               <Search size={14} className="shrink-0" />
-              <span className="truncate flex-1 text-left">Search students, staff...</span>
+              <span className="truncate flex-1 text-left">
+                {lang === "hi"
+                  ? "नाम, मोबाइल, रसीद खोजें…"
+                  : "Search name, mobile, receipt…"}
+              </span>
               <span className="font-mono text-[10px] text-slate-400">⌘K</span>
             </button>
 
@@ -336,6 +348,8 @@ export const AppShell: React.FC<{
             >
               <Search size={19} />
             </button>
+
+            <NotificationCentre onNavigate={onNavigate} />
 
             <button
               type="button"

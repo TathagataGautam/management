@@ -12,6 +12,8 @@ import {
   BookX,
   AlertTriangle,
   Smartphone,
+  CalendarClock,
+  MessageSquareText,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -70,14 +72,26 @@ interface DashData {
   overdueBooks: number;
   pendingOnline: number;
   openEnquiries: number;
+  instalmentDue: number;
+  instalmentOverdue: number;
+  pendingSms: number;
   recentLogs: ActivityLog[];
 }
 
 export const DashboardView: React.FC<{
   onNavigate: (route: AppRoute) => void;
 }> = ({ onNavigate }) => {
-  const { students, batches, teachers, staff, profile, isManager, settings } =
-    useAppData();
+  const {
+    students,
+    batches,
+    teachers,
+    staff,
+    profile,
+    isManager,
+    canCollectTotal,
+    hasRight,
+    settings,
+  } = useAppData();
   const { lang, t } = useI18n();
   const { toast } = useToast();
   const [data, setData] = useState<DashData | null>(null);
@@ -106,7 +120,7 @@ export const DashboardView: React.FC<{
             sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
             const sevenStr = sevenDaysAgo.toLocaleDateString("en-CA");
 
-            const [attRes, feeRes, weekRes, bookRes, onlineRes, enqRes, logRes] =
+            const [attRes, feeRes, weekRes, bookRes, onlineRes, enqRes, logRes, instRes, smsRes] =
               await Promise.all([
                 sb
                   .from("attendance")
@@ -137,13 +151,27 @@ export const DashboardView: React.FC<{
                 sb
                   .from("enquiries")
                   .select("id", { count: "exact", head: true })
-                  .in("status", ["new", "contacted", "visited"])
+                  .in("status", ["new", "contacted", "visit", "visited"])
                   .is("deleted_at", null),
                 sb
                   .from("activity_log")
                   .select("id,actor_name,action,table_name,description,created_at")
                   .order("created_at", { ascending: false })
                   .limit(6),
+                sb
+                  .from("fee_installments")
+                  .select("amount,paid_amount,due_date")
+                  .eq("status", "pending")
+                  .lte(
+                    "due_date",
+                    new Date(Date.now() + 7 * 86400000).toLocaleDateString("en-CA")
+                  )
+                  .is("deleted_at", null)
+                  .limit(500),
+                sb
+                  .from("sms_queue")
+                  .select("id", { count: "exact", head: true })
+                  .in("status", ["pending", "sending"]),
               ]);
 
             const allFees = (feeRes.data || []) as Array<{
@@ -160,6 +188,26 @@ export const DashboardView: React.FC<{
               overdueBooks: bookRes.count || 0,
               pendingOnline: onlineRes.count || 0,
               openEnquiries: enqRes.count || 0,
+              instalmentDue: (
+                (instRes.data || []) as Array<{
+                  amount: number;
+                  paid_amount: number | null;
+                  due_date: string;
+                }>
+              ).filter((r) => Number(r.paid_amount || 0) < Number(r.amount || 0))
+                .length,
+              instalmentOverdue: (
+                (instRes.data || []) as Array<{
+                  amount: number;
+                  paid_amount: number | null;
+                  due_date: string;
+                }>
+              ).filter(
+                (r) =>
+                  Number(r.paid_amount || 0) < Number(r.amount || 0) &&
+                  r.due_date < today
+              ).length,
+              pendingSms: smsRes.count || 0,
               recentLogs: (logRes.data || []) as ActivityLog[],
             };
           },
@@ -455,7 +503,7 @@ export const DashboardView: React.FC<{
             <CalendarCheck size={14} />
             {t("markAttendance")}
           </Button>
-          {isManager && (
+          {(isManager || hasRight("admission")) && (
             <Button
               size="sm"
               variant="secondary"
@@ -468,8 +516,12 @@ export const DashboardView: React.FC<{
         </div>
       </div>
 
-      {/* 4-Column Executive KPI Row */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      {/* KPI Row — kul sangrah wala card sirf Admin ko (canCollectTotal) */}
+      <div
+        className={`grid grid-cols-2 gap-3 sm:gap-4 ${
+          canCollectTotal ? "lg:grid-cols-4" : "lg:grid-cols-3"
+        }`}
+      >
         <StatCard
           label={t("kpiStudents")}
           value={activeStudents.length}
@@ -492,14 +544,16 @@ export const DashboardView: React.FC<{
           tone="emerald"
           onClick={() => onNavigate({ id: "attendance" })}
         />
-        <StatCard
-          label={t("kpiFeesCollected")}
-          value={formatINR(collectedMonth)}
-          meta={`${formatINR(pendingMonth)} ${t("pendingDues")}`}
-          icon={<Wallet size={18} />}
-          tone="gold"
-          onClick={() => onNavigate({ id: "fees" })}
-        />
+        {canCollectTotal && (
+          <StatCard
+            label={t("kpiFeesCollected")}
+            value={formatINR(collectedMonth)}
+            meta={`${formatINR(pendingMonth)} ${t("pendingDues")}`}
+            icon={<Wallet size={18} />}
+            tone="gold"
+            onClick={() => onNavigate({ id: "fees" })}
+          />
+        )}
         <StatCard
           label={t("kpiStaff")}
           value={activeTeachers.length + activeStaff.length}
@@ -510,8 +564,9 @@ export const DashboardView: React.FC<{
         />
       </div>
 
-      {/* Charts Row */}
+      {/* Charts Row — fees sangrah ka chart sirf Admin ko */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {canCollectTotal && (
         <Card className="lg:col-span-7">
           <SectionHeader
             title={t("chartFeesTitle")}
@@ -522,7 +577,7 @@ export const DashboardView: React.FC<{
                 onClick={() => onNavigate({ id: "fees", sub: "defaulters" })}
                 className="text-xs font-medium text-navy-700 dark:text-gold-400 hover:underline flex items-center gap-1 cursor-pointer"
               >
-                View dues <ArrowRight size={13} />
+                {lang === "hi" ? "बकाया देखिए" : "View dues"} <ArrowRight size={13} />
               </button>
             }
           />
@@ -555,7 +610,8 @@ export const DashboardView: React.FC<{
           )}
         </Card>
 
-        <Card className="lg:col-span-5">
+        )}
+        <Card className={canCollectTotal ? "lg:col-span-5" : "lg:col-span-12"}>
           <SectionHeader
             title={t("chartAttTitle")}
             subtitle={t("chartAttSub")}
@@ -593,7 +649,8 @@ export const DashboardView: React.FC<{
 
       {/* Bottom Operational Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Batch Collection Progress */}
+        {/* Batch Collection Progress — rakam sirf Admin ko */}
+        {canCollectTotal && (
         <Card className="lg:col-span-5">
           <SectionHeader
             title={t("batchCollection")}
@@ -603,7 +660,7 @@ export const DashboardView: React.FC<{
             <EmptyState
               icon={<GraduationCap size={20} />}
               title={t("noData")}
-              description="Add batches and students to monitor monthly fee progress."
+              description={lang === "hi" ? "मासिक फीस प्रगति देखने के लिए बैच और विद्यार्थी जोड़िए।" : "Add batches and students to monitor monthly fee progress."}
             />
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
@@ -629,39 +686,76 @@ export const DashboardView: React.FC<{
           )}
         </Card>
 
+        )}
         {/* Attention Queue */}
-        <Card className="lg:col-span-4">
+        <Card className={canCollectTotal ? "lg:col-span-4" : "lg:col-span-8"}>
           <SectionHeader title={t("attentionNeeded")} />
           <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
             {[
               {
-                label: "Pending online fee approvals",
+                label:
+                  lang === "hi"
+                    ? `किस्तें देय हैं (अगले 7 दिन)${data && data.instalmentOverdue > 0 ? ` · ${data.instalmentOverdue} विलंबित` : ""}`
+                    : `Instalments due (next 7 days)${data && data.instalmentOverdue > 0 ? ` · ${data.instalmentOverdue} overdue` : ""}`,
+                count: data?.instalmentDue || 0,
+                icon: CalendarClock,
+                tone: "text-amber-600",
+                go: { id: "fees" as const, sub: "defaulters" },
+              },
+              {
+                label:
+                  lang === "hi"
+                    ? "ऑनलाइन भुगतान की पुष्टि बाकी है"
+                    : "Pending online fee approvals",
                 count: data?.pendingOnline || 0,
                 icon: Smartphone,
                 tone: "text-amber-600",
                 go: { id: "fees" as const, sub: "online" },
               },
               {
-                label: "Overdue library books",
+                label:
+                  lang === "hi"
+                    ? "लाइब्रेरी की विलंबित पुस्तकें"
+                    : "Overdue library books",
                 count: data?.overdueBooks || 0,
                 icon: BookX,
                 tone: "text-rose-600",
                 go: { id: "library" as const, sub: "issues" },
               },
               {
-                label: "Open admission enquiries",
+                label:
+                  lang === "hi"
+                    ? "खुली प्रवेश पूछताछ"
+                    : "Open admission enquiries",
                 count: data?.openEnquiries || 0,
                 icon: AlertTriangle,
                 tone: "text-navy-700 dark:text-gold-400",
                 go: { id: "operations" as const, sub: "enquiries" },
               },
               {
-                label: "Upcoming birthdays (today/tomorrow)",
+                label:
+                  lang === "hi"
+                    ? "जन्मदिन आज / कल"
+                    : "Upcoming birthdays (today/tomorrow)",
                 count: birthdays.length,
                 icon: Cake,
                 tone: "text-emerald-600",
                 go: { id: "students" as const },
               },
+              ...(isManager
+                ? [
+                    {
+                      label:
+                        lang === "hi"
+                          ? "भेजे जाने की प्रतीक्षा में SMS"
+                          : "SMS waiting to be sent",
+                      count: data?.pendingSms || 0,
+                      icon: MessageSquareText,
+                      tone: "text-amber-600",
+                      go: { id: "settings" as const, sub: "sms" },
+                    },
+                  ]
+                : []),
             ].map((row) => {
               const Icon = row.icon;
               return (
@@ -785,11 +879,25 @@ export const DashboardView: React.FC<{
 
         {/* Recent Activity Feed */}
         <Card className="lg:col-span-3">
-          <SectionHeader title={t("recentActivity")} />
+          <SectionHeader
+            title={t("recentActivity")}
+            action={
+              isManager ? (
+                <button
+                  type="button"
+                  onClick={() => onNavigate({ id: "settings", sub: "history" })}
+                  className="text-xs font-medium text-navy-700 dark:text-gold-400 hover:underline flex items-center gap-1 cursor-pointer"
+                >
+                  {lang === "hi" ? "पूरा विवरण" : "View all"}{" "}
+                  <ArrowRight size={13} />
+                </button>
+              ) : undefined
+            }
+          />
           {!data || data.recentLogs.length === 0 ? (
             <EmptyState
               icon={<Clock size={18} />}
-              title="No recent activity"
+              title={lang === "hi" ? "हाल की कोई गतिविधि नहीं है" : "No recent activity"}
             />
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">

@@ -19,6 +19,7 @@ const AcademicsView = lazy(() => import("./views/AcademicsView"));
 const StaffView = lazy(() => import("./views/StaffView"));
 const AccountsView = lazy(() => import("./views/AccountsView"));
 const OperationsView = lazy(() => import("./views/OperationsView"));
+const ReportsView = lazy(() => import("./views/ReportsView"));
 const SettingsView = lazy(() => import("./views/SettingsView"));
 const PortalView = lazy(() => import("./views/PortalView"));
 
@@ -32,6 +33,7 @@ const VALID_IDS: AppRoute["id"][] = [
   "staff",
   "accounts",
   "operations",
+  "reports",
   "settings",
 ];
 
@@ -94,8 +96,10 @@ const AuthenticatedApp: React.FC<{
         return <AccountsView />;
       case "operations":
         return <OperationsView initialSub={route.sub} />;
+      case "reports":
+        return <ReportsView initialSub={route.sub} />;
       case "settings":
-        return <SettingsView />;
+        return <SettingsView initialSub={route.sub} />;
       default:
         return <DashboardView onNavigate={navigate} />;
     }

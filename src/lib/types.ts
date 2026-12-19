@@ -54,6 +54,45 @@ export interface Student {
   created_at?: string;
 }
 
+// Student gap (beech me band, phir wapas) — schema_student_gap.sql
+// from_date = kis date se band, to_date = kis date se phir shuru
+// (to_date khali = abhi band hai; ek student ka ek hi khula gap).
+// fee_mode aadhe mahine ke liye: din ke hisab se / maaf / poori fees.
+export type GapFeeMode = "days" | "waived" | "full";
+
+export interface StudentGap {
+  id: string;
+  student_id: string;
+  from_date: string;
+  to_date?: string | null;
+  reason?: string | null;
+  fee_mode: GapFeeMode;
+  created_by?: string | null;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+// Student batch change — schema_batch_change.sql
+// change_date = kis date se naya batch (attendance),
+// fee_from_month ('YYYY-MM') = naye batch ki fees kis mahine se.
+// from/to_batch_name naam ki copy hai, history ke liye.
+export interface StudentBatchChange {
+  id: string;
+  student_id: string;
+  from_batch_id?: string | null;
+  to_batch_id?: string | null;
+  from_batch_name?: string | null;
+  to_batch_name?: string | null;
+  change_date: string;
+  fee_from_month: string;
+  reason?: string | null;
+  created_by?: string | null;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface Teacher {
   id: string;
   profile_id?: string | null;
@@ -237,15 +276,31 @@ export interface RecurringExpense {
   active: boolean;
 }
 
+// Operations — schema_pro_features.sql (notices / enquiries /
+// leave_requests / visitors / inventory_items / inventory_moves).
+// Rights (RLS): enquiry, visitor, stock = Admin+Principal (isManager);
+// notice sab login wale dekhen, likhna manager; leave apni khud,
+// manzoori manager.
+export type NoticeAudience = "all" | "students" | "teachers" | "staff";
+
 export interface Notice {
   id: string;
   title: string;
   body?: string | null;
   event_date?: string | null;
-  audience?: string | null;
+  audience?: NoticeAudience | string | null;
   active: boolean;
+  deleted_at?: string | null;
   created_at?: string;
+  updated_at?: string;
 }
+
+export type EnquiryStatus =
+  | "new"
+  | "contacted"
+  | "visit"
+  | "admitted"
+  | "not_interested";
 
 export interface Enquiry {
   id: string;
@@ -253,10 +308,44 @@ export interface Enquiry {
   mobile?: string | null;
   batch_id?: string | null;
   follow_up_date?: string | null;
-  status: string;
+  status: EnquiryStatus | string;
   note?: string | null;
   student_id?: string | null;
+  deleted_at?: string | null;
   created_at?: string;
+  updated_at?: string;
+}
+
+export type LeaveStatus = "pending" | "approved" | "rejected";
+
+export interface LeaveRequest {
+  id: string;
+  teacher_id?: string | null;
+  staff_id?: string | null;
+  profile_id?: string | null;
+  from_date: string;
+  to_date: string;
+  reason?: string | null;
+  status: LeaveStatus | string;
+  decided_by?: string | null;
+  decided_at?: string | null;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface Visitor {
+  id: string;
+  name: string;
+  mobile?: string | null;
+  purpose?: string | null;
+  person_to_meet?: string | null;
+  visit_date: string;
+  in_time?: string | null;
+  out_time?: string | null;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface InventoryItem {
@@ -266,6 +355,22 @@ export interface InventoryItem {
   unit?: string | null;
   stock_qty: number;
   low_stock?: number | null;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface InventoryMove {
+  id: string;
+  item_id: string;
+  type: "in" | "out" | string;
+  qty: number;
+  note?: string | null;
+  move_date: string;
+  created_by?: string | null;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface TestItem {
@@ -275,6 +380,9 @@ export interface TestItem {
   test_date: string;
   subjects?: Array<{ name: string; max: number }> | null;
   note?: string | null;
+  created_by?: string | null;
+  deleted_at?: string | null;
+  created_at?: string;
 }
 
 export interface TestMark {
@@ -285,12 +393,15 @@ export interface TestMark {
   absent: boolean;
   total: number;
   percentage: number;
+  created_by?: string | null;
+  deleted_at?: string | null;
 }
 
 export interface TimetableSlot {
   id: string;
   batch_id: string;
-  day_of_week: string;
+  /** DB int: 0 = Sunday ... 6 = Saturday (JS getDay()). String tolerated from older data. */
+  day_of_week: number | string;
   start_time: string;
   end_time: string;
   subject: string;
@@ -324,6 +435,7 @@ export interface AppRoute {
     | "staff"
     | "accounts"
     | "operations"
+    | "reports"
     | "settings";
   sub?: string;
 }

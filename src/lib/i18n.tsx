@@ -71,6 +71,7 @@ const DICT: Record<string, [string, string]> = {
   navLibrary: ["Library", "लाइब्रेरी"],
   navStaff: ["Staff & Payroll", "स्टाफ और वेतन"],
   navOperations: ["Enquiries & Notices", "पूछताछ और सूचनाएं"],
+  navReports: ["Reports", "रिपोर्ट"],
   navSettings: ["Settings & Backup", "सेटिंग्स और बैकअप"],
 
   // Auth

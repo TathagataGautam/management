@@ -6,6 +6,9 @@ import {
   CheckCircle2,
   Download,
   ReceiptIndianRupee,
+  Users,
+  Tags,
+  XCircle,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -24,7 +27,59 @@ import {
   toCSV,
   whatsappUrl,
 } from "../lib/utils";
-import type { FeePayment, Student } from "../lib/types";
+import type { Batch, FeeHead, FeePayment, Student } from "../lib/types";
+
+// families table (schema_portal_family_payment.sql)
+interface Family {
+  id: string;
+  name?: string | null;
+  parent_name?: string | null;
+  mobile?: string | null;
+  email?: string | null;
+  note?: string | null;
+  deleted_at?: string | null;
+  created_at?: string;
+}
+
+type FeeHeadRow = FeeHead & { deleted_at?: string | null };
+
+interface OnlineRequest {
+  id: string;
+  student_id?: string | null;
+  family_id?: string | null;
+  month?: string;
+  amount?: number;
+  allocations?: Array<{
+    student_id?: string;
+    student_name?: string;
+    month?: string;
+    amount_due?: number;
+    amount_paid?: number;
+  }> | null;
+  utr?: string | null;
+  payer_name?: string | null;
+  payer_mobile?: string | null;
+  status?: string;
+  reject_reason?: string | null;
+  created_at?: string;
+}
+
+// 'YYYY-MM' me mahine jodna (advance fees ke liye)
+const addMonths = (ym: string, n: number): string => {
+  const [y, m] = ym.split("-").map(Number);
+  const d = new Date(y, (m || 1) - 1 + n, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+};
+
+const expectedFeeOf = (s: Student, batch?: Batch): number =>
+  Math.max(
+    0,
+    Number(s.fee_amount ?? batch?.monthly_fee ?? batch?.fee_amount ?? 0) -
+      Number(s.discount || 0)
+  );
+
+const mobileOf = (s: Student): string =>
+  s.father_mobile || s.mother_mobile || s.mobile || "";
 import {
   Button,
   Card,
@@ -42,21 +97,34 @@ import {
 } from "../components/ui/Primitives";
 
 export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
-  const { students, batches, profile, logoSrc, isManager } = useAppData();
+  const {
+    students,
+    batches,
+    profile,
+    logoSrc,
+    isAdmin,
+    isManager,
+    canCollectTotal,
+    refreshCore,
+  } = useAppData();
   const { lang, t } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
 
   const [tab, setTab] = useState(
-    initialSub === "defaulters"
-      ? "defaulters"
-      : initialSub === "online"
-        ? "online"
-        : "collect"
+    initialSub &&
+      ["defaulters", "online", "family", "heads", "history"].includes(initialSub)
+      ? initialSub
+      : "collect"
   );
   const [month, setMonth] = useState(monthISO(0));
   const [payments, setPayments] = useState<FeePayment[]>([]);
-  const [onlineReqs, setOnlineReqs] = useState<Array<Record<string, unknown>>>([]);
+  const [onlineReqs, setOnlineReqs] = useState<OnlineRequest[]>([]);
+  const [onlineHistory, setOnlineHistory] = useState<OnlineRequest[]>([]);
+  const [families, setFamilies] = useState<Family[]>([]);
+  const [familyError, setFamilyError] = useState<string | null>(null);
+  const [feeHeads, setFeeHeads] = useState<FeeHeadRow[]>([]);
+  const [feeHeadError, setFeeHeadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   // Collect form
@@ -69,6 +137,36 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [receipt, setReceipt] = useState<FeePayment | null>(null);
+  // Advance fees: 1 = aam mahina, 2-12 = aage ke mahine ek saath
+  const [advanceMonths, setAdvanceMonths] = useState(1);
+  const [advanceDiscount, setAdvanceDiscount] = useState("0");
+  // Chune hue fee heads: head id -> rakam (badli ja sakti hai)
+  const [selectedHeads, setSelectedHeads] = useState<Record<string, string>>({});
+
+  // Family / sibling
+  const [selectedFamilyId, setSelectedFamilyId] = useState("");
+  const [famName, setFamName] = useState("");
+  const [famParent, setFamParent] = useState("");
+  const [famMobile, setFamMobile] = useState("");
+  const [savingFamily, setSavingFamily] = useState(false);
+  const [linkStudentId, setLinkStudentId] = useState("");
+  const [famShares, setFamShares] = useState<Record<string, string>>({});
+  const [famMethod, setFamMethod] = useState<"cash" | "upi" | "bank" | "other">("cash");
+  const [famPaidOn, setFamPaidOn] = useState(todayISO());
+  const [savingFamPay, setSavingFamPay] = useState(false);
+
+  // Fee heads CRUD form
+  const [headName, setHeadName] = useState("");
+  const [headAmount, setHeadAmount] = useState("");
+  const [headBatchId, setHeadBatchId] = useState("");
+  const [headEdits, setHeadEdits] = useState<Record<string, string>>({});
+  const [savingHead, setSavingHead] = useState(false);
+
+  // Defaulters + online
+  const [defaulterBatch, setDefaulterBatch] = useState("");
+  const [smsBusy, setSmsBusy] = useState(false);
+  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
+  const [onlineBusyId, setOnlineBusyId] = useState<string | null>(null);
 
   // Selected student's full payment history (for previous balance)
   // and fee installments (fee_installments).
@@ -106,22 +204,65 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const loadPayments = async () => {
     setLoading(true);
     try {
-      const [payRes, reqRes] = await Promise.all([
-        sb
-          .from("fees_payments")
-          .select("*")
-          .is("deleted_at", null)
-          .order("created_at", { ascending: false })
-          .limit(300),
-        sb
-          .from("online_payment_requests")
-          .select("*")
-          .eq("status", "pending")
-          .is("deleted_at", null)
-          .order("created_at", { ascending: false }),
-      ]);
-      setPayments((payRes.data as FeePayment[]) || []);
-      setOnlineReqs((reqRes.data as Array<Record<string, unknown>>) || []);
+      const [payRes, monthRes, reqRes, histRes, famRes, headRes] =
+        await Promise.all([
+          sb
+            .from("fees_payments")
+            .select("*")
+            .is("deleted_at", null)
+            .order("created_at", { ascending: false })
+            .limit(300),
+          // Chune mahine ki saari entry alag se — purana mahina
+          // chune par bhi defaulter/family hisaab poora rahe.
+          sb
+            .from("fees_payments")
+            .select("*")
+            .eq("month", month)
+            .is("deleted_at", null),
+          sb
+            .from("online_payment_requests")
+            .select("*")
+            .eq("status", "pending")
+            .is("deleted_at", null)
+            .order("created_at", { ascending: false }),
+          sb
+            .from("online_payment_requests")
+            .select("*")
+            .neq("status", "pending")
+            .is("deleted_at", null)
+            .order("created_at", { ascending: false })
+            .limit(20),
+          sb
+            .from("families")
+            .select("*")
+            .is("deleted_at", null)
+            .order("created_at", { ascending: false }),
+          sb
+            .from("fee_heads")
+            .select("*")
+            .is("deleted_at", null)
+            .order("head"),
+        ]);
+      const merged = new Map<string, FeePayment>();
+      ((payRes.data as FeePayment[]) || []).forEach((p) => merged.set(p.id, p));
+      ((monthRes.data as FeePayment[]) || []).forEach((p) => merged.set(p.id, p));
+      setPayments([...merged.values()]);
+      setOnlineReqs((reqRes.data as OnlineRequest[]) || []);
+      setOnlineHistory((histRes.data as OnlineRequest[]) || []);
+      if (famRes.error) {
+        setFamilies([]);
+        setFamilyError(famRes.error.message);
+      } else {
+        setFamilyError(null);
+        setFamilies((famRes.data as Family[]) || []);
+      }
+      if (headRes.error) {
+        setFeeHeads([]);
+        setFeeHeadError(headRes.error.message);
+      } else {
+        setFeeHeadError(null);
+        setFeeHeads((headRes.data as FeeHeadRow[]) || []);
+      }
     } finally {
       setLoading(false);
     }
@@ -129,7 +270,10 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
 
   useEffect(() => {
     loadPayments();
-  }, []);
+    // Mahina badle to parivaar ke hisse naye bakaya se bharen
+    setFamShares({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [month]);
 
   const selectedStudent = studentMap.get(studentId);
   const selectedBatch = selectedStudent?.batch_id
@@ -224,6 +368,74 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     return Math.max(0, owed - paid);
   }, [studentPayments, studentId, month]);
 
+  // ---- Fee heads (collect me lagane ke liye) ----
+  const applicableHeads = useMemo(
+    () =>
+      feeHeads.filter(
+        (h) =>
+          h.active &&
+          (!h.batch_id || h.batch_id === selectedStudent?.batch_id)
+      ),
+    [feeHeads, selectedStudent]
+  );
+  const headsSnapshot = useMemo(
+    () =>
+      applicableHeads
+        .filter((h) => selectedHeads[h.id] !== undefined)
+        .map((h) => ({
+          head: h.head,
+          amount: Math.max(0, Number(selectedHeads[h.id] || 0)),
+        }))
+        .filter((h) => h.amount > 0),
+    [applicableHeads, selectedHeads]
+  );
+  const headsTotal = headsSnapshot.reduce((s, h) => s + h.amount, 0);
+
+  // Student badle to chune heads saaf ho jayen
+  useEffect(() => {
+    setSelectedHeads({});
+  }, [studentId]);
+
+  // ---- Advance fees ka hisaab ----
+  // Har mahine ki alag entry banti hai, advance_group se judi hui.
+  // Pehle mahine me purana bakaya + late fee + fee heads judte hain.
+  const advanceRows = useMemo(() => {
+    const totalDiscount =
+      advanceMonths > 1 ? Math.max(0, Number(advanceDiscount || 0)) : 0;
+    const perShare =
+      advanceMonths > 0
+        ? Math.round((totalDiscount / advanceMonths) * 100) / 100
+        : 0;
+    return Array.from({ length: advanceMonths }, (_, i) => {
+      const m = addMonths(month, i);
+      const paidAlready = studentPayments
+        .filter((p) => (p.month || "").slice(0, 7) === m)
+        .reduce((s, p) => s + Number(p.amount_paid || 0), 0);
+      const discountShare =
+        i === 0
+          ? Math.round((totalDiscount - perShare * (advanceMonths - 1)) * 100) / 100
+          : perShare;
+      const due =
+        netTuition +
+        (i === 0
+          ? previousBalance + (waiveLate ? 0 : Number(lateFee || 0)) + headsTotal
+          : 0);
+      const payable = Math.max(0, due - paidAlready - discountShare);
+      return { month: m, due, paidAlready, discountShare, payable };
+    });
+  }, [
+    advanceMonths,
+    advanceDiscount,
+    month,
+    studentPayments,
+    netTuition,
+    previousBalance,
+    waiveLate,
+    lateFee,
+    headsTotal,
+  ]);
+  const totalPayable = advanceRows.reduce((s, r) => s + r.payable, 0);
+
   const addInstallment = async () => {
     if (!studentId || savingInst) return;
     const amt = Number(instAmount || 0);
@@ -273,99 +485,564 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     }
   };
 
-  // Pre-fill when student or month changes (previous balance included)
+  // Late fee pre-fill when student or month changes
   useEffect(() => {
     if (!studentId) return;
     const isPastDue = new Date().getDate() > 7 && month === monthISO(0);
     const lf = isPastDue && alreadyPaidForMonth === 0 ? 100 : 0;
     setLateFee(String(lf));
     setWaiveLate(false);
-    const dueNow =
-      Math.max(0, netTuition - alreadyPaidForMonth) + lf + previousBalance;
-    setAmountPaid(String(dueNow));
-  }, [studentId, month, netTuition, alreadyPaidForMonth, previousBalance]);
+  }, [studentId, month, alreadyPaidForMonth]);
+
+  // Amount pre-fill: kul dey (purana bakaya + late fee + heads +
+  // advance mahine − advance discount − pehle se jama)
+  useEffect(() => {
+    if (!studentId) return;
+    setAmountPaid(String(Math.round(totalPayable)));
+  }, [studentId, totalPayable]);
 
   const handleCollect = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!studentId) return toast("Please select a student first", { tone: "error" });
+    if (!studentId)
+      return toast(hi ? "कृपया पहले विद्यार्थी चुनिए।" : "Please select a student first", {
+        tone: "error",
+      });
     const paid = Number(amountPaid || 0);
-    if (paid <= 0) return toast("Enter a valid payment amount", { tone: "error" });
+    if (paid <= 0)
+      return toast(hi ? "कृपया सही रकम भरिए।" : "Enter a valid payment amount", {
+        tone: "error",
+      });
+    if (
+      advanceMonths > 1 &&
+      Number(advanceDiscount || 0) > advanceMonths * netTuition
+    ) {
+      return toast(
+        hi
+          ? "अग्रिम छूट कुल फीस से अधिक है। कृपया छूट ठीक कीजिए।"
+          : "Advance discount is more than the total fees. Please correct it.",
+        { tone: "error" }
+      );
+    }
+    if (paid > totalPayable + 0.01) {
+      return toast(
+        hi
+          ? `रकम कुल देय ${formatINR(totalPayable)} से अधिक है। अग्रिम महीनों की संख्या बढ़ाइए या रकम ठीक कीजिए।`
+          : `Amount is more than the total payable ${formatINR(totalPayable)}. Increase advance months or correct the amount.`,
+        { tone: "error" }
+      );
+    }
     setSaving(true);
     try {
       const lf = waiveLate ? 0 : Number(lateFee || 0);
-      const payload = {
-        student_id: studentId,
-        month,
-        amount_due: netTuition + lf + previousBalance,
-        previous_balance: previousBalance,
-        amount_paid: paid,
-        late_fee: lf,
-        late_fee_waived: waiveLate,
-        paid_on: paidOn,
-        method,
-        receipt_no: makeReceiptNo("TPA"),
-        note: note.trim() || null,
-        collected_by: profile?.id || null,
-      };
+      const isAdvance = advanceMonths > 1;
+      const group = isAdvance ? crypto.randomUUID() : null;
+      const baseReceipt = makeReceiptNo("TPA");
+      // Jama rakam pehle mahine se kram se bharti hai; har mahine
+      // ki alag entry, advance_group se judi hui.
+      let remaining = paid;
+      const rows = advanceRows
+        .map((r, i) => {
+          const share = Math.min(remaining, r.payable);
+          remaining -= share;
+          return { r, i, share };
+        })
+        .filter(({ share }) => share > 0)
+        .map(({ r, i, share }) => ({
+          student_id: studentId,
+          month: r.month,
+          amount_due: r.due,
+          previous_balance: i === 0 ? previousBalance : 0,
+          amount_paid: share,
+          late_fee: i === 0 ? lf : 0,
+          late_fee_waived: i === 0 ? waiveLate : false,
+          heads: i === 0 ? headsSnapshot : [],
+          advance_group: group,
+          advance_months: isAdvance ? advanceMonths : null,
+          advance_discount: isAdvance ? r.discountShare : 0,
+          paid_on: paidOn,
+          method,
+          receipt_no: isAdvance ? `${baseReceipt}-${i + 1}` : baseReceipt,
+          note:
+            [
+              note.trim(),
+              isAdvance
+                ? hi
+                  ? `अग्रिम फीस ${advanceMonths} महीने (${i + 1}/${advanceMonths})`
+                  : `Advance fees ${advanceMonths} months (${i + 1}/${advanceMonths})`
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" · ") || null,
+          collected_by: profile?.id || null,
+        }));
       const { data, error } = await sb
         .from("fees_payments")
-        .insert(payload)
+        .insert(rows)
         .select()
-        .single();
+        .order("month", { ascending: true });
       if (error) throw error;
       invalidateCache("dash:");
       await logActivity({
         actor: profile,
         action: "payment",
         tableName: "fees_payments",
-        recordId: data?.id,
-        description: `Collected ${formatINR(paid)} from ${selectedStudent?.name} (${month})`,
+        recordId: data?.[0]?.id,
+        description: `Collected ${formatINR(paid)} from ${selectedStudent?.name} (${month}${
+          isAdvance ? `, advance ${advanceMonths} months` : ""
+        })`,
       });
-      toast(`Fee recorded — ${payload.receipt_no}`, { tone: "success" });
-      setReceipt(data as FeePayment);
+      toast(
+        hi
+          ? `फीस दर्ज हो गई — ${baseReceipt}${isAdvance ? ` (${rows.length} महीने की प्रविष्टि)` : ""}`
+          : `Fee recorded — ${baseReceipt}${isAdvance ? ` (${rows.length} monthly entries)` : ""}`,
+        { tone: "success" }
+      );
+      setReceipt((data?.[0] as FeePayment) || null);
       setNote("");
+      setSelectedHeads({});
       await loadPayments();
+      // Student ki poori history bhi taaza ho (advance bakaya sahi dikhe)
+      const { data: hist } = await sb
+        .from("fees_payments")
+        .select("*")
+        .eq("student_id", studentId)
+        .is("deleted_at", null)
+        .order("month", { ascending: true });
+      setStudentPayments((hist as FeePayment[]) || []);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not record fee", { tone: "error" });
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "फीस दर्ज नहीं हो सकी।"
+            : "Could not record fee",
+        { tone: "error" }
+      );
     } finally {
       setSaving(false);
     }
   };
 
+  // Online pushti / asweekar sirf Admin (RPC bhi yahi jaanchta hai)
   const confirmOnlineRequest = async (id: string) => {
+    if (!isAdmin || onlineBusyId) return;
+    setOnlineBusyId(id);
     try {
       const { error } = await sb.rpc("confirm_online_payment", { p_request: id });
       if (error) throw error;
       invalidateCache("dash:");
-      toast("Online payment confirmed", { tone: "success" });
+      toast(
+        hi ? "ऑनलाइन भुगतान की पुष्टि हो गई है।" : "Online payment confirmed.",
+        { tone: "success" }
+      );
       await loadPayments();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not confirm request", { tone: "error" });
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "पुष्टि नहीं हो सकी।"
+            : "Could not confirm request",
+        { tone: "error" }
+      );
+    } finally {
+      setOnlineBusyId(null);
     }
   };
 
+  const rejectOnlineRequest = async (id: string) => {
+    if (!isAdmin || onlineBusyId) return;
+    setOnlineBusyId(id);
+    try {
+      const { error } = await sb.rpc("reject_online_payment", {
+        p_request: id,
+        p_reason: (rejectReasons[id] || "").trim() || null,
+      });
+      if (error) throw error;
+      toast(
+        hi ? "ऑनलाइन अनुरोध अस्वीकार कर दिया गया है।" : "Online request rejected.",
+        { tone: "success" }
+      );
+      await loadPayments();
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "अस्वीकार नहीं हो सका।"
+            : "Could not reject request",
+        { tone: "error" }
+      );
+    } finally {
+      setOnlineBusyId(null);
+    }
+  };
+
+  // ---- Family / sibling ----
+  const familyMembers = useMemo(() => {
+    const map = new Map<string, Student[]>();
+    students
+      .filter((s) => s.active && s.family_id)
+      .forEach((s) => {
+        const list = map.get(s.family_id as string) || [];
+        list.push(s);
+        map.set(s.family_id as string, list);
+      });
+    return map;
+  }, [students]);
+
+  const memberDue = (s: Student) => {
+    const expected = expectedFeeOf(s, s.batch_id ? batchMap.get(s.batch_id) : undefined);
+    const rows = payments.filter(
+      (p) => p.student_id === s.id && (p.month || "").slice(0, 7) === month
+    );
+    const paid = rows.reduce((sum, p) => sum + Number(p.amount_paid || 0), 0);
+    const dueBase = Math.max(
+      expected,
+      ...rows.map((p) => Number(p.amount_due || 0)),
+      0
+    );
+    return { expected, paid, due: Math.max(0, dueBase - paid) };
+  };
+
+  const createFamily = async () => {
+    if (!isManager || savingFamily) return;
+    if (!famName.trim() && !famParent.trim()) {
+      return toast(
+        hi
+          ? "कृपया परिवार का नाम या अभिभावक का नाम भरिए।"
+          : "Please enter a family name or parent name.",
+        { tone: "error" }
+      );
+    }
+    setSavingFamily(true);
+    try {
+      const { data, error } = await sb
+        .from("families")
+        .insert({
+          name: famName.trim() || null,
+          parent_name: famParent.trim() || null,
+          mobile: famMobile.replace(/\D/g, "").slice(-10) || null,
+        })
+        .select()
+        .single();
+      if (error) throw error;
+      setFamilies((list) => [data as Family, ...list]);
+      setSelectedFamilyId((data as Family).id);
+      setFamName("");
+      setFamParent("");
+      setFamMobile("");
+      toast(hi ? "परिवार जोड़ दिया गया है।" : "Family added.", { tone: "success" });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: "error" });
+    } finally {
+      setSavingFamily(false);
+    }
+  };
+
+  const linkStudentToFamily = async (studentIdToLink: string, familyId: string | null) => {
+    if (!isManager || !studentIdToLink) return;
+    try {
+      const { error } = await sb
+        .from("students")
+        .update({ family_id: familyId })
+        .eq("id", studentIdToLink);
+      if (error) throw error;
+      await refreshCore(true);
+      toast(
+        familyId
+          ? hi
+            ? "विद्यार्थी परिवार से जोड़ दिया गया है।"
+            : "Student linked to the family."
+          : hi
+            ? "विद्यार्थी परिवार से हटा दिया गया है।"
+            : "Student removed from the family.",
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: "error" });
+    }
+  };
+
+  const deleteFamily = async (fam: Family) => {
+    if (!isAdmin) return;
+    if ((familyMembers.get(fam.id) || []).length > 0) {
+      return toast(
+        hi
+          ? "पहले परिवार के सभी विद्यार्थी हटाइए, तब परिवार हटेगा।"
+          : "Remove all students from the family first.",
+        { tone: "error" }
+      );
+    }
+    try {
+      const { error } = await sb
+        .from("families")
+        .update({ deleted_at: new Date().toISOString() })
+        .eq("id", fam.id);
+      if (error) throw error;
+      setFamilies((list) => list.filter((f) => f.id !== fam.id));
+      if (selectedFamilyId === fam.id) setSelectedFamilyId("");
+      toast(hi ? "परिवार हटा दिया गया है।" : "Family removed.", { tone: "success" });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: "error" });
+    }
+  };
+
+  // Parivaar ki ek saath fees: har bachche ke hisse ki alag entry,
+  // family_group se judi hui — personal profile me apna hissa dikhega.
+  const collectFamily = async (fam: Family) => {
+    if (!isManager || savingFamPay) return;
+    const members = familyMembers.get(fam.id) || [];
+    const shares = members
+      .map((s) => {
+        const d = memberDue(s);
+        const raw = famShares[s.id];
+        const share = raw === undefined ? d.due : Math.max(0, Number(raw || 0));
+        return { s, ...d, share };
+      })
+      .filter((x) => x.share > 0);
+    if (shares.length === 0) {
+      return toast(
+        hi ? "कृपया कम से कम एक हिस्से की रकम भरिए।" : "Enter at least one share amount.",
+        { tone: "error" }
+      );
+    }
+    const over = shares.find((x) => x.share > x.due + 0.01);
+    if (over) {
+      return toast(
+        hi
+          ? `${over.s.name} का हिस्सा बाकी ${formatINR(over.due)} से अधिक है।`
+          : `${over.s.name}'s share is more than the balance ${formatINR(over.due)}.`,
+        { tone: "error" }
+      );
+    }
+    setSavingFamPay(true);
+    try {
+      const group = shares.length > 1 ? crypto.randomUUID() : null;
+      const baseReceipt = makeReceiptNo("TPA");
+      const rows = shares.map((x, i) => ({
+        student_id: x.s.id,
+        month,
+        amount_due: Math.max(x.expected, x.paid + x.due),
+        previous_balance: 0,
+        amount_paid: x.share,
+        late_fee: 0,
+        late_fee_waived: false,
+        heads: [],
+        family_group: group,
+        paid_on: famPaidOn,
+        method: famMethod,
+        receipt_no: shares.length > 1 ? `${baseReceipt}-${i + 1}` : baseReceipt,
+        note: hi
+          ? `परिवार की एक साथ फीस (${i + 1}/${shares.length})`
+          : `Family combined fees (${i + 1}/${shares.length})`,
+        collected_by: profile?.id || null,
+      }));
+      const { data, error } = await sb
+        .from("fees_payments")
+        .insert(rows)
+        .select()
+        .order("created_at", { ascending: true });
+      if (error) throw error;
+      invalidateCache("dash:");
+      const total = shares.reduce((sum, x) => sum + x.share, 0);
+      await logActivity({
+        actor: profile,
+        action: "payment",
+        tableName: "fees_payments",
+        recordId: data?.[0]?.id,
+        description: `Family combined fees ${formatINR(total)} (${shares.length} students, ${month})`,
+      });
+      toast(
+        hi
+          ? `परिवार की फीस दर्ज हो गई — ${formatINR(total)} (${shares.length} हिस्से, रसीद ${baseReceipt})`
+          : `Family fees recorded — ${formatINR(total)} (${shares.length} shares, receipt ${baseReceipt})`,
+        { tone: "success" }
+      );
+      setFamShares({});
+      setReceipt((data?.[0] as FeePayment) || null);
+      await loadPayments();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: "error" });
+    } finally {
+      setSavingFamPay(false);
+    }
+  };
+
+  // ---- Fee heads CRUD ----
+  const addFeeHead = async () => {
+    if (!isManager || savingHead) return;
+    const name = headName.trim();
+    const amt = Number(headAmount || 0);
+    if (!name || amt < 0) {
+      return toast(
+        hi ? "कृपया मद का नाम और सही रकम भरिए।" : "Enter a head name and valid amount.",
+        { tone: "error" }
+      );
+    }
+    setSavingHead(true);
+    try {
+      const { data, error } = await sb
+        .from("fee_heads")
+        .insert({ head: name, amount: amt, batch_id: headBatchId || null, active: true })
+        .select()
+        .single();
+      if (error) throw error;
+      setFeeHeads((list) =>
+        [...list, data as FeeHeadRow].sort((a, b) => a.head.localeCompare(b.head))
+      );
+      setHeadName("");
+      setHeadAmount("");
+      setHeadBatchId("");
+      toast(hi ? "फीस मद जोड़ दी गई है।" : "Fee head added.", { tone: "success" });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: "error" });
+    } finally {
+      setSavingHead(false);
+    }
+  };
+
+  const updateFeeHead = async (head: FeeHeadRow, patch: Partial<FeeHeadRow>) => {
+    if (!isManager) return;
+    try {
+      const { error } = await sb.from("fee_heads").update(patch).eq("id", head.id);
+      if (error) throw error;
+      setFeeHeads((list) =>
+        list.map((h) => (h.id === head.id ? { ...h, ...patch } : h))
+      );
+      toast(hi ? "फीस मद सहेज दी गई है।" : "Fee head saved.", { tone: "success" });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: "error" });
+    }
+  };
+
+  const deleteFeeHead = async (head: FeeHeadRow) => {
+    if (!isAdmin) return;
+    try {
+      const { error } = await sb
+        .from("fee_heads")
+        .update({ deleted_at: new Date().toISOString(), active: false })
+        .eq("id", head.id);
+      if (error) throw error;
+      setFeeHeads((list) => list.filter((h) => h.id !== head.id));
+      toast(hi ? "फीस मद हटा दी गई है।" : "Fee head removed.", { tone: "success" });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: "error" });
+    }
+  };
+
+  // Mahina-vaar bakayadar: expected fees ya entry me likha kul dey
+  // (heads/late fee/purana bakaya sahit), jo zyada ho, minus jama.
   const defaulters = useMemo(() => {
-    const paidMap = new Map<string, number>();
+    const byStudent = new Map<string, { paid: number; dueBase: number }>();
     payments
       .filter((p) => (p.month || "").slice(0, 7) === month)
       .forEach((p) => {
-        paidMap.set(p.student_id, (paidMap.get(p.student_id) || 0) + Number(p.amount_paid || 0));
+        const row = byStudent.get(p.student_id) || { paid: 0, dueBase: 0 };
+        row.paid += Number(p.amount_paid || 0);
+        row.dueBase = Math.max(row.dueBase, Number(p.amount_due || 0));
+        byStudent.set(p.student_id, row);
       });
     return students
       .filter((s) => s.active)
+      .filter((s) => !defaulterBatch || s.batch_id === defaulterBatch)
       .map((s) => {
         const b = s.batch_id ? batchMap.get(s.batch_id) : undefined;
-        const expected = Math.max(
-          0,
-          Number(s.fee_amount ?? b?.monthly_fee ?? b?.fee_amount ?? 0) - Number(s.discount || 0)
-        );
-        const paid = paidMap.get(s.id) || 0;
-        const due = Math.max(0, expected - paid);
-        return { student: s, batchName: b?.name || "—", expected, paid, due };
+        const expected = expectedFeeOf(s, b);
+        const agg = byStudent.get(s.id) || { paid: 0, dueBase: 0 };
+        const dueBase = Math.max(expected, agg.dueBase);
+        const due = Math.max(0, dueBase - agg.paid);
+        return {
+          student: s,
+          batchName: b?.name || "—",
+          expected: dueBase,
+          paid: agg.paid,
+          due,
+        };
       })
       .filter((r) => r.due > 0)
       .sort((a, b) => b.due - a.due);
-  }, [students, payments, month, batchMap]);
+  }, [students, payments, month, batchMap, defaulterBatch]);
+
+  const defaultersTotalDue = defaulters.reduce((s, d) => s + d.due, 0);
+
+  // Fees smaran SMS: ek chhota shisht Devanagari SMS (70 akshar),
+  // sms_queue me dedupe_key ke saath — ek mahine me ek hi baar.
+  const feeReminderMessage = (name: string, due: number): string => {
+    const first = (name || "").trim().split(/\s+/)[0] || "";
+    const withName = `नमस्ते, ${first} की फीस ₹${Math.round(due)} बाकी है। कृपया जमा कीजिए। तथागत अकादमी`;
+    if (first && withName.length <= 70) return withName;
+    return `नमस्ते, फीस ₹${Math.round(due)} बाकी है। कृपया जमा कीजिए। तथागत अकादमी ${ACADEMY_INFO.phoneRaw}`;
+  };
+
+  const queueFeeReminder = async (d: (typeof defaulters)[number]): Promise<boolean> => {
+    const mobile = mobileOf(d.student).replace(/\D/g, "").slice(-10);
+    if (mobile.length !== 10) return false;
+    const { error } = await sb.from("sms_queue").insert({
+      kind: "fees_reminder",
+      student_id: d.student.id,
+      family_id: d.student.family_id || null,
+      mobile,
+      message: feeReminderMessage(d.student.name, d.due),
+      month,
+      dedupe_key: `fees-reminder-${d.student.id}-${month}`,
+      created_by: profile?.id || null,
+    });
+    // Duplicate dedupe_key = is mahine ka smaran pehle ja chuka hai
+    if (error && !/duplicate|unique/i.test(error.message)) throw error;
+    return !error;
+  };
+
+  const remindOneSms = async (d: (typeof defaulters)[number]) => {
+    if (smsBusy) return;
+    if (mobileOf(d.student).replace(/\D/g, "").length < 10) {
+      return toast(
+        hi ? "इस विद्यार्थी का मोबाइल नंबर नहीं है।" : "No mobile number for this student.",
+        { tone: "error" }
+      );
+    }
+    setSmsBusy(true);
+    try {
+      const queued = await queueFeeReminder(d);
+      toast(
+        queued
+          ? hi
+            ? "फीस स्मरण SMS भेजने की सूची में डाल दिया गया है।"
+            : "Fee reminder SMS queued."
+          : hi
+            ? "इस महीने का स्मरण पहले ही भेजा जा चुका है।"
+            : "This month's reminder was already sent.",
+        { tone: queued ? "success" : "info" }
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: "error" });
+    } finally {
+      setSmsBusy(false);
+    }
+  };
+
+  const remindAllSms = async () => {
+    if (smsBusy || defaulters.length === 0) return;
+    setSmsBusy(true);
+    try {
+      let queued = 0;
+      let skipped = 0;
+      for (const d of defaulters) {
+        if (await queueFeeReminder(d)) queued += 1;
+        else skipped += 1;
+      }
+      toast(
+        hi
+          ? `${queued} स्मरण SMS सूची में डाले गए${skipped ? `, ${skipped} छोड़े गए (नंबर नहीं / पहले भेजा गया)` : ""}।`
+          : `${queued} reminder SMS queued${skipped ? `, ${skipped} skipped (no number / already sent)` : ""}.`,
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: "error" });
+    } finally {
+      setSmsBusy(false);
+    }
+  };
 
   const monthReceipts = useMemo(
     () => payments.filter((p) => (p.month || "").slice(0, 7) === month),
@@ -413,10 +1090,24 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
           active={tab}
           onChange={setTab}
           tabs={[
-            { id: "collect", label: "Collect Fee" },
-            { id: "defaulters", label: "Defaulters", count: defaulters.length },
-            { id: "history", label: "Receipts", count: monthReceipts.length },
-            { id: "online", label: "Online Requests", count: onlineReqs.length },
+            { id: "collect", label: hi ? "फीस जमा" : "Collect Fee" },
+            {
+              id: "family",
+              label: hi ? "परिवार" : "Family",
+              count: families.length || undefined,
+            },
+            { id: "heads", label: hi ? "फीस मद" : "Fee Heads" },
+            {
+              id: "defaulters",
+              label: hi ? "बकायादार" : "Defaulters",
+              count: defaulters.length,
+            },
+            { id: "history", label: hi ? "रसीदें" : "Receipts", count: monthReceipts.length },
+            {
+              id: "online",
+              label: hi ? "ऑनलाइन अनुरोध" : "Online Requests",
+              count: onlineReqs.length,
+            },
           ]}
         />
         <div className="flex items-center gap-2">
@@ -426,9 +1117,12 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
             onChange={(e) => setMonth(e.target.value)}
             className="w-auto tabular-nums"
           />
-          <Button variant="secondary" size="sm" onClick={exportFeesCSV}>
-            <Download size={14} /> CSV
-          </Button>
+          {/* Mahine ki saari rasidon ki CSV = kul sangrah, sirf Admin */}
+          {canCollectTotal && (
+            <Button variant="secondary" size="sm" onClick={exportFeesCSV}>
+              <Download size={14} /> CSV
+            </Button>
+          )}
         </div>
       </div>
 
@@ -496,12 +1190,181 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                       {hi ? "कुल देय" : "Total Payable"}
                     </div>
                     <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
-                      {formatINR(
-                        Math.max(0, netTuition - alreadyPaidForMonth) +
-                          previousBalance +
-                          (waiveLate ? 0 : Number(lateFee || 0))
-                      )}
+                      {formatINR(totalPayable)}
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Parivaar se juda student: bhai-behen aur kul baki */}
+              {selectedStudent?.family_id &&
+                (familyMembers.get(selectedStudent.family_id) || []).length > 1 && (
+                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47] text-xs space-y-1.5">
+                    <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
+                      <Users size={14} />
+                      {hi ? "परिवार के विद्यार्थी" : "Family students"}
+                      <span className="font-normal text-slate-500">
+                        · {formatMonthLabel(month, lang)}
+                      </span>
+                    </div>
+                    {(familyMembers.get(selectedStudent.family_id) || []).map((s) => {
+                      const d = memberDue(s);
+                      return (
+                        <div key={s.id} className="flex justify-between tabular-nums">
+                          <span className="text-slate-600 dark:text-slate-300">{s.name}</span>
+                          <span className="font-mono">
+                            {d.due > 0
+                              ? `${hi ? "बाकी" : "Due"} ${formatINR(d.due)}`
+                              : hi
+                                ? "पूरी जमा ✓"
+                                : "Paid in full"}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    <div className="flex items-center justify-between pt-1 border-t border-slate-200 dark:border-[#1F2F47]">
+                      <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                        {hi ? "परिवार का कुल बाकी" : "Family total due"}:{" "}
+                        {formatINR(
+                          (familyMembers.get(selectedStudent.family_id) || []).reduce(
+                            (sum, s) => sum + memberDue(s).due,
+                            0
+                          )
+                        )}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setSelectedFamilyId(selectedStudent.family_id as string);
+                          setTab("family");
+                        }}
+                      >
+                        {hi ? "एक साथ जमा कीजिए" : "Collect together"}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+              {/* Advance fees + fee heads */}
+              {selectedStudent && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Field label={hi ? "अग्रिम महीने (1–12)" : "Advance months (1–12)"}>
+                    <Select
+                      value={advanceMonths}
+                      onChange={(e) => setAdvanceMonths(Number(e.target.value))}
+                    >
+                      {Array.from({ length: 12 }, (_, i) => i + 1).map((n) => (
+                        <option key={n} value={n}>
+                          {n === 1
+                            ? hi
+                              ? "1 महीना (सामान्य)"
+                              : "1 month (normal)"
+                            : hi
+                              ? `${n} महीने (${formatMonthLabel(month, lang)} – ${formatMonthLabel(addMonths(month, n - 1), lang)})`
+                              : `${n} months (${formatMonthLabel(month, lang)} – ${formatMonthLabel(addMonths(month, n - 1), lang)})`}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field
+                    label={
+                      hi ? "अग्रिम छूट — कुल (₹)" : "Advance discount — total (₹)"
+                    }
+                  >
+                    <Input
+                      type="number"
+                      min="0"
+                      disabled={advanceMonths <= 1}
+                      value={advanceMonths <= 1 ? "0" : advanceDiscount}
+                      onChange={(e) => setAdvanceDiscount(e.target.value)}
+                      className="font-mono tabular-nums"
+                    />
+                  </Field>
+                </div>
+              )}
+              {selectedStudent && advanceMonths > 1 && (
+                <div className="text-xs text-slate-500 space-y-1 tabular-nums">
+                  {advanceRows.map((r) => (
+                    <div key={r.month} className="flex justify-between">
+                      <span>{formatMonthLabel(r.month, lang)}</span>
+                      <span className="font-mono">
+                        {hi ? "देय" : "Due"} {formatINR(r.due)}
+                        {r.paidAlready > 0
+                          ? ` · ${hi ? "जमा" : "Paid"} ${formatINR(r.paidAlready)}`
+                          : ""}
+                        {r.discountShare > 0
+                          ? ` · ${hi ? "छूट" : "Discount"} ${formatINR(r.discountShare)}`
+                          : ""}
+                        {" · "}
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {formatINR(r.payable)}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                  <p>
+                    {hi
+                      ? "हर महीने की अलग प्रविष्टि बनेगी और सब एक साथ जुड़ी रहेंगी।"
+                      : "Each month gets its own entry, linked together."}
+                  </p>
+                </div>
+              )}
+
+              {selectedStudent && applicableHeads.length > 0 && (
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 mb-2">
+                    <Tags size={14} />
+                    {hi ? "फीस मद जोड़िए" : "Add fee heads"}
+                    {headsTotal > 0 && (
+                      <span className="font-mono tabular-nums text-slate-500">
+                        · {formatINR(headsTotal)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    {applicableHeads.map((h) => {
+                      const checked = selectedHeads[h.id] !== undefined;
+                      return (
+                        <div key={h.id} className="flex items-center gap-2.5">
+                          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200 flex-1 min-w-0 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setSelectedHeads((prev) => {
+                                  const next = { ...prev };
+                                  if (e.target.checked) next[h.id] = String(h.amount);
+                                  else delete next[h.id];
+                                  return next;
+                                })
+                              }
+                            />
+                            <span className="truncate">
+                              {h.head}
+                              {h.batch_id
+                                ? ` · ${batchMap.get(h.batch_id)?.name || ""}`
+                                : ""}
+                            </span>
+                          </label>
+                          <Input
+                            type="number"
+                            min="0"
+                            disabled={!checked}
+                            value={checked ? selectedHeads[h.id] : String(h.amount)}
+                            onChange={(e) =>
+                              setSelectedHeads((prev) => ({
+                                ...prev,
+                                [h.id]: e.target.value,
+                              }))
+                            }
+                            className="w-24 font-mono tabular-nums text-right"
+                            aria-label={`${h.head} amount`}
+                          />
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -713,17 +1576,513 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         </div>
       )}
 
+      {tab === "family" && (
+        <div className="space-y-4">
+          <Card>
+            <SectionHeader
+              title={hi ? "परिवार / भाई-बहन" : "Family / Siblings"}
+              subtitle={
+                hi
+                  ? "भाई-बहन को एक परिवार से जोड़िए; फिर सबकी फीस एक साथ जमा होगी और हर बच्चे का हिस्सा अलग दर्ज होगा।"
+                  : "Link siblings into one family; collect together with each child's share recorded separately."
+              }
+            />
+            {familyError && (
+              <p className="text-xs text-rose-700 dark:text-rose-400 mb-3">
+                {hi
+                  ? `परिवार सूची लोड नहीं हो सकी: ${familyError}`
+                  : `Could not load families: ${familyError}`}
+              </p>
+            )}
+            {isManager ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <Field label={hi ? "परिवार का नाम" : "Family name"}>
+                    <Input
+                      value={famName}
+                      onChange={(e) => setFamName(e.target.value)}
+                      placeholder={hi ? "जैसे कश्यप परिवार" : "e.g. Kashyap family"}
+                    />
+                  </Field>
+                  <Field label={hi ? "अभिभावक का नाम" : "Parent name"}>
+                    <Input value={famParent} onChange={(e) => setFamParent(e.target.value)} />
+                  </Field>
+                  <Field label={hi ? "मोबाइल नंबर" : "Mobile number"}>
+                    <Input
+                      value={famMobile}
+                      onChange={(e) => setFamMobile(e.target.value)}
+                      inputMode="numeric"
+                      className="font-mono tabular-nums"
+                    />
+                  </Field>
+                </div>
+                <Button type="button" disabled={savingFamily} onClick={createFamily}>
+                  <Users size={14} />
+                  {savingFamily
+                    ? t("saving")
+                    : hi
+                      ? "नया परिवार जोड़िए"
+                      : "Add family"}
+                </Button>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <Field label={hi ? "विद्यार्थी चुनिए" : "Select student"}>
+                    <SearchSelect
+                      value={linkStudentId}
+                      onChange={setLinkStudentId}
+                      placeholder={hi ? "विद्यार्थी का नाम लिखिए…" : "Type student name..."}
+                      options={students
+                        .filter((s) => s.active)
+                        .map((s) => ({
+                          id: s.id,
+                          label: s.name,
+                          sub: [
+                            batchMap.get(s.batch_id || "")?.name,
+                            s.family_id
+                              ? families.find((f) => f.id === s.family_id)?.name ||
+                                (hi ? "परिवार से जुड़ा है" : "In a family")
+                              : hi
+                                ? "परिवार से नहीं जुड़ा"
+                                : "Not in a family",
+                          ]
+                            .filter(Boolean)
+                            .join(" · "),
+                        }))}
+                    />
+                  </Field>
+                  <Field label={hi ? "परिवार चुनिए" : "Select family"}>
+                    <Select
+                      value={selectedFamilyId}
+                      onChange={(e) => setSelectedFamilyId(e.target.value)}
+                    >
+                      <option value="">{hi ? "— परिवार चुनिए —" : "— Select family —"}</option>
+                      {families.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name || f.parent_name || f.id.slice(0, 8)}
+                          {` (${(familyMembers.get(f.id) || []).length})`}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={!linkStudentId || !selectedFamilyId}
+                  onClick={async () => {
+                    await linkStudentToFamily(linkStudentId, selectedFamilyId);
+                    setLinkStudentId("");
+                  }}
+                >
+                  {hi ? "विद्यार्थी को परिवार से जोड़िए" : "Link student to family"}
+                </Button>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                {hi
+                  ? "परिवार जोड़ना और फीस जमा करना Admin/Principal का काम है।"
+                  : "Family linking and collection are for Admin/Principal."}
+              </p>
+            )}
+          </Card>
+
+          {families.length === 0 ? (
+            <Card>
+              <EmptyState
+                icon={<Users size={20} />}
+                title={hi ? "अभी कोई परिवार नहीं है" : "No families yet"}
+                description={
+                  hi
+                    ? "ऊपर से परिवार जोड़कर भाई-बहन को उससे जोड़िए।"
+                    : "Add a family above and link siblings to it."
+                }
+              />
+            </Card>
+          ) : (
+            families.map((fam) => {
+              const members = familyMembers.get(fam.id) || [];
+              const dues = members.map((s) => ({ s, ...memberDue(s) }));
+              const familyTotalDue = dues.reduce((sum, d) => sum + d.due, 0);
+              const sharesTotal = dues.reduce((sum, d) => {
+                const raw = famShares[d.s.id];
+                return sum + (raw === undefined ? d.due : Math.max(0, Number(raw || 0)));
+              }, 0);
+              const isSelected = selectedFamilyId === fam.id;
+              return (
+                <Card key={fam.id}>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                        {fam.name || fam.parent_name || (hi ? "परिवार" : "Family")}
+                      </div>
+                      <div className="text-xs text-slate-500 tabular-nums">
+                        {[
+                          fam.parent_name && fam.name ? fam.parent_name : null,
+                          fam.mobile,
+                          hi
+                            ? `${members.length} विद्यार्थी`
+                            : `${members.length} students`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        {formatMonthLabel(month, lang)} ·{" "}
+                        {hi ? "कुल बाकी" : "Total due"}{" "}
+                        <span className="font-mono font-bold text-rose-700 dark:text-rose-400">
+                          {formatINR(familyTotalDue)}
+                        </span>
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isSelected ? "primary" : "secondary"}
+                        onClick={() => setSelectedFamilyId(isSelected ? "" : fam.id)}
+                      >
+                        {hi ? "फीस जमा" : "Collect"}
+                      </Button>
+                      {isAdmin && members.length === 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => deleteFamily(fam)}
+                        >
+                          {hi ? "हटाइए" : "Remove"}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {members.length === 0 ? (
+                    <p className="text-xs text-slate-500 mt-2">
+                      {hi
+                        ? "इस परिवार में अभी कोई विद्यार्थी नहीं जुड़ा है।"
+                        : "No students linked to this family yet."}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-[#1A2940] mt-1">
+                      {dues.map((d) => (
+                        <div
+                          key={d.s.id}
+                          className="py-2.5 flex flex-wrap items-center gap-2.5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                              {d.s.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 tabular-nums">
+                              {batchMap.get(d.s.batch_id || "")?.name || "—"} ·{" "}
+                              {hi ? "अपेक्षित" : "Expected"} {formatINR(d.expected)} ·{" "}
+                              {hi ? "जमा" : "Paid"} {formatINR(d.paid)} ·{" "}
+                              {hi ? "बाकी" : "Due"}{" "}
+                              <span className="font-mono font-semibold text-rose-700 dark:text-rose-400">
+                                {formatINR(d.due)}
+                              </span>
+                            </div>
+                          </div>
+                          {isSelected && isManager && (
+                            <Input
+                              type="number"
+                              min="0"
+                              value={famShares[d.s.id] ?? String(d.due)}
+                              onChange={(e) =>
+                                setFamShares((prev) => ({
+                                  ...prev,
+                                  [d.s.id]: e.target.value,
+                                }))
+                              }
+                              className="w-24 font-mono tabular-nums text-right"
+                              aria-label={`${d.s.name} share`}
+                            />
+                          )}
+                          {isManager && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => linkStudentToFamily(d.s.id, null)}
+                            >
+                              {hi ? "हटाइए" : "Unlink"}
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {isSelected && isManager && members.length > 0 && (
+                    <div className="mt-3 pt-3 border-t border-slate-100 dark:border-[#1A2940] space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <Field label={hi ? "भुगतान तिथि" : "Payment date"}>
+                          <Input
+                            type="date"
+                            value={famPaidOn}
+                            onChange={(e) => setFamPaidOn(e.target.value)}
+                          />
+                        </Field>
+                        <Field label={hi ? "भुगतान का तरीका" : "Payment method"}>
+                          <Select
+                            value={famMethod}
+                            onChange={(e) => setFamMethod(e.target.value as typeof famMethod)}
+                          >
+                            <option value="cash">{hi ? "नकद" : "Cash"}</option>
+                            <option value="upi">UPI</option>
+                            <option value="bank">{hi ? "बैंक" : "Bank Transfer"}</option>
+                            <option value="other">{hi ? "अन्य" : "Other"}</option>
+                          </Select>
+                        </Field>
+                        <div className="flex items-end pb-1 text-sm tabular-nums">
+                          <span className="text-slate-500 mr-2">
+                            {hi ? "कुल जमा" : "Total"}
+                          </span>
+                          <span className="font-mono font-bold text-slate-900 dark:text-white">
+                            {formatINR(sharesTotal)}
+                          </span>
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="lg"
+                        disabled={savingFamPay || sharesTotal <= 0}
+                        onClick={() => collectFamily(fam)}
+                      >
+                        <Wallet size={16} />
+                        {savingFamPay
+                          ? t("saving")
+                          : hi
+                            ? "परिवार की फीस एक साथ जमा कीजिए"
+                            : "Collect family fees together"}
+                      </Button>
+                      <p className="text-[11px] text-slate-500">
+                        {hi
+                          ? "हर बच्चे के हिस्से की अलग प्रविष्टि और रसीद बनेगी; सब एक साथ जुड़ी रहेंगी।"
+                          : "Each child's share gets its own entry and receipt, linked together."}
+                      </p>
+                    </div>
+                  )}
+                </Card>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {tab === "heads" && (
+        <Card>
+          <SectionHeader
+            title={hi ? "फीस मद (Fee Heads)" : "Fee Heads"}
+            subtitle={
+              hi
+                ? "प्रवेश, किताब, नोट्स जैसी मदें बनाइए; फीस जमा करते समय चुनकर जोड़िए। बैच चुनने पर मद केवल उसी बैच में दिखेगी।"
+                : "Create heads like Admission, Books, Notes; apply them while collecting. A batch-specific head shows only for that batch."
+            }
+          />
+          {feeHeadError && (
+            <p className="text-xs text-rose-700 dark:text-rose-400 mb-3">
+              {hi
+                ? `फीस मद सूची लोड नहीं हो सकी: ${feeHeadError}`
+                : `Could not load fee heads: ${feeHeadError}`}
+            </p>
+          )}
+          {isManager && (
+            <div className="space-y-3 mb-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Field label={hi ? "मद का नाम" : "Head name"}>
+                  <Input
+                    value={headName}
+                    onChange={(e) => setHeadName(e.target.value)}
+                    placeholder="Admission / Books / Notes…"
+                    list="fee-head-names"
+                  />
+                  <datalist id="fee-head-names">
+                    {["Admission", "Registration", "Books", "Notes", "Test Series", "Fine", "Other"].map(
+                      (n) => (
+                        <option key={n} value={n} />
+                      )
+                    )}
+                  </datalist>
+                </Field>
+                <Field label={hi ? "रकम (₹)" : "Amount (₹)"}>
+                  <Input
+                    type="number"
+                    min="0"
+                    value={headAmount}
+                    onChange={(e) => setHeadAmount(e.target.value)}
+                    className="font-mono tabular-nums"
+                  />
+                </Field>
+                <Field label={hi ? "बैच (वैकल्पिक)" : "Batch (optional)"}>
+                  <Select value={headBatchId} onChange={(e) => setHeadBatchId(e.target.value)}>
+                    <option value="">{hi ? "सभी बैच" : "All batches"}</option>
+                    {batches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+              <Button type="button" disabled={savingHead} onClick={addFeeHead}>
+                <Tags size={14} />
+                {savingHead ? t("saving") : hi ? "नई मद जोड़िए" : "Add fee head"}
+              </Button>
+            </div>
+          )}
+
+          {feeHeads.length === 0 ? (
+            <EmptyState
+              icon={<Tags size={20} />}
+              title={hi ? "अभी कोई फीस मद नहीं है" : "No fee heads yet"}
+            />
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+              {feeHeads.map((h) => (
+                <div key={h.id} className="py-2.5 flex flex-wrap items-center gap-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                      {h.head}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {h.batch_id
+                        ? batchMap.get(h.batch_id)?.name || (hi ? "बैच" : "Batch")
+                        : hi
+                          ? "सभी बैच"
+                          : "All batches"}
+                      {" · "}
+                      {h.active ? (hi ? "चालू" : "Active") : hi ? "बंद" : "Inactive"}
+                    </div>
+                  </div>
+                  <Input
+                    type="number"
+                    min="0"
+                    disabled={!isManager}
+                    value={headEdits[h.id] ?? String(h.amount)}
+                    onChange={(e) =>
+                      setHeadEdits((prev) => ({ ...prev, [h.id]: e.target.value }))
+                    }
+                    className="w-24 font-mono tabular-nums text-right"
+                    aria-label={`${h.head} amount`}
+                  />
+                  {isManager && (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          updateFeeHead(h, {
+                            amount: Math.max(0, Number(headEdits[h.id] ?? h.amount)),
+                          })
+                        }
+                      >
+                        {hi ? "सहेजिए" : "Save"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => updateFeeHead(h, { active: !h.active })}
+                      >
+                        {h.active
+                          ? hi
+                            ? "बंद कीजिए"
+                            : "Deactivate"
+                          : hi
+                            ? "चालू कीजिए"
+                            : "Activate"}
+                      </Button>
+                    </>
+                  )}
+                  {isAdmin && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => deleteFeeHead(h)}
+                    >
+                      {hi ? "हटाइए" : "Remove"}
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="text-[11px] text-slate-500 mt-3">
+            {hi
+              ? "मद हटाना केवल Admin कर सकता है। बंद मद फीस जमा करते समय नहीं दिखेगी।"
+              : "Only the Admin can remove a head. Inactive heads do not show while collecting."}
+          </p>
+        </Card>
+      )}
+
       {tab === "defaulters" && (
         <Card>
           <SectionHeader
-            title={`Pending Fees — ${formatMonthLabel(month, lang)}`}
-            subtitle={`${defaulters.length} students with remaining balance`}
+            title={
+              hi
+                ? `बकाया फीस — ${formatMonthLabel(month, lang)}`
+                : `Pending Fees — ${formatMonthLabel(month, lang)}`
+            }
+            subtitle={
+              hi
+                ? `${defaulters.length} विद्यार्थियों की फीस बाकी है${
+                    // Kul bakaya sirf Admin ko
+                    canCollectTotal
+                      ? ` · कुल बाकी ${formatINR(defaultersTotalDue)}`
+                      : ""
+                  }`
+                : `${defaulters.length} students with remaining balance${
+                    canCollectTotal
+                      ? ` · Total due ${formatINR(defaultersTotalDue)}`
+                      : ""
+                  }`
+            }
           />
+          <div className="flex flex-wrap items-center gap-2 mb-2">
+            <Select
+              value={defaulterBatch}
+              onChange={(e) => setDefaulterBatch(e.target.value)}
+              className="w-auto"
+              aria-label={hi ? "बैच चुनिए" : "Select batch"}
+            >
+              <option value="">{hi ? "सभी बैच" : "All batches"}</option>
+              {batches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </Select>
+            {isManager && defaulters.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={smsBusy}
+                onClick={remindAllSms}
+              >
+                <MessageCircle size={13} />
+                {smsBusy
+                  ? hi
+                    ? "भेजा जा रहा है…"
+                    : "Sending…"
+                  : hi
+                    ? "सभी को SMS स्मरण भेजिए"
+                    : "SMS reminder to all"}
+              </Button>
+            )}
+          </div>
           {defaulters.length === 0 ? (
             <EmptyState
               icon={<CheckCircle2 size={20} />}
-              title="All clear for this month"
-              description="No pending tuition balances remain."
+              title={hi ? "इस महीने सबकी फीस जमा है" : "All clear for this month"}
+              description={
+                hi
+                  ? "कोई बकाया नहीं बचा है।"
+                  : "No pending tuition balances remain."
+              }
             />
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
@@ -738,14 +2097,22 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                         {d.student.name}
                       </span>
                       <StatusText tone={d.paid > 0 ? "warning" : "danger"}>
-                        {d.paid > 0 ? "Partial" : "Unpaid"}
+                        {d.paid > 0
+                          ? hi
+                            ? "आंशिक जमा"
+                            : "Partial"
+                          : hi
+                            ? "जमा नहीं"
+                            : "Unpaid"}
                       </StatusText>
                     </div>
                     <div className="text-xs text-slate-500 tabular-nums">
-                      {d.batchName} · Expected {formatINR(d.expected)} · Paid {formatINR(d.paid)}
+                      {d.batchName} · {hi ? "अपेक्षित" : "Expected"}{" "}
+                      {formatINR(d.expected)} · {hi ? "जमा" : "Paid"}{" "}
+                      {formatINR(d.paid)}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <span className="font-mono text-sm font-bold text-rose-700 dark:text-rose-400 tabular-nums mr-1">
                       {formatINR(d.due)}
                     </span>
@@ -756,19 +2123,30 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                         setTab("collect");
                       }}
                     >
-                      Collect
+                      {hi ? "जमा कीजिए" : "Collect"}
                     </Button>
-                    {d.student.mobile && (
+                    {isManager && mobileOf(d.student) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={smsBusy}
+                        onClick={() => remindOneSms(d)}
+                      >
+                        SMS
+                      </Button>
+                    )}
+                    {mobileOf(d.student) && (
                       <a
                         href={whatsappUrl(
-                          d.student.mobile,
-                          `Fee reminder from ${ACADEMY_INFO.nameEn}: ₹${d.due} is pending for ${formatMonthLabel(month, lang)} for ${d.student.name}. Helpline: ${ACADEMY_INFO.phone}`
+                          mobileOf(d.student),
+                          `नमस्ते, ${d.student.name} की ${formatMonthLabel(month, "hi")} की फीस ₹${Math.round(d.due)} बाकी है। कृपया जमा कर दीजिए। — ${ACADEMY_INFO.nameHi}, ${ACADEMY_INFO.phone}`
                         )}
                         target="_blank"
                         rel="noreferrer"
                         className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400"
                       >
-                        <MessageCircle size={13} /> Remind
+                        <MessageCircle size={13} /> WhatsApp
                       </a>
                     )}
                   </div>
@@ -828,37 +2206,166 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
       )}
 
       {tab === "online" && (
-        <Card>
-          <SectionHeader title="Online Payment Requests" subtitle="Pending UPI submissions awaiting confirmation" />
-          {onlineReqs.length === 0 ? (
-            <EmptyState icon={<CheckCircle2 size={20} />} title="No pending requests" />
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
-              {onlineReqs.map((req) => (
-                <div key={String(req.id)} className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-medium text-slate-900 dark:text-white">
-                      {String(req.payer_name || "Parent submission")}
+        <div className="space-y-4">
+          <Card>
+            <SectionHeader
+              title={hi ? "ऑनलाइन UPI अनुरोध" : "Online Payment Requests"}
+              subtitle={
+                hi
+                  ? `पुष्टि बाकी अनुरोध${
+                      // Kul rakam sirf Admin ko
+                      canCollectTotal && onlineReqs.length > 0
+                        ? ` · कुल ${formatINR(onlineReqs.reduce((s, r) => s + Number(r.amount || 0), 0))}`
+                        : ""
+                    } — बैंक/UPI में पैसा देखकर ही पुष्टि कीजिए। पुष्टि केवल Admin करेगा।`
+                  : `Pending UPI submissions${
+                      canCollectTotal && onlineReqs.length > 0
+                        ? ` · Total ${formatINR(onlineReqs.reduce((s, r) => s + Number(r.amount || 0), 0))}`
+                        : ""
+                    } — confirm only after seeing the money. Only the Admin confirms.`
+              }
+            />
+            {onlineReqs.length === 0 ? (
+              <EmptyState
+                icon={<CheckCircle2 size={20} />}
+                title={hi ? "कोई अनुरोध बाकी नहीं है" : "No pending requests"}
+              />
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                {onlineReqs.map((req) => (
+                  <div key={req.id} className="py-3 space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 dark:text-white">
+                          {req.payer_name ||
+                            (hi ? "अभिभावक का अनुरोध" : "Parent submission")}
+                          {req.payer_mobile ? (
+                            <span className="text-xs font-normal text-slate-500 font-mono tabular-nums">
+                              {" · "}
+                              {req.payer_mobile}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="text-xs text-slate-500 font-mono tabular-nums">
+                          UTR: {req.utr || "—"} ·{" "}
+                          {req.month ? formatMonthLabel(req.month, lang) : ""}
+                          {req.created_at
+                            ? ` · ${formatDate(req.created_at.slice(0, 10), lang)}`
+                            : ""}
+                        </div>
+                        {(req.allocations || []).length > 0 && (
+                          <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums mt-1 space-y-0.5">
+                            {(req.allocations || []).map((a, i) => (
+                              <div key={i} className="flex justify-between gap-4 max-w-xs">
+                                <span className="truncate">
+                                  {a.student_name ||
+                                    studentMap.get(a.student_id || "")?.name ||
+                                    (hi ? "विद्यार्थी" : "Student")}
+                                </span>
+                                <span className="font-mono">
+                                  {formatINR(a.amount_paid)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                        {formatINR(req.amount)}
+                      </span>
                     </div>
-                    <div className="text-xs text-slate-500 font-mono tabular-nums">
-                      UTR: {String(req.utr || "—")} · {String(req.month || "")}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono font-bold tabular-nums">
-                      {formatINR(Number(req.amount || 0))}
-                    </span>
-                    {isManager && (
-                      <Button size="sm" onClick={() => confirmOnlineRequest(String(req.id))}>
-                        Confirm
-                      </Button>
+                    {isAdmin ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          size="sm"
+                          disabled={onlineBusyId === req.id}
+                          onClick={() => confirmOnlineRequest(req.id)}
+                        >
+                          <CheckCircle2 size={13} />
+                          {hi ? "पुष्टि कीजिए" : "Confirm"}
+                        </Button>
+                        <Input
+                          value={rejectReasons[req.id] || ""}
+                          onChange={(e) =>
+                            setRejectReasons((prev) => ({
+                              ...prev,
+                              [req.id]: e.target.value,
+                            }))
+                          }
+                          placeholder={
+                            hi ? "अस्वीकार का कारण (वैकल्पिक)" : "Reject reason (optional)"
+                          }
+                          className="w-56"
+                        />
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={onlineBusyId === req.id}
+                          onClick={() => rejectOnlineRequest(req.id)}
+                        >
+                          <XCircle size={13} />
+                          {hi ? "अस्वीकार कीजिए" : "Reject"}
+                        </Button>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500">
+                        {hi
+                          ? "पुष्टि या अस्वीकार केवल Admin करेगा।"
+                          : "Only the Admin can confirm or reject."}
+                      </p>
                     )}
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          {onlineHistory.length > 0 && (
+            <Card>
+              <SectionHeader
+                title={hi ? "हाल के ऑनलाइन अनुरोध" : "Recent online requests"}
+              />
+              <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                {onlineHistory.map((req) => (
+                  <div
+                    key={req.id}
+                    className="py-2.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm text-slate-900 dark:text-white truncate">
+                        {(req.allocations || [])
+                          .map(
+                            (a) =>
+                              a.student_name ||
+                              studentMap.get(a.student_id || "")?.name ||
+                              ""
+                          )
+                          .filter(Boolean)
+                          .join(", ") ||
+                          req.payer_name ||
+                          (hi ? "अभिभावक का अनुरोध" : "Parent submission")}
+                      </div>
+                      <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                        UTR {req.utr || "—"} ·{" "}
+                        {req.month ? formatMonthLabel(req.month, lang) : ""} ·{" "}
+                        {formatINR(req.amount)}
+                      </div>
+                    </div>
+                    <StatusText tone={req.status === "confirmed" ? "success" : "danger"}>
+                      {req.status === "confirmed"
+                        ? hi
+                          ? "पुष्टि हो गई"
+                          : "Confirmed"
+                        : hi
+                          ? `अस्वीकार${req.reject_reason ? ` — ${req.reject_reason}` : ""}`
+                          : `Rejected${req.reject_reason ? ` — ${req.reject_reason}` : ""}`}
+                    </StatusText>
+                  </div>
+                ))}
+              </div>
+            </Card>
           )}
-        </Card>
+        </div>
       )}
 
       {/* Printable Receipt Modal */}
@@ -908,6 +2415,36 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
               <div className="flex justify-between"><span className="text-slate-500">Method</span><span className="uppercase">{receipt.method}</span></div>
               {Number(receipt.late_fee || 0) > 0 && (
                 <div className="flex justify-between"><span className="text-slate-500">Late Fee</span><span className="font-mono">{formatINR(receipt.late_fee)}</span></div>
+              )}
+              {(Array.isArray(receipt.heads)
+                ? (receipt.heads as unknown as Array<{ head?: string; amount?: number }>)
+                : []
+              ).map((h, i) => (
+                <div key={i} className="flex justify-between">
+                  <span className="text-slate-500">{h.head}</span>
+                  <span className="font-mono">{formatINR(h.amount)}</span>
+                </div>
+              ))}
+              {Number(receipt.advance_months || 0) > 1 && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">
+                    {hi ? "अग्रिम फीस" : "Advance fees"}
+                  </span>
+                  <span>
+                    {receipt.advance_months} {hi ? "महीने" : "months"}
+                    {Number(receipt.advance_discount || 0) > 0
+                      ? ` · ${hi ? "छूट" : "Discount"} ${formatINR(receipt.advance_discount)}`
+                      : ""}
+                  </span>
+                </div>
+              )}
+              {receipt.family_group && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">
+                    {hi ? "परिवार की एक साथ फीस" : "Family combined fees"}
+                  </span>
+                  <span>{hi ? "यह हिस्सा" : "This share"}</span>
+                </div>
               )}
               {Number(receipt.previous_balance || 0) > 0 && (
                 <div className="flex justify-between">

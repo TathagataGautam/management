@@ -89,3 +89,27 @@ Baki: hisab gahrai, SMS screen, backup/restore xlsx, adhikar barikiyan, reports,
 - SMS screen Settings me: pending/recent, akshar ginti, parent link band karna.
 - Backup/restore sirf Admin, dohri pushti, sms_queue/parent_links bahar.
 Baki: adhikar barikiyan, reports, antaral/batch badalna, ank/parinaam, Android SMS sender.
+
+## Family/UPI/Advance/Fee-Heads/Defaulter hissa (19 Dec 2026 raat)
+- Family tab Fees me: parivaar banana, bhai-behen jodna/hatana, mahine ka kul baki, ek saath fees (har hisse ki alag entry, family_group).
+- Portal: student dashboard + parivaar kul baki + UPI QR/ID/mobile + hisse chun kar UTR bhejna (submit_online_payment RPC); Settings me alag Online UPI section (sirf Admin). Confirm/reject sirf Admin.
+- Advance fees 1-12 mahine collect me: linked entries (advance_group), kul discount hisso me, pehle se jama mahine ghate hue.
+- Fee Heads tab: CRUD (apna naam bhi, batch-scope, active/band, hatana sirf Admin) + collect me tick karke lagana (heads snapshot raseed par).
+- Defaulter: mahina + batch chhantna, SMS smaran (ek/ sab, 70 akshar Devanagari, dedupe), WhatsApp; kul bakaya/online kul sirf Admin.
+- Naya schema: schema_family_upi_advance.sql (schema.sql Section 49) — Supabase me chalana baki hai; UPI ID/naam/mobile Admin ko Settings me bharna hai.
+
+## Chautha hissa + poora milan (19 Dec 2026 raat)
+- Adhikar: Admin rights tab me batch ticks + library/admission ticks; teacher sirf tick batch; kul sangrah sirf Admin.
+- Reports: vidyarthi, fees (manager, kul Admin), upasthiti; CSV/print.
+- Antaral/batch badalna history ke saath; ank/parinam/medha suchi; timetable day fix.
+- Enquiry board, leave, notice/event, visitor, stock; certificate/admit card; behaviour notes.
+- Family/sibling, online UPI/QR/UTR/Admin confirm-reject, advance fees, fee heads, defaulter SMS.
+- CSV 21 suchiyan, history/search/filter/undo (before_data wale naye log), global search receipt/actions, notification centre.
+Baki saaf suchi:
+1. Supabase me schema_family_upi_advance.sql chalana; Admin UPI ID/naam/mobile bharna.
+2. Android SIM SMS sender naye management ke liye (pending SMS asal bhejna), phone live test.
+3. Undo ke liye purane mutation callers me beforeData jodna; purane log undo nahi honge.
+4. Gap dinon ki fees/attendance ginati Fees/Attendance me jodna; naam likhkar inactive/delete niyam.
+5. Parent portal me behaviour notes dikhana; logged-in student portal UPI submit.
+6. Data-star RLS: Principal/tick teacher fee rows padh sakta hai—band karna Tathagata nirnay.
+7. Kuch purani kamiyan: redo/trash screen, photo crop/upload jaanch, salary slip/heads gehrai, alumni/advance kuch hisse, new session/bulk admission/date-sheet gehrai, Admin 2FA, xlsx backup, poori Hindi har screen jaanch.

@@ -12,6 +12,9 @@ import {
   GraduationCap,
   Layers,
   Trash2,
+  Clock,
+  History,
+  ArrowRight,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -28,11 +31,19 @@ import {
   toCSV,
   whatsappUrl,
 } from "../lib/utils";
-import type { Batch, FeePayment, Student } from "../lib/types";
+import type {
+  Batch,
+  FeePayment,
+  GapFeeMode,
+  Student,
+  StudentBatchChange,
+  StudentGap,
+} from "../lib/types";
 import {
   StudentDocumentSheet,
   type StudentDocType,
 } from "../components/Documents";
+import { BehaviourNotes } from "../components/BehaviourNotes";
 import {
   Button,
   Card,
@@ -48,6 +59,44 @@ import {
   useToast,
 } from "../components/ui/Primitives";
 
+/* ---------- Student gap / batch change helpers ---------- */
+
+// Migration (schema_student_gap.sql / schema_batch_change.sql) abhi Run
+// na hua ho to table nahi milegi — app toote nahi, purane tareeke se
+// kaam hoga aur notice aayega.
+const isMissingTableError = (
+  error: { code?: string; message?: string } | null | undefined
+): boolean =>
+  !!error &&
+  (error.code === "42P01" ||
+    error.code === "PGRST205" ||
+    /does not exist|schema cache|could not find the table/i.test(
+      error.message || ""
+    ));
+
+const feeModeLabel = (mode: GapFeeMode | string, hi: boolean): string => {
+  if (mode === "waived")
+    return hi ? "आधे महीने की फीस भी माफ़" : "Partial month fee waived";
+  if (mode === "full")
+    return hi ? "आधे महीने की भी पूरी फीस" : "Full fee for the partial month";
+  return hi ? "दिनों के अनुसार फीस" : "Fee by days attended";
+};
+
+// 'YYYY-MM' me mahine jodo/ghatao
+const addMonthsYM = (ym: string, months: number): string => {
+  const [y, m] = ym.slice(0, 7).split("-").map(Number);
+  const d = new Date(y, m - 1 + months, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+};
+
+// Gap ke din = to_date - from_date (schema ke hisab se)
+const gapDayCount = (from: string, to: string): number =>
+  Math.round(
+    (new Date(`${to}T00:00:00`).getTime() -
+      new Date(`${from}T00:00:00`).getTime()) /
+      86400000
+  );
+
 export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const { students, batches, profile, isManager, isAdmin, hasRight, logoSrc, refreshCore } =
     useAppData();
@@ -61,7 +110,11 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const [statusFilter, setStatusFilter] = useState<"active" | "inactive" | "all">("active");
 
   const [editStudent, setEditStudent] = useState<Partial<Student> | null>(
-    initialSub === "new" ? { active: true, admission_date: todayISO() } : null
+    // Naya admission form sirf manager ya admission tick wale ko
+    // khulega — Dashboard se seedha "new" aane par bhi.
+    initialSub === "new" && (isManager || hasRight("admission"))
+      ? { active: true, admission_date: todayISO() }
+      : null
   );
   const [editBatch, setEditBatch] = useState<Partial<Batch> | null>(null);
   const [docStudent, setDocStudent] = useState<{ s: Student; type: StudentDocType } | null>(null);
@@ -75,6 +128,42 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   >([]);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
+  // Gap + batch-change history (profile me dikhti hai)
+  const [profileGaps, setProfileGaps] = useState<StudentGap[]>([]);
+  const [profileBatchChanges, setProfileBatchChanges] = useState<
+    StudentBatchChange[]
+  >([]);
+  const [gapTableMissing, setGapTableMissing] = useState(false);
+  const [batchChangeTableMissing, setBatchChangeTableMissing] =
+    useState(false);
+
+  // Gap shuru / punah pravesh sheet (sirf Manager)
+  const [gapSheet, setGapSheet] = useState<{
+    student: Student;
+    mode: "start" | "rejoin";
+  } | null>(null);
+  const [gapForm, setGapForm] = useState<{
+    fromDate: string;
+    toDate: string;
+    feeMode: GapFeeMode;
+    reason: string;
+  }>({ fromDate: todayISO(), toDate: todayISO(), feeMode: "days", reason: "" });
+  // Rejoin ke samay khula gap (profile ke bahar se khule to load hota hai);
+  // undefined = abhi load ho raha hai, null = koi khula gap nahi
+  const [rejoinOpenGap, setRejoinOpenGap] = useState<
+    StudentGap | null | undefined
+  >(undefined);
+
+  // Batch badalne ki sheet (sirf Manager)
+  const [batchChangeSheet, setBatchChangeSheet] = useState<Student | null>(
+    null
+  );
+  const [batchChangeForm, setBatchChangeForm] = useState<{
+    toBatchId: string;
+    changeDate: string;
+    feeFrom: "same" | "next";
+    reason: string;
+  }>({ toBatchId: "", changeDate: todayISO(), feeFrom: "same", reason: "" });
 
   useEffect(() => {
     let alive = true;
@@ -83,8 +172,10 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     setProfileError(null);
     setProfilePayments([]);
     setProfileAttendance([]);
+    setProfileGaps([]);
+    setProfileBatchChanges([]);
     (async () => {
-      const [payRes, attRes] = await Promise.all([
+      const [payRes, attRes, gapRes, changeRes] = await Promise.all([
         sb
           .from("fees_payments")
           .select("*")
@@ -97,9 +188,29 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           .eq("student_id", profileStudent.id)
           .is("deleted_at", null)
           .order("date", { ascending: false }),
+        sb
+          .from("student_gaps")
+          .select("*")
+          .eq("student_id", profileStudent.id)
+          .is("deleted_at", null)
+          .order("from_date", { ascending: false }),
+        sb
+          .from("student_batch_changes")
+          .select("*")
+          .eq("student_id", profileStudent.id)
+          .is("deleted_at", null)
+          .order("change_date", { ascending: false }),
       ]);
       if (!alive) return;
-      const errors = [payRes.error, attRes.error].filter(Boolean);
+      // Table na bani ho (migration baki) to error nahi, notice dikhega
+      setGapTableMissing(isMissingTableError(gapRes.error));
+      setBatchChangeTableMissing(isMissingTableError(changeRes.error));
+      const errors = [
+        payRes.error,
+        attRes.error,
+        isMissingTableError(gapRes.error) ? null : gapRes.error,
+        isMissingTableError(changeRes.error) ? null : changeRes.error,
+      ].filter(Boolean);
       if (errors.length > 0) {
         setProfileError(
           hi
@@ -109,6 +220,10 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       }
       setProfilePayments((payRes.data as FeePayment[]) || []);
       setProfileAttendance(attRes.data || []);
+      setProfileGaps((gapRes.data as StudentGap[]) || []);
+      setProfileBatchChanges(
+        (changeRes.data as StudentBatchChange[]) || []
+      );
       setProfileLoading(false);
     })();
     return () => {
@@ -116,6 +231,42 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profileStudent]);
+
+  // Gap/batch badalne ke baad profile khula rahe to naya status/batch
+  // wahi dikhe (students list refresh hone par profile bhi taza ho)
+  useEffect(() => {
+    if (!profileStudent) return;
+    const fresh = students.find((s) => s.id === profileStudent.id);
+    if (
+      fresh &&
+      (fresh.active !== profileStudent.active ||
+        fresh.batch_id !== profileStudent.batch_id)
+    ) {
+      setProfileStudent(fresh);
+    }
+  }, [students, profileStudent]);
+
+  const refreshProfileHistory = async (studentId: string) => {
+    const [gapRes, changeRes] = await Promise.all([
+      sb
+        .from("student_gaps")
+        .select("*")
+        .eq("student_id", studentId)
+        .is("deleted_at", null)
+        .order("from_date", { ascending: false }),
+      sb
+        .from("student_batch_changes")
+        .select("*")
+        .eq("student_id", studentId)
+        .is("deleted_at", null)
+        .order("change_date", { ascending: false }),
+    ]);
+    setGapTableMissing(isMissingTableError(gapRes.error));
+    setBatchChangeTableMissing(isMissingTableError(changeRes.error));
+    if (!gapRes.error) setProfileGaps((gapRes.data as StudentGap[]) || []);
+    if (!changeRes.error)
+      setProfileBatchChanges((changeRes.data as StudentBatchChange[]) || []);
+  };
 
   const profileFees = useMemo(() => {
     const byMonth = new Map<string, { due: number; carried: number; paid: number }>();
@@ -188,6 +339,16 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const saveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editStudent?.name?.trim()) return;
+    // Badlav (edit) sirf manager; naya admission manager ya
+    // admission tick wala teacher/staff.
+    if (editStudent.id ? !isManager : !canAdd) {
+      return toast(
+        hi
+          ? "आपको यह करने का अधिकार नहीं है।"
+          : "You do not have permission to do this.",
+        { tone: "error" }
+      );
+    }
     setSaving(true);
     try {
       const payload = {
@@ -240,18 +401,295 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     }
   };
 
-  const toggleActive = async (s: Student) => {
-    const next = !s.active;
-    const { error } = await sb.from("students").update({ active: next }).eq("id", s.id);
-    if (error) return toast(error.message, { tone: "error" });
-    await refreshCore(true);
-    toast(next ? `${s.name} reactivated` : `${s.name} marked inactive`, {
-      tone: "success",
-      onUndo: async () => {
-        await sb.from("students").update({ active: !next }).eq("id", s.id);
-        await refreshCore(true);
-      },
+  /* ---------- Student gap: shuru (inactive) / punah pravesh (active) ---------- */
+
+  const openGapStart = (s: Student) => {
+    setGapForm({
+      fromDate: todayISO(),
+      toDate: todayISO(),
+      feeMode: "days",
+      reason: "",
     });
+    setRejoinOpenGap(undefined);
+    setGapSheet({ student: s, mode: "start" });
+  };
+
+  const openRejoin = async (s: Student) => {
+    setGapForm({
+      fromDate: todayISO(),
+      toDate: todayISO(),
+      feeMode: "days",
+      reason: "",
+    });
+    setRejoinOpenGap(undefined);
+    setGapSheet({ student: s, mode: "rejoin" });
+    // Khula gap dhoondho (profile se aaye to wahi se, warna query se)
+    const known =
+      profileStudent?.id === s.id
+        ? profileGaps.find((g) => !g.to_date)
+        : undefined;
+    if (known) {
+      setRejoinOpenGap(known);
+      return;
+    }
+    const { data, error } = await sb
+      .from("student_gaps")
+      .select("*")
+      .eq("student_id", s.id)
+      .is("to_date", null)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (error && isMissingTableError(error)) setGapTableMissing(true);
+    setRejoinOpenGap((data as StudentGap | null) || null);
+  };
+
+  const submitGap = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!gapSheet || saving) return;
+    // Khula gap load hone se pehle submit na ho (Enter key se bhi nahi)
+    if (gapSheet.mode === "rejoin" && rejoinOpenGap === undefined) return;
+    const s = gapSheet.student;
+    setSaving(true);
+    try {
+      if (gapSheet.mode === "start") {
+        const fromDate = gapForm.fromDate;
+        if (!fromDate)
+          throw new Error(
+            hi ? "अंतराल शुरू होने की तिथि चुनिए।" : "Choose the gap start date."
+          );
+        if (fromDate > todayISO())
+          throw new Error(
+            hi
+              ? "अंतराल की तिथि आगे की नहीं हो सकती।"
+              : "The gap start date cannot be in the future."
+          );
+        // Ek student ka ek hi khula gap
+        const { data: openGap, error: openErr } = await sb
+          .from("student_gaps")
+          .select("id,from_date")
+          .eq("student_id", s.id)
+          .is("to_date", null)
+          .is("deleted_at", null)
+          .maybeSingle();
+        if (openErr && !isMissingTableError(openErr)) throw openErr;
+        if (openGap)
+          throw new Error(
+            hi
+              ? `${s.name} का अंतराल पहले से चल रहा है (${formatDate(openGap.from_date, lang)} से)। पहले पुनः प्रवेश कीजिए।`
+              : `${s.name} already has an open gap (since ${formatDate(openGap.from_date, lang)}). Rejoin first.`
+          );
+        let gapId: string | null = null;
+        if (!isMissingTableError(openErr)) {
+          const { data, error } = await sb
+            .from("student_gaps")
+            .insert({
+              student_id: s.id,
+              from_date: fromDate,
+              to_date: null,
+              reason: gapForm.reason.trim() || null,
+              fee_mode: "days",
+              created_by: profile?.id || null,
+            })
+            .select("id")
+            .single();
+          if (error && !isMissingTableError(error)) throw error;
+          if (error) setGapTableMissing(true);
+          gapId = data?.id || null;
+        } else {
+          setGapTableMissing(true);
+        }
+        const { error: updErr } = await sb
+          .from("students")
+          .update({ active: false })
+          .eq("id", s.id);
+        if (updErr) {
+          // Student inactive nahi hua to gap record bhi wapas lo
+          if (gapId)
+            await sb
+              .from("student_gaps")
+              .update({ deleted_at: new Date().toISOString() })
+              .eq("id", gapId);
+          throw updErr;
+        }
+        await logActivity({
+          actor: profile,
+          action: "update",
+          tableName: "student_gaps",
+          recordId: gapId,
+          description: `Gap started: ${s.name} from ${fromDate}${gapForm.reason.trim() ? ` (${gapForm.reason.trim()})` : ""}`,
+        });
+        toast(
+          gapId
+            ? hi
+              ? `${s.name} का अंतराल शुरू हो गया है।`
+              : `Gap started for ${s.name}.`
+            : hi
+              ? `${s.name} निष्क्रिय हो गए हैं। अंतराल दर्ज करने के लिए schema_student_gap.sql चलाना बाकी है।`
+              : `${s.name} marked inactive. Run schema_student_gap.sql to record gaps.`,
+          { tone: "success" }
+        );
+      } else {
+        // Punah pravesh (rejoin)
+        const toDate = gapForm.toDate;
+        if (!toDate)
+          throw new Error(
+            hi ? "पुनः प्रवेश की तिथि चुनिए।" : "Choose the rejoin date."
+          );
+        if (toDate > todayISO())
+          throw new Error(
+            hi
+              ? "पुनः प्रवेश की तिथि आगे की नहीं हो सकती।"
+              : "The rejoin date cannot be in the future."
+          );
+        const openGap = rejoinOpenGap || null;
+        if (openGap && toDate <= openGap.from_date)
+          throw new Error(
+            hi
+              ? `पुनः प्रवेश की तिथि अंतराल शुरू होने की तिथि (${formatDate(openGap.from_date, lang)}) के बाद की होनी चाहिए।`
+              : `The rejoin date must be after the gap start date (${formatDate(openGap.from_date, lang)}).`
+          );
+        if (openGap) {
+          const { error } = await sb
+            .from("student_gaps")
+            .update({
+              to_date: toDate,
+              fee_mode: gapForm.feeMode,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", openGap.id)
+            .is("to_date", null);
+          if (error) throw error;
+        }
+        const { error: updErr } = await sb
+          .from("students")
+          .update({ active: true })
+          .eq("id", s.id);
+        if (updErr) {
+          if (openGap)
+            await sb
+              .from("student_gaps")
+              .update({ to_date: null, updated_at: new Date().toISOString() })
+              .eq("id", openGap.id);
+          throw updErr;
+        }
+        await logActivity({
+          actor: profile,
+          action: "update",
+          tableName: "student_gaps",
+          recordId: openGap?.id || null,
+          description: openGap
+            ? `Rejoined: ${s.name} on ${toDate}, fee mode ${gapForm.feeMode}`
+            : `Reactivated (no open gap): ${s.name}`,
+        });
+        toast(
+          hi
+            ? `${s.name} का पुनः प्रवेश हो गया है।`
+            : `${s.name} has rejoined.`,
+          { tone: "success" }
+        );
+      }
+      setGapSheet(null);
+      await refreshCore(true);
+      if (profileStudent?.id === s.id) await refreshProfileHistory(s.id);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed", { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /* ---------- Batch badalna ---------- */
+
+  const openBatchChange = (s: Student) => {
+    setBatchChangeForm({
+      toBatchId: "",
+      changeDate: todayISO(),
+      feeFrom: "same",
+      reason: "",
+    });
+    setBatchChangeSheet(s);
+  };
+
+  const submitBatchChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!batchChangeSheet || saving) return;
+    const s = batchChangeSheet;
+    const toBatch = batchMap.get(batchChangeForm.toBatchId);
+    const fromBatch = batchMap.get(s.batch_id || "");
+    setSaving(true);
+    try {
+      if (!toBatch)
+        throw new Error(hi ? "नया बैच चुनिए।" : "Choose the new batch.");
+      if (toBatch.id === s.batch_id)
+        throw new Error(
+          hi
+            ? "विद्यार्थी पहले से इसी बैच में हैं।"
+            : "The student is already in this batch."
+        );
+      const changeDate = batchChangeForm.changeDate;
+      if (!changeDate)
+        throw new Error(
+          hi ? "बैच बदलने की तिथि चुनिए।" : "Choose the change date."
+        );
+      const feeFromMonth = addMonthsYM(
+        changeDate.slice(0, 7),
+        batchChangeForm.feeFrom === "next" ? 1 : 0
+      );
+      const { data, error } = await sb
+        .from("student_batch_changes")
+        .insert({
+          student_id: s.id,
+          from_batch_id: s.batch_id || null,
+          to_batch_id: toBatch.id,
+          from_batch_name: fromBatch?.name || null,
+          to_batch_name: toBatch.name,
+          change_date: changeDate,
+          fee_from_month: feeFromMonth,
+          reason: batchChangeForm.reason.trim() || null,
+          created_by: profile?.id || null,
+        })
+        .select("id")
+        .single();
+      if (error && !isMissingTableError(error)) throw error;
+      if (error) setBatchChangeTableMissing(true);
+      const changeId = data?.id || null;
+      const { error: updErr } = await sb
+        .from("students")
+        .update({ batch_id: toBatch.id })
+        .eq("id", s.id);
+      if (updErr) {
+        if (changeId)
+          await sb
+            .from("student_batch_changes")
+            .update({ deleted_at: new Date().toISOString() })
+            .eq("id", changeId);
+        throw updErr;
+      }
+      await logActivity({
+        actor: profile,
+        action: "update",
+        tableName: "student_batch_changes",
+        recordId: changeId,
+        description: `Batch changed: ${s.name} ${fromBatch?.name || "—"} -> ${toBatch.name} from ${changeDate}, fee from ${feeFromMonth}`,
+      });
+      toast(
+        changeId
+          ? hi
+            ? `${s.name} का बैच बदल गया है: ${toBatch.name}।`
+            : `${s.name} moved to ${toBatch.name}.`
+          : hi
+            ? `${s.name} का बैच बदल गया है। इतिहास दर्ज करने के लिए schema_batch_change.sql चलाना बाकी है।`
+            : `${s.name} moved to ${toBatch.name}. Run schema_batch_change.sql to record history.`,
+        { tone: "success" }
+      );
+      setBatchChangeSheet(null);
+      await refreshCore(true);
+      if (profileStudent?.id === s.id) await refreshProfileHistory(s.id);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed", { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const softDeleteStudent = async (s: Student) => {
@@ -529,11 +967,29 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                                   </button>
                                   <button
                                     type="button"
-                                    title={s.active ? "Deactivate" : "Reactivate"}
-                                    onClick={() => toggleActive(s)}
+                                    title={
+                                      s.active
+                                        ? hi
+                                          ? "अंतराल शुरू कीजिए"
+                                          : "Start gap"
+                                        : hi
+                                          ? "पुनः प्रवेश"
+                                          : "Rejoin"
+                                    }
+                                    onClick={() =>
+                                      s.active ? openGapStart(s) : openRejoin(s)
+                                    }
                                     className="p-2 rounded-lg text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
                                   >
                                     <Power size={15} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title={hi ? "बैच बदलिए" : "Change Batch"}
+                                    onClick={() => openBatchChange(s)}
+                                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    <Layers size={15} />
                                   </button>
                                 </>
                               )}
@@ -623,13 +1079,39 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                           <IdCard size={12} /> पहचान-पत्र
                         </button>
                         {isManager && (
-                          <button
-                            type="button"
-                            onClick={() => setEditStudent(s)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
-                          >
-                            <Edit3 size={12} /> Edit
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setEditStudent(s)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
+                            >
+                              <Edit3 size={12} /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                s.active ? openGapStart(s) : openRejoin(s)
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
+                            >
+                              <Clock size={12} />{" "}
+                              {s.active
+                                ? hi
+                                  ? "अंतराल"
+                                  : "Gap"
+                                : hi
+                                  ? "पुनः प्रवेश"
+                                  : "Rejoin"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openBatchChange(s)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
+                            >
+                              <Layers size={12} />{" "}
+                              {hi ? "बैच बदलिए" : "Change Batch"}
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -696,7 +1178,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
 
       {/* Add/Edit Student Sheet */}
       <Sheet
-        open={!!editStudent}
+        open={!!editStudent && (editStudent.id ? isManager : canAdd)}
         onClose={() => setEditStudent(null)}
         title={editStudent?.id ? "Edit Student" : "New Student Admission"}
         size="lg"
@@ -720,12 +1202,31 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 onChange={(e) => setEditStudent({ ...editStudent, name: e.target.value })}
               />
             </Field>
-            <Field label="Batch">
+            <Field
+              label="Batch"
+              hint={
+                editStudent.id
+                  ? hi
+                    ? "बैच बदलने के लिए विद्यार्थी की प्रोफ़ाइल से ‘बैच बदलिए’ चुनिए, ताकि इतिहास दर्ज रहे।"
+                    : "To change the batch, use “Change Batch” from the student profile so history is recorded."
+                  : undefined
+              }
+            >
               <Select
                 value={editStudent.batch_id || ""}
+                disabled={!!editStudent.id}
                 onChange={(e) => setEditStudent({ ...editStudent, batch_id: e.target.value })}
               >
                 <option value="">Select batch</option>
+                {editStudent.batch_id &&
+                  !batches.some(
+                    (b) => b.id === editStudent.batch_id && b.active
+                  ) && (
+                    <option value={editStudent.batch_id}>
+                      {batchMap.get(editStudent.batch_id)?.name ||
+                        editStudent.batch_id}
+                    </option>
+                  )}
                 {batches.filter((b) => b.active).map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name} ({formatINR(b.monthly_fee ?? b.fee_amount ?? 0)})
@@ -1001,6 +1502,59 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                   </div>
                 )}
 
+                {isManager && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {s.active ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => openGapStart(s)}
+                      >
+                        <Clock size={14} />{" "}
+                        {hi ? "अंतराल शुरू कीजिए" : "Start Gap"}
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => openRejoin(s)}
+                      >
+                        <Power size={14} /> {hi ? "पुनः प्रवेश" : "Rejoin"}
+                      </Button>
+                    )}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => openBatchChange(s)}
+                    >
+                      <Layers size={14} />{" "}
+                      {hi ? "बैच बदलिए" : "Change Batch"}
+                    </Button>
+                  </div>
+                )}
+
+                {(gapTableMissing || batchChangeTableMissing) && (
+                  <p className="text-sm text-amber-700 dark:text-amber-400">
+                    {hi
+                      ? `अंतराल/बैच इतिहास दर्ज करने के लिए Supabase में ${[
+                          gapTableMissing ? "schema_student_gap.sql" : null,
+                          batchChangeTableMissing
+                            ? "schema_batch_change.sql"
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" और ")} चलाना बाकी है। तब तक अंतराल/बैच पुराने तरीके से बदलेगा, इतिहास दर्ज नहीं होगा।`
+                      : `To record gap/batch history, run ${[
+                          gapTableMissing ? "schema_student_gap.sql" : null,
+                          batchChangeTableMissing
+                            ? "schema_batch_change.sql"
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" and ")} in Supabase. Until then, gap/batch changes work the old way without history.`}
+                  </p>
+                )}
+
                 {profileError && (
                   <p className="text-sm text-rose-700 dark:text-rose-400">{profileError}</p>
                 )}
@@ -1113,7 +1667,412 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                     </div>
                   )}
                 </div>
+
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-2 inline-flex items-center gap-1.5">
+                    <History size={14} />{" "}
+                    {hi ? "अंतराल इतिहास" : "Gap History"}
+                  </h3>
+                  {profileLoading ? (
+                    <p className="text-sm text-slate-500">{t("loading")}</p>
+                  ) : profileGaps.length === 0 ? (
+                    <p className="text-sm text-slate-500">
+                      {hi
+                        ? "कोई अंतराल दर्ज नहीं है।"
+                        : "No gaps recorded."}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                      {profileGaps.map((g) => (
+                        <div key={g.id} className="py-2 text-sm">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="text-slate-900 dark:text-white tabular-nums">
+                              {formatDate(g.from_date, lang)}
+                              {" – "}
+                              {g.to_date
+                                ? formatDate(g.to_date, lang)
+                                : hi
+                                  ? "अभी अंतराल में"
+                                  : "Currently on gap"}
+                            </div>
+                            {g.to_date ? (
+                              <span className="text-xs text-slate-500 tabular-nums shrink-0">
+                                {hi
+                                  ? `${gapDayCount(g.from_date, g.to_date)} दिन`
+                                  : `${gapDayCount(g.from_date, g.to_date)} days`}
+                              </span>
+                            ) : (
+                              <StatusText tone="warning">
+                                {hi ? "चल रहा है" : "Open"}
+                              </StatusText>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {[
+                              g.to_date
+                                ? feeModeLabel(g.fee_mode, hi)
+                                : null,
+                              g.reason,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-2 inline-flex items-center gap-1.5">
+                    <Layers size={14} />{" "}
+                    {hi ? "बैच परिवर्तन इतिहास" : "Batch Change History"}
+                  </h3>
+                  {profileLoading ? (
+                    <p className="text-sm text-slate-500">{t("loading")}</p>
+                  ) : profileBatchChanges.length === 0 ? (
+                    <p className="text-sm text-slate-500">
+                      {hi
+                        ? "बैच परिवर्तन दर्ज नहीं है।"
+                        : "No batch changes recorded."}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                      {profileBatchChanges.map((c) => (
+                        <div key={c.id} className="py-2 text-sm">
+                          <div className="flex items-center gap-1.5 text-slate-900 dark:text-white">
+                            <span className="truncate">
+                              {c.from_batch_name ||
+                                batchMap.get(c.from_batch_id || "")?.name ||
+                                "—"}
+                            </span>
+                            <ArrowRight
+                              size={13}
+                              className="text-slate-400 shrink-0"
+                            />
+                            <span className="truncate font-medium">
+                              {c.to_batch_name ||
+                                batchMap.get(c.to_batch_id || "")?.name ||
+                                "—"}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">
+                            {[
+                              formatDate(c.change_date, lang),
+                              hi
+                                ? `नई फीस ${formatMonthLabel(c.fee_from_month, lang)} से`
+                                : `New fee from ${formatMonthLabel(c.fee_from_month, lang)}`,
+                              c.reason,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <BehaviourNotes student={s} />
               </div>
+            );
+          })()}
+      </Sheet>
+
+      {/* अंतराल शुरू / पुनः प्रवेश (सिर्फ़ Manager) */}
+      <Sheet
+        open={!!gapSheet}
+        onClose={() => setGapSheet(null)}
+        title={
+          gapSheet?.mode === "rejoin"
+            ? hi
+              ? "पुनः प्रवेश"
+              : "Rejoin"
+            : hi
+              ? "अंतराल शुरू कीजिए"
+              : "Start Gap"
+        }
+        subtitle={gapSheet?.student.name}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setGapSheet(null)}>
+              {t("cancel")}
+            </Button>
+            <Button
+              type="submit"
+              form="gap-form"
+              disabled={
+                saving ||
+                (gapSheet?.mode === "rejoin" && rejoinOpenGap === undefined)
+              }
+            >
+              {saving
+                ? t("saving")
+                : gapSheet?.mode === "rejoin"
+                  ? hi
+                    ? "पुनः प्रवेश कीजिए"
+                    : "Rejoin"
+                  : hi
+                    ? "अंतराल शुरू कीजिए"
+                    : "Start Gap"}
+            </Button>
+          </>
+        }
+      >
+        {gapSheet && (
+          <form id="gap-form" onSubmit={submitGap} className="space-y-4">
+            {gapSheet.mode === "start" ? (
+              <>
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  {hi
+                    ? "विद्यार्थी निष्क्रिय हो जाएँगे। प्रवेश तिथि वही रहेगी; अंतराल का समय दर्ज रहेगा, ताकि बाद में पुनः प्रवेश हो सके।"
+                    : "The student will become inactive. The admission date stays the same; the gap is recorded so they can rejoin later."}
+                </p>
+                <Field
+                  label={hi ? "किस तिथि से बंद" : "Gap starts on"}
+                  required
+                  hint={
+                    hi
+                      ? "इस दिन से फीस/उपस्थिति नहीं लगेगी।"
+                      : "No fee/attendance from this day."
+                  }
+                >
+                  <Input
+                    type="date"
+                    required
+                    max={todayISO()}
+                    value={gapForm.fromDate}
+                    onChange={(e) =>
+                      setGapForm({ ...gapForm, fromDate: e.target.value })
+                    }
+                  />
+                </Field>
+                <Field label={hi ? "कारण (चाहें तो)" : "Reason (optional)"}>
+                  <Textarea
+                    value={gapForm.reason}
+                    onChange={(e) =>
+                      setGapForm({ ...gapForm, reason: e.target.value })
+                    }
+                  />
+                </Field>
+              </>
+            ) : rejoinOpenGap === undefined ? (
+              <p className="text-sm text-slate-500">{t("loading")}</p>
+            ) : (
+              <>
+                {rejoinOpenGap ? (
+                  <p className="text-sm text-slate-600 dark:text-slate-300">
+                    {hi
+                      ? `अंतराल ${formatDate(rejoinOpenGap.from_date, lang)} से चल रहा है${rejoinOpenGap.reason ? ` (${rejoinOpenGap.reason})` : ""}।`
+                      : `On gap since ${formatDate(rejoinOpenGap.from_date, lang)}${rejoinOpenGap.reason ? ` (${rejoinOpenGap.reason})` : ""}.`}
+                  </p>
+                ) : (
+                  <p className="text-sm text-slate-600 dark:text-slate-300">
+                    {hi
+                      ? "इनका कोई अंतराल दर्ज नहीं है। पुनः प्रवेश पर विद्यार्थी सक्रिय हो जाएँगे।"
+                      : "No gap is recorded for this student. Rejoining will make them active."}
+                  </p>
+                )}
+                <Field
+                  label={hi ? "किस तिथि से फिर शुरू" : "Rejoins on"}
+                  required
+                  hint={
+                    hi
+                      ? "इस दिन से फीस/उपस्थिति लगेगी।"
+                      : "Fee/attendance applies from this day."
+                  }
+                >
+                  <Input
+                    type="date"
+                    required
+                    max={todayISO()}
+                    min={rejoinOpenGap?.from_date}
+                    value={gapForm.toDate}
+                    onChange={(e) =>
+                      setGapForm({ ...gapForm, toDate: e.target.value })
+                    }
+                  />
+                </Field>
+                {rejoinOpenGap && (
+                  <Field
+                    label={
+                      hi
+                        ? "आधे महीने की फीस कैसे लगे"
+                        : "Fee for the partial month"
+                    }
+                    hint={
+                      hi
+                        ? "जिस महीने पूरे समय बंद रहे, उस महीने की फीस हर हाल में शून्य रहेगी।"
+                        : "A month spent fully on gap is always charged zero."
+                    }
+                  >
+                    <Select
+                      value={gapForm.feeMode}
+                      onChange={(e) =>
+                        setGapForm({
+                          ...gapForm,
+                          feeMode: e.target.value as GapFeeMode,
+                        })
+                      }
+                    >
+                      <option value="days">{feeModeLabel("days", hi)}</option>
+                      <option value="waived">
+                        {feeModeLabel("waived", hi)}
+                      </option>
+                      <option value="full">{feeModeLabel("full", hi)}</option>
+                    </Select>
+                  </Field>
+                )}
+              </>
+            )}
+          </form>
+        )}
+      </Sheet>
+
+      {/* बैच बदलिए (सिर्फ़ Manager) */}
+      <Sheet
+        open={!!batchChangeSheet}
+        onClose={() => setBatchChangeSheet(null)}
+        title={hi ? "बैच बदलिए" : "Change Batch"}
+        subtitle={batchChangeSheet?.name}
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => setBatchChangeSheet(null)}
+            >
+              {t("cancel")}
+            </Button>
+            <Button type="submit" form="batch-change-form" disabled={saving}>
+              {saving ? t("saving") : hi ? "बैच बदलिए" : "Change Batch"}
+            </Button>
+          </>
+        }
+      >
+        {batchChangeSheet &&
+          (() => {
+            const s = batchChangeSheet;
+            const fromBatch = batchMap.get(s.batch_id || "");
+            const toBatch = batchMap.get(batchChangeForm.toBatchId);
+            const feeFromMonth = batchChangeForm.changeDate
+              ? addMonthsYM(
+                  batchChangeForm.changeDate.slice(0, 7),
+                  batchChangeForm.feeFrom === "next" ? 1 : 0
+                )
+              : "";
+            return (
+              <form
+                id="batch-change-form"
+                onSubmit={submitBatchChange}
+                className="space-y-4"
+              >
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  {hi
+                    ? `अभी का बैच: ${fromBatch?.name || "—"}${fromBatch ? ` (${formatINR(fromBatch.monthly_fee ?? fromBatch.fee_amount ?? 0)}/महीना)` : ""}। पुरानी उपस्थिति/फीस पुराने बैच में ही रहेगी।`
+                    : `Current batch: ${fromBatch?.name || "—"}${fromBatch ? ` (${formatINR(fromBatch.monthly_fee ?? fromBatch.fee_amount ?? 0)}/month)` : ""}. Past attendance/fees stay with the old batch.`}
+                </p>
+                <Field label={hi ? "नया बैच" : "New Batch"} required>
+                  <Select
+                    required
+                    value={batchChangeForm.toBatchId}
+                    onChange={(e) =>
+                      setBatchChangeForm({
+                        ...batchChangeForm,
+                        toBatchId: e.target.value,
+                      })
+                    }
+                  >
+                    <option value="">
+                      {hi ? "नया बैच चुनिए" : "Select new batch"}
+                    </option>
+                    {batches
+                      .filter((b) => b.active && b.id !== s.batch_id)
+                      .map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} ({formatINR(b.monthly_fee ?? b.fee_amount ?? 0)})
+                        </option>
+                      ))}
+                  </Select>
+                </Field>
+                <Field
+                  label={hi ? "किस तिथि से नया बैच" : "New batch from"}
+                  required
+                  hint={
+                    hi
+                      ? "इस तिथि से उपस्थिति नए बैच में लगेगी।"
+                      : "Attendance goes to the new batch from this date."
+                  }
+                >
+                  <Input
+                    type="date"
+                    required
+                    value={batchChangeForm.changeDate}
+                    onChange={(e) =>
+                      setBatchChangeForm({
+                        ...batchChangeForm,
+                        changeDate: e.target.value,
+                      })
+                    }
+                  />
+                </Field>
+                <Field
+                  label={
+                    hi
+                      ? "नए बैच की फीस किस महीने से लगे"
+                      : "New batch fee from"
+                  }
+                  hint={
+                    feeFromMonth
+                      ? hi
+                        ? `नई फीस ${formatMonthLabel(feeFromMonth, lang)} से लगेगी${toBatch ? ` (${formatINR(toBatch.monthly_fee ?? toBatch.fee_amount ?? 0)}/महीना)` : ""}।`
+                        : `New fee applies from ${formatMonthLabel(feeFromMonth, lang)}${toBatch ? ` (${formatINR(toBatch.monthly_fee ?? toBatch.fee_amount ?? 0)}/month)` : ""}.`
+                      : undefined
+                  }
+                >
+                  <Select
+                    value={batchChangeForm.feeFrom}
+                    onChange={(e) =>
+                      setBatchChangeForm({
+                        ...batchChangeForm,
+                        feeFrom: e.target.value as "same" | "next",
+                      })
+                    }
+                  >
+                    <option value="same">
+                      {hi ? "उसी महीने से" : "Same month"}
+                      {batchChangeForm.changeDate
+                        ? ` (${formatMonthLabel(batchChangeForm.changeDate.slice(0, 7), lang)})`
+                        : ""}
+                    </option>
+                    <option value="next">
+                      {hi ? "अगले महीने से" : "Next month"}
+                      {batchChangeForm.changeDate
+                        ? ` (${formatMonthLabel(addMonthsYM(batchChangeForm.changeDate.slice(0, 7), 1), lang)})`
+                        : ""}
+                    </option>
+                  </Select>
+                </Field>
+                {s.fee_amount != null && Number(s.fee_amount) > 0 && (
+                  <p className="text-sm text-amber-700 dark:text-amber-400">
+                    {hi
+                      ? `इनकी अपनी तय फीस ${formatINR(s.fee_amount)} है — बैच बदलने से फीस नहीं बदलेगी।`
+                      : `This student has a custom fee of ${formatINR(s.fee_amount)} — changing batch will not change the fee.`}
+                  </p>
+                )}
+                <Field label={hi ? "कारण (चाहें तो)" : "Reason (optional)"}>
+                  <Textarea
+                    value={batchChangeForm.reason}
+                    onChange={(e) =>
+                      setBatchChangeForm({
+                        ...batchChangeForm,
+                        reason: e.target.value,
+                      })
+                    }
+                  />
+                </Field>
+              </form>
             );
           })()}
       </Sheet>

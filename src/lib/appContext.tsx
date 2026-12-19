@@ -19,7 +19,13 @@ interface AppState {
   coreError: string | null;
   refreshCore: (force?: boolean) => Promise<void>;
   isAdmin: boolean;
+  isPrincipal: boolean;
   isManager: boolean; // admin or principal
+  // Kul sangrah / fees ka kul yog sirf Admin ko dikhega — Principal
+  // fees jod sakta hai, par kul yog nahi dekh sakta.
+  canCollectTotal: boolean;
+  // Manager ko sab batch; teacher/staff ko sirf tick kiye hue batch.
+  canAccessBatch: (batchId?: string | null) => boolean;
   hasRight: (right: "library_manage" | "library_attendance" | "admission") => boolean;
 }
 
@@ -38,7 +44,10 @@ const AppCtx = createContext<AppState>({
   coreError: null,
   refreshCore: async () => {},
   isAdmin: false,
+  isPrincipal: false,
   isManager: false,
+  canCollectTotal: false,
+  canAccessBatch: () => false,
   hasRight: () => false,
 });
 
@@ -69,7 +78,18 @@ export const AppDataProvider: React.FC<{
   const [coreError, setCoreError] = useState<string | null>(null);
 
   const isAdmin = profile.role === "admin";
-  const isManager = profile.role === "admin" || profile.role === "principal";
+  const isPrincipal = profile.role === "principal";
+  const isManager = isAdmin || isPrincipal;
+  const canCollectTotal = isAdmin;
+
+  const canAccessBatch = useCallback(
+    (batchId?: string | null) => {
+      if (isManager) return true;
+      if (!batchId) return false;
+      return myBatchIds.includes(batchId);
+    },
+    [isManager, myBatchIds]
+  );
 
   const hasRight = useCallback(
     (right: "library_manage" | "library_attendance" | "admission") => {
@@ -180,7 +200,10 @@ export const AppDataProvider: React.FC<{
         coreError,
         refreshCore,
         isAdmin,
+        isPrincipal,
         isManager,
+        canCollectTotal,
+        canAccessBatch,
         hasRight,
       }}
     >
