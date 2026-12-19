@@ -60,6 +60,15 @@ import {
 } from "../components/StudentBulk";
 import { applyPhotoChange } from "../lib/photo";
 import {
+  BATCH_DAYS_EN,
+  BATCH_DAYS_HI,
+  batchDaysText,
+  batchScheduleLabel,
+  batchTimingText,
+  parseBatchDays,
+  parseBatchTiming,
+} from "../lib/batchSchedule";
+import {
   NameConfirmSheet,
   nameMatches,
   type NameConfirmRequest,
@@ -150,6 +159,26 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       : null
   );
   const [editBatch, setEditBatch] = useState<Partial<Batch> | null>(null);
+  // Batch samay/din picker (purane system jaisa): shuru/khatm samay
+  // AM/PM ke saath, Som-Ravi tick. Database me wahi text jata hai.
+  const [batchStart, setBatchStart] = useState("");
+  const [batchEnd, setBatchEnd] = useState("");
+  const [batchDaysSel, setBatchDaysSel] = useState<number[]>([]);
+  const openBatchForm = (b?: Batch) => {
+    if (b) {
+      const [st, en] = parseBatchTiming(b.timing);
+      setBatchStart(st);
+      setBatchEnd(en);
+      setBatchDaysSel(parseBatchDays(b.days));
+      setEditBatch(b);
+    } else {
+      // naya batch: din pehle se Som-Shani tick
+      setBatchStart("");
+      setBatchEnd("");
+      setBatchDaysSel([0, 1, 2, 3, 4, 5]);
+      setEditBatch({ active: true, fee_cycle: "monthly" });
+    }
+  };
   const [docStudent, setDocStudent] = useState<{ s: Student; type: StudentDocType } | null>(null);
   const [saving, setSaving] = useState(false);
   const [sendingLinkId, setSendingLinkId] = useState<string | null>(null);
@@ -1103,13 +1132,29 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const saveBatch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editBatch?.name?.trim()) return;
+    if (!!batchStart !== !!batchEnd) {
+      return toast(
+        hi
+          ? "शुरू और ख़त्म, दोनों समय चुनिए — या दोनों खाली छोड़िए।"
+          : "Please choose both start and end time — or leave both blank.",
+        { tone: "error" }
+      );
+    }
+    if (batchStart && batchEnd && batchEnd <= batchStart) {
+      return toast(
+        hi
+          ? "ख़त्म समय शुरू समय से बाद का रखिए।"
+          : "Please keep the end time after the start time.",
+        { tone: "error" }
+      );
+    }
     setSaving(true);
     try {
       const fee = Number(editBatch.monthly_fee ?? editBatch.fee_amount ?? 0);
       const payload = {
         name: editBatch.name.trim(),
-        timing: editBatch.timing?.trim() || null,
-        days: editBatch.days?.trim() || null,
+        timing: batchTimingText(batchStart, batchEnd),
+        days: batchDaysText(batchDaysSel),
         fee_amount: fee,
         monthly_fee: fee,
         fee_cycle: editBatch.fee_cycle || "monthly",
@@ -1203,7 +1248,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             </>
           )}
           {tab === "batches" && isManager && (
-            <Button size="sm" onClick={() => setEditBatch({ active: true, fee_cycle: "monthly" })}>
+            <Button size="sm" onClick={() => openBatchForm()}>
               <Plus size={14} />
               {hi ? "नया बैच" : "New Batch"}
             </Button>
@@ -1678,7 +1723,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                       </StatusText>
                     </div>
                     <p className="text-xs text-slate-500 mt-1">
-                      {[b.timing, b.days].filter(Boolean).join(" · ") || (hi ? "समय तय नहीं है" : "Schedule not set")}
+                      {batchScheduleLabel(b.timing, b.days, hi) || (hi ? "समय तय नहीं है" : "Schedule not set")}
                     </p>
                   </div>
                   <div className="flex items-end justify-between pt-3 border-t border-slate-100 dark:border-[#1A2940]">
@@ -1693,7 +1738,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                         {count} {hi ? "विद्यार्थी" : "students"}
                       </span>
                       {isManager && (
-                        <Button size="sm" variant="secondary" onClick={() => setEditBatch(b)}>
+                        <Button size="sm" variant="secondary" onClick={() => openBatchForm(b)}>
                           <Edit3 size={13} />
                         </Button>
                       )}
@@ -1892,20 +1937,90 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 }
               />
             </Field>
-            <Field label={hi ? "कक्षा का समय" : "Class Timing"}>
-              <Input
-                placeholder={hi ? "जैसे सुबह 7:00 – 9:00" : "e.g. 07:00 AM - 09:00 AM"}
-                value={editBatch.timing || ""}
-                onChange={(e) => setEditBatch({ ...editBatch, timing: e.target.value })}
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={hi ? "शुरू समय" : "Start Time"}>
+                <Input
+                  type="time"
+                  value={batchStart}
+                  onChange={(e) => setBatchStart(e.target.value)}
+                />
+              </Field>
+              <Field label={hi ? "ख़त्म समय" : "End Time"}>
+                <Input
+                  type="time"
+                  value={batchEnd}
+                  onChange={(e) => setBatchEnd(e.target.value)}
+                />
+              </Field>
+            </div>
+            <Field label={hi ? "दिन चुनिए" : "Choose Days"}>
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {(hi ? BATCH_DAYS_HI : BATCH_DAYS_EN).map((label, day) => {
+                    const on = batchDaysSel.includes(day);
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() =>
+                          setBatchDaysSel(
+                            on
+                              ? batchDaysSel.filter((d) => d !== day)
+                              : [...batchDaysSel, day].sort((a, b) => a - b)
+                          )
+                        }
+                        className={`min-h-[44px] px-3 rounded-lg text-sm font-medium cursor-pointer border ${
+                          on
+                            ? "bg-emerald-700 text-white border-emerald-700"
+                            : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-transparent"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setBatchDaysSel([0, 1, 2, 3, 4, 5])}
+                    className="min-h-[36px] px-3 rounded-lg text-xs font-medium cursor-pointer bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                  >
+                    {hi ? "सोम–शनि" : "Mon–Sat"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBatchDaysSel([0, 1, 2, 3, 4, 5, 6])}
+                    className="min-h-[36px] px-3 rounded-lg text-xs font-medium cursor-pointer bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                  >
+                    {hi ? "हर दिन" : "Every day"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBatchDaysSel([])}
+                    className="min-h-[36px] px-3 rounded-lg text-xs font-medium cursor-pointer bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                  >
+                    {hi ? "साफ़ कीजिए" : "Clear"}
+                  </button>
+                </div>
+              </div>
             </Field>
-            <Field label={hi ? "दिन" : "Days"}>
-              <Input
-                placeholder={hi ? "जैसे सोमवार – शनिवार" : "e.g. Mon - Sat"}
-                value={editBatch.days || ""}
-                onChange={(e) => setEditBatch({ ...editBatch, days: e.target.value })}
-              />
-            </Field>
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-3 py-2.5 text-sm text-slate-700 dark:text-slate-200">
+              {[
+                batchTimingText(batchStart, batchEnd)
+                  ? `${hi ? "समय" : "Time"}: ${batchTimingText(batchStart, batchEnd)}`
+                  : "",
+                batchDaysText(batchDaysSel, hi)
+                  ? `${hi ? "दिन" : "Days"}: ${batchDaysText(batchDaysSel, hi)}`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" · ") ||
+                (hi
+                  ? "समय और दिन चुनिए — यहाँ झलक दिखेगी।"
+                  : "Choose time and days — preview will show here.")}
+            </div>
           </form>
         )}
       </Sheet>
