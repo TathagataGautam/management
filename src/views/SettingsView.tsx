@@ -231,6 +231,19 @@ const RIGHT_NAMES: RightName[] = [
   "admission",
 ];
 
+
+const GUIDE_SECTIONS: Array<[[string, string], [string, string]]> = [
+  [["1. प्रवेश", "1. Login"], ["अपना ईमेल और पासवर्ड डालिए। पासवर्ड भूल जाएँ तो ‘पासवर्ड भूल गए’ दबाइए, ईमेल पर link आएगा।", "Enter your email and password. If you forget it, tap Forgot Password and a link will come by email."]],
+  [["2. विद्यार्थी और बैच", "2. Students and Batches"], ["विद्यार्थी सूची से नया प्रवेश कीजिए। बैच में मासिक फीस, शुरू/ख़त्म समय (घंटा, मिनट, AM/PM), दिन और विषय चुनिए। नाम दबाने पर विद्यार्थी की पूरी जानकारी खुलती है।", "Add new admissions from the student list. In a batch, choose monthly fee, start/end time (hour, minute, AM/PM), days and subjects. Tap a name to open the full student profile."]],
+  [["3. उपस्थिति", "3. Attendance"], ["बैच खोलकर उपस्थित, अनुपस्थित या अवकाश लगाइए और सहेजिए। सहेजते ही बैच सिमट जाएगा और अगला बैच खुलेगा। नीचे अनुपस्थित सूची से अभिभावकों को SMS भेजिए।", "Open a batch, mark present, absent or leave, and save. The batch will collapse and the next will open. Send SMS to parents from the absent list below."]],
+  [["4. फीस", "4. Fees"], ["विद्यार्थी चुनते ही रकम अपने आप भरेगी, पुराना बकाया भी जुड़ेगा। जमा करके रसीद WhatsApp पर भेजिए। किस्त, अग्रिम फीस और परिवार की एक साथ फीस भी यहीं है।", "Choose a student and the amount fills itself, including previous balance. Collect and send the receipt on WhatsApp. Instalments, advance fees and family payment are here too."]],
+  [["5. अभिभावक link", "5. Parent Link"], ["विद्यार्थी सूची या profile से ‘Link भेजिए’ दबाइए। अभिभावक को SMS से link जाएगा, उसमें बच्चे की फीस, उपस्थिति और अंक दिखेंगे।", "Tap Send Link from the student list or profile. Parents get an SMS link showing fees, attendance and marks."]],
+  [["6. लाइब्रेरी", "6. Library"], ["सदस्य, सीट, फीस और किताबें यहीं हैं। सदस्य को ‘Link भेजिए’ से उसका अपना dashboard जाएगा।", "Members, seats, fees and books are here. Send Link gives a member their own dashboard."]],
+  [["7. हिसाब और वेतन", "7. Accounts and Salary"], ["आय, ख़र्च और बचत महीने-वार दिखते हैं। कुल संग्रह और वेतन केवल Admin को दिखता है।", "Income, expenses and savings show month-wise. Total collection and salary are visible only to Admin."]],
+  [["8. हटाना और वापस लाना", "8. Delete and Restore"], ["निष्क्रिय या हटाने से पहले पूरा नाम लिखना होगा। ग़लती हो जाए तो Settings की गतिविधि विवरण से पूर्ववत कीजिए।", "Type the full name before making inactive or deleting. If something goes wrong, undo it from Activity Log in Settings."]],
+  [["9. प्रति (Backup)", "9. Backup"], ["रोज़ रात 8 बजे Admin पूरी प्रति उतारकर Drive पर रखिए।", "Every night at 8, Admin should download the full backup and keep it on Drive."]],
+];
+
 export const SettingsView: React.FC<{ initialSub?: string }> = ({
   initialSub,
 }) => {
@@ -256,6 +269,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
   const allowedTab = (sub?: string): string | null => {
     if (!sub) return null;
     if (sub === "history") return "history";
+    if (sub === "guide") return "guide";
     if (sub === "sms" && isManager) return "sms";
     if (["backup", "rights", "brand", "birthday", "security"].includes(sub) && isAdmin)
       return sub;
@@ -1548,12 +1562,58 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               ]
             : []),
           {
+            id: "guide",
+            label: hi ? "उपयोग मार्गदर्शिका" : "Usage Guide",
+          },
+          {
             id: "history",
             label: hi ? "गतिविधि विवरण" : "Activity Log",
             count: logs.length,
           },
         ]}
       />
+
+
+      {tab === "guide" && (
+        <Card>
+          <SectionHeader
+            title={hi ? "उपयोग मार्गदर्शिका" : "Usage Guide"}
+            subtitle={
+              hi
+                ? "रोज़ का काम छोटे कदमों में।"
+                : "Daily work in small steps."
+            }
+            action={
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  downloadFile(
+                    "Tathagata-PSC-Academy-Guide.txt",
+                    GUIDE_SECTIONS.map(
+                      ([h, b]) => `${hi ? h[0] : h[1]}\n${hi ? b[0] : b[1]}`
+                    ).join("\n\n")
+                  )
+                }
+              >
+                <Download size={14} /> {hi ? "डाउनलोड कीजिए" : "Download"}
+              </Button>
+            }
+          />
+          <div className="space-y-4">
+            {GUIDE_SECTIONS.map(([h, b]) => (
+              <div key={h[1]}>
+                <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {hi ? h[0] : h[1]}
+                </div>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">
+                  {hi ? b[0] : b[1]}
+                </p>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {tab === "backup" && isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

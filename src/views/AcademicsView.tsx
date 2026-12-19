@@ -34,6 +34,7 @@ import {
   Textarea,
   useToast,
 } from "../components/ui/Primitives";
+import { TimeSelect } from "../components/TimeSelect";
 
 /* ------------------------------------------------------------------ */
 /* Types & helpers                                                     */
@@ -1653,20 +1654,12 @@ export const AcademicsView: React.FC = () => {
                 ))}
               </Select>
             </Field>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label={L.start}>
-                <Input
-                  type="time"
-                  value={newSlot.start_time || "08:00"}
-                  onChange={(e) => setNewSlot({ ...newSlot, start_time: e.target.value })}
-                />
+                <TimeSelect hi={hi} value={newSlot.start_time || "08:00"} onChange={(v) => setNewSlot({ ...newSlot, start_time: v })} ariaLabel={L.start} />
               </Field>
               <Field label={L.end}>
-                <Input
-                  type="time"
-                  value={newSlot.end_time || "09:00"}
-                  onChange={(e) => setNewSlot({ ...newSlot, end_time: e.target.value })}
-                />
+                <TimeSelect hi={hi} value={newSlot.end_time || "09:00"} onChange={(v) => setNewSlot({ ...newSlot, end_time: v })} ariaLabel={L.end} />
               </Field>
             </div>
             <Field label={L.subject} required>

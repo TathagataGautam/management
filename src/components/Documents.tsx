@@ -25,6 +25,7 @@ import {
   whatsappUrl,
 } from "../lib/utils";
 import { Button, Field, Input, Select, Sheet, useToast } from "./ui/Primitives";
+import { TimeSelect } from "./TimeSelect";
 
 /**
  * विद्यार्थी दस्तावेज़ — प्रवेश पत्र, प्रमाण-पत्र, पहचान-पत्र।
@@ -705,7 +706,7 @@ export const StudentDocumentSheet: React.FC<{
             {admitRows.map((row, i) => (
               <div
                 key={i}
-                className="grid grid-cols-2 sm:grid-cols-[1fr_150px_120px_120px_auto] gap-2 items-end"
+                className="grid grid-cols-1 sm:grid-cols-[1fr_150px_190px_190px_auto] gap-2 items-end"
               >
                 <Field label={i === 0 ? (hi ? "विषय" : "Subject") : ""}>
                   <Input
@@ -734,27 +735,23 @@ export const StudentDocumentSheet: React.FC<{
                   />
                 </Field>
                 <Field label={i === 0 ? (hi ? "शुरू समय" : "Start time") : ""}>
-                  <Input
-                    type="time"
+                  <TimeSelect
+                    hi={hi}
                     value={row.start_time}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       setAdmitRows((rows) =>
-                        rows.map((r, j) =>
-                          j === i ? { ...r, start_time: e.target.value } : r
-                        )
+                        rows.map((r, j) => (j === i ? { ...r, start_time: v } : r))
                       )
                     }
                   />
                 </Field>
                 <Field label={i === 0 ? (hi ? "समाप्ति समय" : "End time") : ""}>
-                  <Input
-                    type="time"
+                  <TimeSelect
+                    hi={hi}
                     value={row.end_time}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       setAdmitRows((rows) =>
-                        rows.map((r, j) =>
-                          j === i ? { ...r, end_time: e.target.value } : r
-                        )
+                        rows.map((r, j) => (j === i ? { ...r, end_time: v } : r))
                       )
                     }
                   />

@@ -1,1 +1,0 @@
-import{n as e}from"./index-B_UZjqZp.js";async function t(t){try{await e.from(`activity_log`).insert({actor:t.actor?.id||null,actor_name:t.actor?.name||`System`,action:t.action,table_name:t.tableName,record_id:t.recordId||null,description:t.description,before_data:t.beforeData??null,after_data:t.afterData??null,undone:!1})}catch{}}export{t};

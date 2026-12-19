@@ -133,3 +133,10 @@ Baki: Android SIM SMS sender + phone live test, gap dinon ki fees/attendance gin
 - Salary slip/heads gehrai, Admin 2FA, xlsx backup/restore.
 - Gap dinon ki fees ginati, poori Hindi jaanch, Android SIM SMS bridge taiyar (APK/phone test baki).
 Baki saaf: APK banana + phone par SMS/photo jaanch, Supabase me schema_photo_alumni_bulk_session.sql chalana, Dashboard me TOTP chalu karke Admin 2FA lagana, Admin UPI bharna.
+
+## Samay dropdown + chhuti cheezen (19 Dec 2026 raat)
+- Ghadi wala time picker hataya: batch shuru/khatm, timetable, pariksha pravesh-patra aur visitor samay ab saral dropdown — ghanta 1-12, minute 00/15/30/45, AM/PM. Purana minute (jaise 2:40) suchi me dikhta hai, samay chupchaap nahi badalta. Din tick vaise hi.
+- Batch vishay tick + poornank batch form me (preset + apna vishay), test banate samay yahi vishay aate hain.
+- Niyukti patra teacher/staff suchi se: letterhead, chuni bhasha me poora patra, naram sharten, vetan sirf Admin ko dikhana/chhupana, WhatsApp/share/print.
+- Upyog margdarshika Settings me naya tab, download bhi.
+Baki saaf: APK banana + phone par SMS/photo jaanch, Admin 2FA lagana.

@@ -18,7 +18,7 @@ export interface Batch {
   days?: string | null;
   fee_amount?: number | null;
   monthly_fee?: number | null;
-  subjects?: string[] | string | null;
+  subjects?: Array<{ name: string; max: number }> | string[] | string | null;
   fee_cycle?: "monthly" | "yearly" | string;
   start_date?: string | null;
   active: boolean;

@@ -68,6 +68,7 @@ import {
   parseBatchDays,
   parseBatchTiming,
 } from "../lib/batchSchedule";
+import { TimeSelect } from "../components/TimeSelect";
 import {
   NameConfirmSheet,
   nameMatches,
@@ -126,6 +127,40 @@ const gapDayCount = (from: string, to: string): number =>
       86400000
   );
 
+
+const BATCH_SUBJECT_PRESETS: Array<[string, string]> = [
+  ["Hindi", "हिंदी"],
+  ["English", "अंग्रेज़ी"],
+  ["Maths", "गणित"],
+  ["Science", "विज्ञान"],
+  ["Social Science", "सामाजिक विज्ञान"],
+  ["Sanskrit", "संस्कृत"],
+  ["Computer", "कंप्यूटर"],
+  ["Reasoning", "तर्क"],
+  ["General Knowledge", "सामान्य ज्ञान"],
+  ["EVS", "पर्यावरण"],
+];
+
+const parseBatchSubjects = (
+  raw: unknown
+): Array<{ name: string; max: number }> => {
+  let v: unknown = raw;
+  if (typeof v === "string") {
+    const txt = v; try { v = JSON.parse(txt); } catch { v = txt.split(",").map((x) => x.trim()).filter(Boolean); }
+  }
+  if (!Array.isArray(v)) return [];
+  return v
+    .map((x) =>
+      typeof x === "string"
+        ? { name: x, max: 50 }
+        : {
+            name: String((x as { name?: unknown })?.name || ""),
+            max: Number((x as { max?: unknown })?.max || 50),
+          }
+    )
+    .filter((x) => x.name.trim());
+};
+
 export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const { students, batches, profile, isManager, isAdmin, hasRight, logoSrc, refreshCore } =
     useAppData();
@@ -164,18 +199,32 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const [batchStart, setBatchStart] = useState("");
   const [batchEnd, setBatchEnd] = useState("");
   const [batchDaysSel, setBatchDaysSel] = useState<number[]>([]);
+  // Batch vishay tick + poornank (purane system jaisa) — test banate
+  // samay yahi vishay apne aap aate hain.
+  const [batchSubjects, setBatchSubjects] = useState<
+    Array<{ name: string; max: number }>
+  >([]);
+  const [customSubject, setCustomSubject] = useState("");
   const openBatchForm = (b?: Batch) => {
     if (b) {
       const [st, en] = parseBatchTiming(b.timing);
       setBatchStart(st);
       setBatchEnd(en);
       setBatchDaysSel(parseBatchDays(b.days));
+      setBatchSubjects(parseBatchSubjects(b.subjects));
+      setCustomSubject("");
       setEditBatch(b);
     } else {
       // naya batch: din pehle se Som-Shani tick
       setBatchStart("");
       setBatchEnd("");
       setBatchDaysSel([0, 1, 2, 3, 4, 5]);
+      setBatchSubjects(
+        ["Hindi", "English", "Maths", "Science", "Social Science"].map(
+          (name) => ({ name, max: 50 })
+        )
+      );
+      setCustomSubject("");
       setEditBatch({ active: true, fee_cycle: "monthly" });
     }
   };
@@ -1157,6 +1206,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         days: batchDaysText(batchDaysSel),
         fee_amount: fee,
         monthly_fee: fee,
+        subjects: batchSubjects.filter((x) => x.name.trim()),
         fee_cycle: editBatch.fee_cycle || "monthly",
         active: editBatch.active ?? true,
       };
@@ -1937,20 +1987,12 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 }
               />
             </Field>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label={hi ? "शुरू समय" : "Start Time"}>
-                <Input
-                  type="time"
-                  value={batchStart}
-                  onChange={(e) => setBatchStart(e.target.value)}
-                />
+                <TimeSelect hi={hi} value={batchStart} onChange={setBatchStart} ariaLabel={hi ? "शुरू समय" : "Start Time"} />
               </Field>
               <Field label={hi ? "ख़त्म समय" : "End Time"}>
-                <Input
-                  type="time"
-                  value={batchEnd}
-                  onChange={(e) => setBatchEnd(e.target.value)}
-                />
+                <TimeSelect hi={hi} value={batchEnd} onChange={setBatchEnd} ariaLabel={hi ? "ख़त्म समय" : "End Time"} />
               </Field>
             </div>
             <Field label={hi ? "दिन चुनिए" : "Choose Days"}>
@@ -2003,6 +2045,85 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                   >
                     {hi ? "साफ़ कीजिए" : "Clear"}
                   </button>
+                </div>
+              </div>
+            </Field>
+            <Field label={hi ? "विषय चुनिए (पूर्णांक सहित)" : "Choose Subjects (with Max Marks)"}>
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    ...BATCH_SUBJECT_PRESETS,
+                    ...batchSubjects
+                      .filter((x) => !BATCH_SUBJECT_PRESETS.some(([en]) => en === x.name))
+                      .map((x) => [x.name, x.name] as [string, string]),
+                  ].map(([en, labelHi]) => {
+                    const on = batchSubjects.some((x) => x.name === en);
+                    return (
+                      <button
+                        key={en}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() =>
+                          setBatchSubjects(
+                            on
+                              ? batchSubjects.filter((x) => x.name !== en)
+                              : [...batchSubjects, { name: en, max: 50 }]
+                          )
+                        }
+                        className={`min-h-[44px] px-3 rounded-lg text-sm font-medium cursor-pointer border ${
+                          on
+                            ? "bg-emerald-700 text-white border-emerald-700"
+                            : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-transparent"
+                        }`}
+                      >
+                        {hi ? labelHi : en}
+                      </button>
+                    );
+                  })}
+                </div>
+                {batchSubjects.map((sub) => (
+                  <div key={sub.name} className="flex items-center gap-2">
+                    <span className="flex-1 text-sm text-slate-700 dark:text-slate-200">
+                      {hi
+                        ? BATCH_SUBJECT_PRESETS.find(([en]) => en === sub.name)?.[1] || sub.name
+                        : sub.name}
+                    </span>
+                    <Input
+                      type="number"
+                      min={1}
+                      aria-label={hi ? "पूर्णांक" : "Max marks"}
+                      className="w-24"
+                      value={sub.max}
+                      onChange={(e) =>
+                        setBatchSubjects(
+                          batchSubjects.map((x) =>
+                            x.name === sub.name
+                              ? { ...x, max: Number(e.target.value || 0) }
+                              : x
+                          )
+                        )
+                      }
+                    />
+                  </div>
+                ))}
+                <div className="flex gap-2">
+                  <Input
+                    value={customSubject}
+                    onChange={(e) => setCustomSubject(e.target.value)}
+                    placeholder={hi ? "अपना विषय लिखिए" : "Write your own subject"}
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => {
+                      const name = customSubject.trim();
+                      if (!name || batchSubjects.some((x) => x.name === name)) return;
+                      setBatchSubjects([...batchSubjects, { name, max: 50 }]);
+                      setCustomSubject("");
+                    }}
+                  >
+                    {hi ? "जोड़िए" : "Add"}
+                  </Button>
                 </div>
               </div>
             </Field>

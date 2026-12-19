@@ -56,6 +56,7 @@ import {
   type PhotoChange,
 } from "../components/PhotoCrop";
 import { applyPhotoChange } from "../lib/photo";
+import { JoiningLetterSheet, type JoiningPerson } from "../components/JoiningLetter";
 
 // Vetan/advance sirf Admin ko (tab hi Admin ko dikhta hai, data bhi
 // sirf Admin ke liye manga jata hai; RLS me bhi sirf Admin hai).
@@ -152,6 +153,9 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editStaff?.id, !!editStaff]);
   const [smsBusy, setSmsBusy] = useState(false);
+  const [joiningPerson, setJoiningPerson] = useState<
+    (JoiningPerson & { salaryKey: string }) | null
+  >(null);
 
   const loadPayroll = async () => {
     if (!isAdmin) return;
@@ -1090,6 +1094,11 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                     <Button size="sm" variant="secondary" onClick={() => setEditTeacher(tr)}>
                       {hi ? "बदलिए" : "Edit"}
                     </Button>
+                    {isManager && (
+                      <Button size="sm" variant="secondary" onClick={() => setJoiningPerson({ ...tr, post: hi ? "शिक्षक" : "Teacher", salaryKey: `teacher:${tr.id}` })}>
+                        {hi ? "नियुक्ति पत्र" : "Joining Letter"}
+                      </Button>
+                    )}
                     {isManager &&
                       (tr.active ? (
                         <Button size="sm" variant="secondary" onClick={() => personAction("teachers", tr, "inactive")}>
@@ -1142,6 +1151,11 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                     <Button size="sm" variant="secondary" onClick={() => setEditStaff(st)}>
                       {hi ? "बदलिए" : "Edit"}
                     </Button>
+                    {isManager && (
+                      <Button size="sm" variant="secondary" onClick={() => setJoiningPerson({ ...st, salaryKey: `staff:${st.id}` })}>
+                        {hi ? "नियुक्ति पत्र" : "Joining Letter"}
+                      </Button>
+                    )}
                     {isManager &&
                       (st.active ? (
                         <Button size="sm" variant="secondary" onClick={() => personAction("staff", st, "inactive")}>
@@ -1824,6 +1838,11 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
             );
           })()}
       </Sheet>
+      <JoiningLetterSheet
+        person={joiningPerson}
+        salary={joiningPerson ? monthlySalary[joiningPerson.salaryKey] : undefined}
+        onClose={() => setJoiningPerson(null)}
+      />
       <NameConfirmSheet
         request={nameConfirm}
         hi={hi}

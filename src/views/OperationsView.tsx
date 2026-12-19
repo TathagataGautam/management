@@ -17,6 +17,7 @@ import {
   Button, Card, EmptyState, ErrorBanner, Field, Input, SectionHeader,
   SegmentedTabs, Select, Sheet, StatusText, Textarea, useToast,
 } from "../components/ui/Primitives";
+import { TimeSelect } from "../components/TimeSelect";
 
 /*
  * Operations: Notice/Event, Admission Enquiry, Leave, Visitor, Inventory.
@@ -1223,18 +1224,16 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
                   onChange={(e) => setVisitorForm({ ...visitorForm, person_to_meet: e.target.value })} />
               </Field>
             </div>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <Field label={L.date}>
                 <Input type="date" value={visitorForm.visit_date || today}
                   onChange={(e) => setVisitorForm({ ...visitorForm, visit_date: e.target.value })} />
               </Field>
               <Field label={L.inTime}>
-                <Input type="time" value={visitorForm.in_time || ""}
-                  onChange={(e) => setVisitorForm({ ...visitorForm, in_time: e.target.value })} />
+                <TimeSelect hi={hi} value={visitorForm.in_time || ""} onChange={(v) => setVisitorForm({ ...visitorForm, in_time: v })} ariaLabel={L.inTime} />
               </Field>
               <Field label={L.outTime}>
-                <Input type="time" value={visitorForm.out_time || ""}
-                  onChange={(e) => setVisitorForm({ ...visitorForm, out_time: e.target.value })} />
+                <TimeSelect hi={hi} value={visitorForm.out_time || ""} onChange={(v) => setVisitorForm({ ...visitorForm, out_time: v })} ariaLabel={L.outTime} />
               </Field>
             </div>
           </form>
