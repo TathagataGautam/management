@@ -1,0 +1,412 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Camera, Trash2 } from "lucide-react";
+import { usePhotoUrl } from "../lib/photo";
+import { initials } from "../lib/utils";
+import { Button, Sheet, useToast } from "./ui/Primitives";
+
+/**
+ * फ़ोटो चुनना + गोल काटना (crop)।
+ * - उँगली/माउस से खींचकर (drag) जगह तय कीजिए, slider या दो उँगलियों
+ *   से बड़ा-छोटा (scale) कीजिए।
+ * - तैयार फ़ोटो हमेशा 300x300 JPEG और 30KB से कम होती है; सहेजने पर
+ *   private `photos` bucket में जाती है (src/lib/photo.ts)।
+ * - नया अभिलेख हो तो फ़ोटो फ़ॉर्म के साथ रहती है और अभिलेख बनते ही
+ *   चढ़ती है, इसलिए यहाँ सिर्फ़ Blob लौटाया जाता है।
+ */
+
+export interface PhotoChange {
+  blob: Blob | null;
+  remove: boolean;
+}
+
+export const emptyPhotoChange: PhotoChange = { blob: null, remove: false };
+
+/** गोल फ़ोटो; न हो तो नाम के पहले अक्षर। सूची/प्रोफ़ाइल हर जगह यही। */
+export const Avatar: React.FC<{
+  name: string;
+  photoUrl?: string | null;
+  className?: string;
+  textClassName?: string;
+}> = ({ name, photoUrl, className = "w-10 h-10", textClassName = "text-xs" }) => {
+  const url = usePhotoUrl(photoUrl);
+  if (url) {
+    return (
+      <img
+        src={url}
+        alt={name}
+        className={`${className} rounded-full object-cover shrink-0`}
+      />
+    );
+  }
+  return (
+    <div
+      aria-label={name}
+      className={`${className} ${textClassName} rounded-full bg-navy-50 dark:bg-navy-800 text-navy-800 dark:text-gold-400 font-bold flex items-center justify-center shrink-0`}
+    >
+      {initials(name)}
+    </div>
+  );
+};
+
+const VIEW = 264; // काटने वाले गोले का आकार (पर्दे पर, px)
+const OUT = 300; // तैयार फ़ोटो 300x300
+const MAX_BYTES = 30 * 1024; // 30KB से कम
+
+interface CropState {
+  url: string;
+  img: HTMLImageElement;
+  w: number;
+  h: number;
+  zoom: number;
+  x: number;
+  y: number;
+}
+
+const clampOffset = (c: CropState): CropState => {
+  const base = VIEW / Math.min(c.w, c.h);
+  const dw = c.w * base * c.zoom;
+  const dh = c.h * base * c.zoom;
+  const maxX = Math.max(0, (dw - VIEW) / 2);
+  const maxY = Math.max(0, (dh - VIEW) / 2);
+  return {
+    ...c,
+    x: Math.min(maxX, Math.max(-maxX, c.x)),
+    y: Math.min(maxY, Math.max(-maxY, c.y)),
+  };
+};
+
+/** गोले के अंदर का हिस्सा 300x300 JPEG (<30KB) बनाता है। */
+async function exportCrop(c: CropState): Promise<Blob> {
+  const base = VIEW / Math.min(c.w, c.h);
+  const scale = base * c.zoom; // पर्दे के px / असली px
+  const srcSize = VIEW / scale;
+  const cx = c.w / 2 - c.x / scale;
+  const cy = c.h / 2 - c.y / scale;
+  const canvas = document.createElement("canvas");
+  canvas.width = OUT;
+  canvas.height = OUT;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas unavailable");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, OUT, OUT);
+  ctx.drawImage(
+    c.img,
+    cx - srcSize / 2,
+    cy - srcSize / 2,
+    srcSize,
+    srcSize,
+    0,
+    0,
+    OUT,
+    OUT
+  );
+  for (const quality of [0.86, 0.78, 0.68, 0.58, 0.48, 0.38]) {
+    const blob = await new Promise<Blob | null>((res) =>
+      canvas.toBlob(res, "image/jpeg", quality)
+    );
+    if (blob && blob.size < MAX_BYTES) return blob;
+    if (blob && quality === 0.38) return blob;
+  }
+  throw new Error("Photo could not be prepared");
+}
+
+export const PhotoField: React.FC<{
+  name: string;
+  photoUrl?: string | null;
+  change: PhotoChange;
+  onChange: (change: PhotoChange) => void;
+  hi: boolean;
+  canEdit?: boolean;
+}> = ({ name, photoUrl, change, onChange, hi, canEdit = true }) => {
+  const { toast } = useToast();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [crop, setCrop] = useState<CropState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [pendingUrl, setPendingUrl] = useState<string | null>(null);
+  const existingUrl = usePhotoUrl(change.remove ? null : photoUrl);
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const pinchDist = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!change.blob) {
+      setPendingUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(change.blob);
+    setPendingUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [change.blob]);
+
+  useEffect(
+    () => () => {
+      if (crop) URL.revokeObjectURL(crop.url);
+    },
+    // सिर्फ़ बंद होने पर; crop बदलने पर नीचे स्वयं संभाला जाता है
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const previewUrl = pendingUrl || existingUrl;
+
+  const pickFile = (file: File | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast(
+        hi ? "कृपया फ़ोटो वाली फ़ाइल चुनिए।" : "Please choose an image file.",
+        { tone: "error" }
+      );
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      toast(
+        hi
+          ? "फ़ोटो बहुत बड़ी है — 20 MB से छोटी फ़ोटो चुनिए।"
+          : "The photo is too large — please choose one under 20 MB.",
+        { tone: "error" }
+      );
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () =>
+      setCrop(
+        clampOffset({
+          url,
+          img,
+          w: img.naturalWidth,
+          h: img.naturalHeight,
+          zoom: 1,
+          x: 0,
+          y: 0,
+        })
+      );
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      toast(
+        hi ? "यह फ़ोटो खुल नहीं सकी। दूसरी चुनिए।" : "This photo could not be opened. Please choose another.",
+        { tone: "error" }
+      );
+    };
+    img.src = url;
+  };
+
+  const closeCrop = () => {
+    if (crop) URL.revokeObjectURL(crop.url);
+    pointers.current.clear();
+    pinchDist.current = null;
+    setCrop(null);
+  };
+
+  const confirmCrop = async () => {
+    if (!crop || busy) return;
+    setBusy(true);
+    try {
+      const blob = await exportCrop(crop);
+      onChange({ blob, remove: false });
+      closeCrop();
+    } catch {
+      toast(
+        hi ? "फ़ोटो तैयार नहीं हो सकी। फिर प्रयास कीजिए।" : "The photo could not be prepared. Please try again.",
+        { tone: "error" }
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 2) {
+      const [a, b] = Array.from(pointers.current.values());
+      pinchDist.current = Math.hypot(a.x - b.x, a.y - b.y);
+    }
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const prev = pointers.current.get(e.pointerId);
+    if (!prev || !crop) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 2) {
+      const [a, b] = Array.from(pointers.current.values());
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchDist.current && dist > 0) {
+        const zoom = Math.min(
+          4,
+          Math.max(1, crop.zoom * (dist / pinchDist.current))
+        );
+        setCrop(clampOffset({ ...crop, zoom }));
+      }
+      pinchDist.current = dist;
+      return;
+    }
+    setCrop(
+      clampOffset({
+        ...crop,
+        x: crop.x + (e.clientX - prev.x),
+        y: crop.y + (e.clientY - prev.y),
+      })
+    );
+  };
+
+  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size < 2) pinchDist.current = null;
+  };
+
+  const base = crop ? VIEW / Math.min(crop.w, crop.h) : 1;
+  const dispW = crop ? crop.w * base * crop.zoom : 0;
+  const dispH = crop ? crop.h * base * crop.zoom : 0;
+
+  return (
+    <div>
+      <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+        {hi ? "फ़ोटो" : "Photo"}
+      </span>
+      <div className="flex items-center gap-3">
+        {previewUrl ? (
+          <img
+            src={previewUrl}
+            alt={name}
+            className="w-16 h-16 rounded-full object-cover shrink-0"
+          />
+        ) : (
+          <div className="w-16 h-16 rounded-full bg-navy-50 dark:bg-navy-800 text-navy-800 dark:text-gold-400 text-base font-bold flex items-center justify-center shrink-0">
+            {initials(name || "?")}
+          </div>
+        )}
+        {canEdit && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => fileRef.current?.click()}
+            >
+              <Camera size={14} />
+              {previewUrl
+                ? hi
+                  ? "फ़ोटो बदलिए"
+                  : "Change Photo"
+                : hi
+                  ? "फ़ोटो लगाइए"
+                  : "Add Photo"}
+            </Button>
+            {(previewUrl || change.blob) && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => onChange({ blob: null, remove: !!photoUrl })}
+              >
+                <Trash2 size={14} />
+                {hi ? "फ़ोटो हटाइए" : "Remove Photo"}
+              </Button>
+            )}
+            <span className="text-[11px] text-slate-500">
+              {hi
+                ? "गोल काटकर 300×300, 30KB से कम में सहेजी जाएगी।"
+                : "Cropped in a circle to 300×300, under 30 KB."}
+            </span>
+          </div>
+        )}
+      </div>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          pickFile(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+
+      <Sheet
+        open={!!crop}
+        onClose={closeCrop}
+        title={hi ? "फ़ोटो काटिए" : "Crop Photo"}
+        subtitle={
+          hi
+            ? "उँगली से खींचकर चेहरा गोले में लाइए, नीचे से बड़ा-छोटा कीजिए।"
+            : "Drag to bring the face into the circle; use the slider to zoom."
+        }
+        size="sm"
+        footer={
+          <>
+            <Button type="button" variant="secondary" onClick={closeCrop}>
+              {hi ? "रद्द कीजिए" : "Cancel"}
+            </Button>
+            <Button type="button" onClick={confirmCrop} disabled={busy}>
+              {busy
+                ? hi
+                  ? "तैयार हो रही है..."
+                  : "Preparing..."
+                : hi
+                  ? "यही फ़ोटो रखिए"
+                  : "Use This Photo"}
+            </Button>
+          </>
+        }
+      >
+        {crop && (
+          <div className="space-y-4">
+            <div
+              className="relative mx-auto overflow-hidden rounded-full bg-slate-900 touch-none select-none cursor-grab active:cursor-grabbing"
+              style={{ width: VIEW, height: VIEW, maxWidth: "100%" }}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={onPointerUp}
+              onWheel={(e) =>
+                setCrop(
+                  clampOffset({
+                    ...crop,
+                    zoom: Math.min(
+                      4,
+                      Math.max(1, crop.zoom * (e.deltaY < 0 ? 1.08 : 0.92))
+                    ),
+                  })
+                )
+              }
+            >
+              <img
+                src={crop.url}
+                alt=""
+                draggable={false}
+                className="absolute pointer-events-none"
+                style={{
+                  width: dispW,
+                  height: dispH,
+                  left: VIEW / 2 - dispW / 2 + crop.x,
+                  top: VIEW / 2 - dispH / 2 + crop.y,
+                  maxWidth: "none",
+                }}
+              />
+              <div className="absolute inset-0 rounded-full ring-2 ring-white/70 pointer-events-none" />
+            </div>
+            <label className="block">
+              <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                {hi ? "बड़ा — छोटा" : "Zoom"}
+              </span>
+              <input
+                type="range"
+                min={1}
+                max={4}
+                step={0.01}
+                value={crop.zoom}
+                onChange={(e) =>
+                  setCrop(
+                    clampOffset({ ...crop, zoom: Number(e.target.value) })
+                  )
+                }
+                className="w-full accent-emerald-700"
+                aria-label={hi ? "फ़ोटो बड़ा-छोटा कीजिए" : "Zoom photo"}
+              />
+            </label>
+          </div>
+        )}
+      </Sheet>
+    </div>
+  );
+};

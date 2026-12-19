@@ -182,7 +182,7 @@ export const AppShell: React.FC<{
           <button
             type="button"
             onClick={() => setDrawerOpen(false)}
-            aria-label="Close navigation"
+            aria-label={lang === "hi" ? "सूची बंद कीजिए" : "Close navigation"}
             className="p-2 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
           >
             <X size={20} />
@@ -301,7 +301,7 @@ export const AppShell: React.FC<{
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
-              aria-label="Open menu"
+              aria-label={lang === "hi" ? "सूची खोलिए" : "Open menu"}
               className="lg:hidden min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
               <Menu size={20} />
@@ -309,7 +309,7 @@ export const AppShell: React.FC<{
             <button
               type="button"
               onClick={() => setCollapsed((c) => !c)}
-              aria-label="Toggle sidebar"
+              aria-label={lang === "hi" ? "पार्श्व सूची खोलिए या बंद कीजिए" : "Toggle sidebar"}
               className="hidden lg:flex min-h-[38px] min-w-[38px] rounded-lg items-center justify-center text-slate-500 hover:text-navy-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 cursor-pointer"
             >
               {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
@@ -343,7 +343,7 @@ export const AppShell: React.FC<{
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              aria-label="Search"
+              aria-label={lang === "hi" ? "खोजिए" : "Search"}
               className="md:hidden min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
               <Search size={19} />
@@ -354,7 +354,7 @@ export const AppShell: React.FC<{
             <button
               type="button"
               onClick={toggleLang}
-              aria-label="Switch language"
+              aria-label={lang === "hi" ? "भाषा बदलिए" : "Switch language"}
               className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Languages size={15} />
@@ -364,7 +364,7 @@ export const AppShell: React.FC<{
             <button
               type="button"
               onClick={toggleTheme}
-              aria-label="Toggle theme"
+              aria-label={lang === "hi" ? "रंग-रूप बदलिए" : "Toggle theme"}
               className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
               {theme === "light" ? <Moon size={18} /> : <Sun size={18} />}
@@ -442,7 +442,7 @@ export const AppShell: React.FC<{
 
         {/* Mobile Fixed Bottom Tab Bar (<= 60px + safe area) */}
         <nav
-          aria-label="Primary mobile navigation"
+          aria-label={lang === "hi" ? "मुख्य सूची" : "Primary mobile navigation"}
           className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-[58px] bg-white/95 dark:bg-[#101B2E]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#1F2F47] grid grid-cols-5 items-center safe-pb no-print"
         >
           {bottomTabs.map((tab) => {

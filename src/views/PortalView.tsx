@@ -579,7 +579,7 @@ const UpiPaymentSection: React.FC<{
   const upiUrl = upiId
     ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(upiName)}${
         total > 0 ? `&am=${total.toFixed(2)}` : ""
-      }&cu=INR&tn=${encodeURIComponent(`Fees ${month}`)}`
+      }&cu=INR&tn=${encodeURIComponent(`फीस ${month}`)}`
     : "";
 
   useEffect(() => {
@@ -916,10 +916,10 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
         }
         throw new Error(
           (typeof pData?.error === "string" && pData.error) ||
-            "This portal link is invalid or has expired."
+            "यह लिंक सही नहीं है या इसका समय पूरा हो गया है। कृपया अकादमी से नया लिंक माँग लीजिए।"
         );
       } catch (err) {
-        if (alive) setError(err instanceof Error ? err.message : "Could not load portal.");
+        if (alive) setError("जानकारी नहीं खुल सकी। कृपया कुछ देर बाद फिर प्रयास कीजिए।");
       } finally {
         if (alive) setLoading(false);
       }
@@ -940,15 +940,15 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
     <div className="min-h-dvh bg-[#F4F6FA] dark:bg-[#09111E] py-8 px-4">
       <div className="max-w-lg mx-auto space-y-4">
         <div className="bg-navy-900 text-white rounded-2xl p-5 flex items-center gap-3.5">
-          <img src={ACADEMY_INFO.defaultLogo} alt="Logo" className="w-12 h-12 rounded-xl object-cover ring-2 ring-gold-500/50 bg-white" />
+          <img src={ACADEMY_INFO.defaultLogo} alt="अकादमी का चिह्न" className="w-12 h-12 rounded-xl object-cover ring-2 ring-gold-500/50 bg-white" />
           <div>
-            <div className="font-display text-lg font-bold">{ACADEMY_INFO.nameEn}</div>
+            <div className="font-display text-lg font-bold">{ACADEMY_INFO.nameHi}</div>
             <div className="text-xs text-gold-300">
               {kind === "employee"
-                ? "Employee Statement Portal"
+                ? "कर्मचारी विवरण"
                 : libraryMember && !hasStudents
                   ? "तथागत लाइब्रेरी"
-                  : "Parent & Student Portal"}
+                  : "अभिभावक और विद्यार्थी जानकारी"}
             </div>
           </div>
         </div>
@@ -961,7 +961,7 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
               <AlertCircle size={18} className="shrink-0 mt-0.5" />
               <div>
                 <div className="font-semibold">{error}</div>
-                <p className="text-xs text-slate-500 mt-1">Please contact the academy: {ACADEMY_INFO.phone}</p>
+                <p className="text-xs text-slate-500 mt-1">कृपया अकादमी से संपर्क कीजिए: {ACADEMY_INFO.phone}</p>
               </div>
             </div>
           ) : (
@@ -969,7 +969,7 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
               <div className="flex items-center gap-1.5 text-xs text-emerald-700 font-medium">
                 <ShieldCheck size={14} />{" "}
                 {kind === "employee"
-                  ? "Verified read-only statement"
+                  ? "सत्यापित विवरण"
                   : "सत्यापित जानकारी"}
               </div>
               {portalStudents.map((s) => (
@@ -999,7 +999,7 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
         </Card>
 
         <div className="text-center text-xs text-slate-500 flex items-center justify-center gap-2">
-          <Phone size={12} /> Helpline: {ACADEMY_INFO.phone} · {ACADEMY_INFO.website}
+          <Phone size={12} /> सहायता: {ACADEMY_INFO.phone} · {ACADEMY_INFO.website}
         </div>
       </div>
     </div>

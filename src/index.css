@@ -171,4 +171,21 @@ h1, h2, h3, .font-display {
     border: 1px solid #CBD5E1 !important;
     break-inside: avoid;
   }
+  /* Vetan parchi (Sheet ke andar hai, Sheet .no-print hai):
+     parchi khuli ho to print me sirf parchi aaye. */
+  body:has(.print-area) * {
+    visibility: hidden;
+  }
+  body:has(.print-area) .print-area,
+  body:has(.print-area) .print-area * {
+    visibility: visible;
+  }
+  body:has(.print-area) .print-area {
+    position: fixed !important;
+    top: 0;
+    left: 0;
+    width: 100%;
+    max-height: none;
+    overflow: visible;
+  }
 }

@@ -1,0 +1,288 @@
+// Android SIM SMS app ka web bridge.
+//
+// App (android/ wala WebView) website me ye deta hai:
+//   window.AndroidSms.sendSms(queueId, mobile, message)
+//   window.AndroidSms.shareText(text)
+//   window.AndroidSms.isApp()
+// SMS gaya ya nahi, app wapas batata hai:
+//   window.__smsResult(queueId, true/false, error)
+//
+// Kaam ka tareeka:
+// * Fees/admission/reminder aadi ke SMS sms_queue me 'pending'
+//   padte hain (chahe website se bane hon ya app se).
+// * App khulne par (aur phir har minute / screen par wapas aane
+//   par) pending SMS ek-ek karke SIM se bheje jate hain, basharte
+//   is phone par swatah SMS chalu ho (Settings wala tick,
+//   localStorage 'tpa_auto_sms').
+// * Bhejne se pehle row par daava hota hai: status
+//   'pending' -> 'sending'. Do phone/tab ek hi SMS do baar nahi
+//   bhejenge — daava sirf ek ka lagega.
+// * Jawab aane par status 'sent' (sent_via 'app') ya 'failed'
+//   (error ke saath) ho jata hai. Jawab na aaye to row 'sending'
+//   me rehti hai; 10 minute se purani 'sending' row agle chakkar
+//   me phir uthayi jati hai, aur Settings ki suchi se haath se bhi
+//   phir bheji ja sakti hai.
+// * Aam browser me bridge nahi hota — wahan Settings ki suchi se
+//   ek tap par phone ka sandesh app khulta hai (sent_via 'manual').
+import { sb } from "./supabase";
+
+export interface AndroidSmsBridge {
+  isApp?: () => boolean;
+  sendSms: (queueId: string, mobile: string, message: string) => void;
+  shareText?: (text: string) => void;
+  shareFile?: (base64: string, filename: string, mime: string) => boolean;
+}
+
+declare global {
+  interface Window {
+    AndroidSms?: AndroidSmsBridge;
+    __smsResult?: (queueId: string, ok: boolean, error?: string) => void;
+  }
+}
+
+/** Settings wale swatah-SMS tick ki kunji (usi phone par rehti hai). */
+export const AUTO_SMS_KEY = "tpa_auto_sms";
+
+export const autoSmsEnabled = (): boolean => {
+  try {
+    return localStorage.getItem(AUTO_SMS_KEY) !== "off";
+  } catch {
+    return true;
+  }
+};
+
+/** Kya website Android app ke andar khuli hai (SIM se SMS ja sakta hai)? */
+export const isAndroidApp = (): boolean => {
+  try {
+    return Boolean(window.AndroidSms?.sendSms);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Text sajha kijiye: app me share sheet, browser me navigator.share,
+ * warna false (bulane wala copy karne ko kahega).
+ */
+export const shareText = async (text: string): Promise<boolean> => {
+  try {
+    if (window.AndroidSms?.shareText) {
+      window.AndroidSms.shareText(text);
+      return true;
+    }
+  } catch {
+    // bridge fail ho to neeche wala rasta
+  }
+  try {
+    if (navigator.share) {
+      await navigator.share({ text });
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+};
+
+export interface SmsQueueRow {
+  id: string;
+  mobile: string;
+  message: string;
+  status: string;
+  updated_at?: string | null;
+  created_at?: string;
+}
+
+// queueId -> jawab ka intezaar karne wala
+const waiters = new Map<
+  string,
+  (result: { ok: boolean; error: string }) => void
+>();
+
+const ensureResultHandler = () => {
+  if (window.__smsResult) return;
+  window.__smsResult = (queueId, ok, error) => {
+    const resolve = waiters.get(queueId);
+    if (resolve) {
+      waiters.delete(queueId);
+      resolve({ ok: Boolean(ok), error: error || "" });
+    }
+  };
+};
+
+const notifyQueueChanged = () => {
+  try {
+    window.dispatchEvent(new Event("tpa:sms-queue-changed"));
+  } catch {
+    // ignore
+  }
+};
+
+/**
+ * Row par daava: diye gaye status se 'sending' me le jao.
+ * Daava laga to true; kisi aur ne pehle utha liya to false.
+ */
+const claimRow = async (
+  id: string,
+  fromStatuses: string[]
+): Promise<boolean> => {
+  const { data, error } = await sb
+    .from("sms_queue")
+    .update({
+      status: "sending",
+      error: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", id)
+    .in("status", fromStatuses)
+    .select("id");
+  return !error && Boolean(data && data.length > 0);
+};
+
+const markResult = async (
+  id: string,
+  ok: boolean,
+  error: string,
+  via: "app" | "manual"
+) => {
+  await sb
+    .from("sms_queue")
+    .update({
+      status: ok ? "sent" : "failed",
+      sent_at: ok ? new Date().toISOString() : null,
+      sent_via: ok ? via : null,
+      error: ok ? null : error || "SMS nahi gaya",
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", id)
+    .eq("status", "sending");
+  notifyQueueChanged();
+};
+
+/**
+ * Ek SMS SIM se bhejo (app ke andar). Daava pehle lagta hai, phir
+ * bridge se bheja jata hai aur __smsResult ka intezaar hota hai.
+ * Jawab na aaye (samay samapt) to row 'sending' me rehti hai aur
+ * 'timeout' lautta hai — dobara bhejne ka faisla suchi se hoga,
+ * taaki ek hi SMS do baar na jaye.
+ */
+export const sendSmsViaApp = async (
+  row: SmsQueueRow,
+  fromStatuses: string[] = ["pending"]
+): Promise<"sent" | "failed" | "claimed-elsewhere" | "timeout" | "no-app"> => {
+  if (!isAndroidApp()) return "no-app";
+  if (!(await claimRow(row.id, fromStatuses))) return "claimed-elsewhere";
+  ensureResultHandler();
+  const result = await new Promise<{ ok: boolean; error: string } | null>(
+    (resolve) => {
+      const timer = window.setTimeout(() => {
+        waiters.delete(row.id);
+        resolve(null);
+      }, 90000);
+      waiters.set(row.id, (r) => {
+        window.clearTimeout(timer);
+        resolve(r);
+      });
+      try {
+        window.AndroidSms?.sendSms(row.id, row.mobile, row.message);
+      } catch (err) {
+        window.clearTimeout(timer);
+        waiters.delete(row.id);
+        resolve({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  );
+  if (result === null) return "timeout";
+  await markResult(row.id, result.ok, result.error, "app");
+  return result.ok ? "sent" : "failed";
+};
+
+/**
+ * Ek tap SMS (aam browser): phone ka sandesh app bhara hua khulta
+ * hai; row 'manual' bheja hua man li jati hai, jaise purane tantra
+ * me hota tha. Suchi me ye saaf likha rehta hai ki wahan "भेजिए"
+ * dabana hai.
+ */
+export const sendSmsOneTap = async (
+  row: SmsQueueRow,
+  fromStatuses: string[] = ["pending", "failed", "sending"]
+): Promise<boolean> => {
+  if (!(await claimRow(row.id, fromStatuses))) return false;
+  const href = `sms:${row.mobile}?&body=${encodeURIComponent(row.message)}`;
+  window.location.href = href;
+  await markResult(row.id, true, "", "manual");
+  return true;
+};
+
+let running = false;
+
+/**
+ * Pending SMS SIM se bhejo — app khulne par aur samay-samay par.
+ * Sirf app ke andar, swatah SMS chalu hone par. Ek baar me adhik
+ * se adhik 100; ek-ek karke, taaki SIM par bojh na pade aur har
+ * ka jawab mil jaye.
+ */
+export const runPendingSms = async (): Promise<{
+  sent: number;
+  failed: number;
+}> => {
+  const tally = { sent: 0, failed: 0 };
+  if (running || !isAndroidApp() || !autoSmsEnabled()) return tally;
+  running = true;
+  try {
+    const staleBefore = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    for (let i = 0; i < 100; i++) {
+      const { data, error } = await sb
+        .from("sms_queue")
+        .select("id,mobile,message,status,updated_at,created_at")
+        .or(
+          `status.eq.pending,and(status.eq.sending,updated_at.lt.${staleBefore})`
+        )
+        .order("created_at", { ascending: true })
+        .limit(1);
+      if (error || !data || data.length === 0) break;
+      const row = data[0] as SmsQueueRow;
+      const from =
+        row.status === "sending" ? ["sending"] : ["pending"];
+      const outcome = await sendSmsViaApp(row, from);
+      if (outcome === "sent") tally.sent += 1;
+      else if (outcome === "failed") tally.failed += 1;
+      else break; // timeout / daava kahin aur — is chakkar me ruk jao
+      await new Promise((r) => window.setTimeout(r, 300));
+    }
+  } catch {
+    // Network aadi ki galti par chup-chaap ruk jao; agla chakkar
+    // phir koshish karega. Pending suchi Settings me dikhti hai.
+  } finally {
+    running = false;
+  }
+  return tally;
+};
+
+/**
+ * App khulne par pending SMS bhejna shuru karo aur chalte raho:
+ * har minute, screen par wapas aane par, aur network aane par.
+ * Band karne ke liye lautaya gaya function bulao.
+ */
+export const startSmsRunner = (): (() => void) => {
+  if (!isAndroidApp()) return () => {};
+  ensureResultHandler();
+  const kick = () => {
+    void runPendingSms();
+  };
+  kick();
+  const timer = window.setInterval(kick, 60000);
+  const onVisible = () => {
+    if (document.visibilityState === "visible") kick();
+  };
+  document.addEventListener("visibilitychange", onVisible);
+  window.addEventListener("online", kick);
+  return () => {
+    window.clearInterval(timer);
+    document.removeEventListener("visibilitychange", onVisible);
+    window.removeEventListener("online", kick);
+  };
+};

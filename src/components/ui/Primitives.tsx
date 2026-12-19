@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
 import { X, AlertCircle, RotateCcw, Search, ChevronDown } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { useI18n } from "../../lib/i18n";
 
 /* -------------------- Button -------------------- */
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -231,7 +232,10 @@ export const TableSkeleton: React.FC<{ rows?: number }> = ({ rows = 5 }) => (
 export const ErrorBanner: React.FC<{
   message: string;
   onRetry?: () => void;
-}> = ({ message, onRetry }) => (
+}> = ({ message, onRetry }) => {
+  const { lang } = useI18n();
+  const hi = lang === "hi";
+  return (
   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-200 text-sm">
     <div className="flex items-start gap-2.5">
       <AlertCircle size={18} className="shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
@@ -240,11 +244,12 @@ export const ErrorBanner: React.FC<{
     {onRetry && (
       <Button size="sm" variant="secondary" onClick={onRetry}>
         <RotateCcw size={13} />
-        Retry
+        {hi ? "फिर प्रयास कीजिए" : "Retry"}
       </Button>
     )}
   </div>
-);
+  );
+};
 
 /* -------------------- Bottom Sheet (Mobile) / Modal (Desktop) -------------------- */
 export const Sheet: React.FC<{
@@ -256,6 +261,8 @@ export const Sheet: React.FC<{
   footer?: React.ReactNode;
   children: React.ReactNode;
 }> = ({ open, onClose, title, subtitle, size = "md", footer, children }) => {
+  const { lang } = useI18n();
+  const hi = lang === "hi";
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -301,7 +308,7 @@ export const Sheet: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
+            aria-label={hi ? "बंद कीजिए" : "Close"}
             className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X size={18} />
@@ -330,7 +337,9 @@ export const SearchSelect: React.FC<{
   value: string;
   onChange: (id: string) => void;
   placeholder?: string;
-}> = ({ options, value, onChange, placeholder = "Type name, phone, or ID..." }) => {
+}> = ({ options, value, onChange, placeholder }) => {
+  const { lang } = useI18n();
+  const hi = lang === "hi";
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
 
@@ -369,7 +378,7 @@ export const SearchSelect: React.FC<{
             }}
             className="text-xs font-medium text-navy-700 dark:text-gold-400 hover:underline px-2 py-1 cursor-pointer shrink-0"
           >
-            Change
+            {hi ? "बदलिए" : "Change"}
           </button>
         </div>
       ) : (
@@ -387,14 +396,14 @@ export const SearchSelect: React.FC<{
                 setQuery(e.target.value);
                 setOpen(true);
               }}
-              placeholder={placeholder}
+              placeholder={placeholder || (hi ? "नाम, मोबाइल या क्रमांक लिखिए…" : "Type name, phone, or ID...")}
               className="pl-9"
             />
           </div>
           {open && (
             <div className="absolute left-0 right-0 mt-1 z-40 max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-[#101B2E] border border-slate-200 dark:border-[#1F2F47] shadow-lg divide-y divide-slate-100 dark:divide-[#1A2940]">
               {filtered.length === 0 ? (
-                <div className="px-3.5 py-3 text-xs text-slate-500">No matches found</div>
+                <div className="px-3.5 py-3 text-xs text-slate-500">{hi ? "कोई मेल नहीं मिला" : "No matches found"}</div>
               ) : (
                 filtered.map((opt) => (
                   <button
@@ -472,6 +481,8 @@ const ToastCtx = createContext<{
 }>({ toast: () => {} });
 
 export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { lang } = useI18n();
+  const hi = lang === "hi";
   const [item, setItem] = useState<ToastItem | null>(null);
 
   const toast = useCallback(
@@ -510,13 +521,13 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               }}
               className="px-2.5 py-1 rounded-md bg-gold-500 text-navy-950 text-xs font-semibold cursor-pointer hover:bg-gold-400 whitespace-nowrap"
             >
-              {item.undoLabel || "Undo"}
+              {item.undoLabel || (hi ? "वापस लीजिए" : "Undo")}
             </button>
           )}
           <button
             type="button"
             onClick={() => setItem(null)}
-            aria-label="Dismiss"
+            aria-label={hi ? "हटाइए" : "Dismiss"}
             className="text-slate-300 hover:text-white cursor-pointer"
           >
             <X size={15} />

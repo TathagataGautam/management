@@ -136,7 +136,7 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
     editItem: hi ? "सामान बदलें" : "Edit Item",
     noItems: hi ? "कोई सामान दर्ज नहीं है" : "No inventory items tracked",
     category: hi ? "श्रेणी" : "Category",
-    unit: hi ? "इकाई (जैसे pcs, packet)" : "Unit (e.g. pcs, packet)",
+    unit: hi ? "इकाई (जैसे नग, पैकेट)" : "Unit (e.g. pcs, packet)",
     openingStock: hi ? "शुरुआती स्टॉक" : "Opening Stock",
     lowAt: hi ? "इतना बचे तो चेतावनी" : "Warn when stock is at or below",
     low: hi ? "कम है" : "Low",

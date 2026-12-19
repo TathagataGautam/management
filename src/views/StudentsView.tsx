@@ -16,18 +16,21 @@ import {
   History,
   ArrowRight,
   Send,
+  Upload,
+  CalendarCheck,
+  RotateCcw,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
 import { logActivity } from "../lib/activity";
+import { capOwedForGap, paymentExtraOf } from "../lib/gapFees";
 import {
   ACADEMY_INFO,
   downloadFile,
   formatDate,
   formatINR,
   formatMonthLabel,
-  initials,
   todayISO,
   toCSV,
   whatsappUrl,
@@ -45,6 +48,17 @@ import {
   type StudentDocType,
 } from "../components/Documents";
 import { BehaviourNotes } from "../components/BehaviourNotes";
+import {
+  Avatar,
+  PhotoField,
+  emptyPhotoChange,
+  type PhotoChange,
+} from "../components/PhotoCrop";
+import {
+  BulkAdmissionSheet,
+  NewSessionSheet,
+} from "../components/StudentBulk";
+import { applyPhotoChange } from "../lib/photo";
 import {
   NameConfirmSheet,
   nameMatches,
@@ -113,7 +127,20 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const [tab, setTab] = useState(initialSub === "batches" ? "batches" : "students");
   const [query, setQuery] = useState("");
   const [batchFilter, setBatchFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState<"active" | "inactive" | "all">("active");
+  const [statusFilter, setStatusFilter] = useState<
+    "active" | "inactive" | "alumni" | "all"
+  >("active");
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [sessionOpen, setSessionOpen] = useState(false);
+  const [studentPhoto, setStudentPhoto] =
+    useState<PhotoChange>(emptyPhotoChange);
+  // पूर्व विद्यार्थी बनाने की sheet — सिर्फ़ Manager
+  const [alumniSheet, setAlumniSheet] = useState<Student | null>(null);
+  const [alumniForm, setAlumniForm] = useState({
+    leftDate: todayISO(),
+    reason: "",
+    confirmName: "",
+  });
 
   const [editStudent, setEditStudent] = useState<Partial<Student> | null>(
     // Naya admission form sirf manager ya admission tick wale ko
@@ -258,7 +285,9 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     if (
       fresh &&
       (fresh.active !== profileStudent.active ||
-        fresh.batch_id !== profileStudent.batch_id)
+        fresh.batch_id !== profileStudent.batch_id ||
+        fresh.left_date !== profileStudent.left_date ||
+        fresh.photo_url !== profileStudent.photo_url)
     ) {
       setProfileStudent(fresh);
     }
@@ -287,23 +316,46 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   };
 
   const profileFees = useMemo(() => {
-    const byMonth = new Map<string, { due: number; carried: number; paid: number }>();
+    const byMonth = new Map<
+      string,
+      { due: number; carried: number; paid: number; extra: number }
+    >();
     profilePayments.forEach((p) => {
       const m = (p.month || "").slice(0, 7);
-      const row = byMonth.get(m) || { due: 0, carried: 0, paid: 0 };
+      const row = byMonth.get(m) || { due: 0, carried: 0, paid: 0, extra: 0 };
       row.due = Math.max(row.due, Number(p.amount_due || 0));
       row.carried = Math.max(row.carried, Number(p.previous_balance || 0));
+      row.extra = Math.max(row.extra, paymentExtraOf(p));
       row.paid += Number(p.amount_paid || 0);
       byMonth.set(m, row);
     });
+    // Poori mahine ki fees (chhoot ke baad) — gap ginati ke liye
+    const batch = batches.find((b) => b.id === profileStudent?.batch_id);
+    const fullFee = Math.max(
+      0,
+      Number(
+        profileStudent?.fee_amount ??
+          batch?.monthly_fee ??
+          batch?.fee_amount ??
+          0
+      ) - Number(profileStudent?.discount || 0)
+    );
     let owed = 0;
     let paid = 0;
-    byMonth.forEach((r) => {
-      owed += Math.max(0, r.due - r.carried);
+    byMonth.forEach((r, m) => {
+      // Gap wala mahina: poora band = fees 0, aadha mahina mode ke
+      // hisab se; vilamb shulk/heads alag rahenge.
+      owed += capOwedForGap(
+        Math.max(0, r.due - r.carried),
+        fullFee,
+        m,
+        profileGaps,
+        r.extra
+      );
       paid += r.paid;
     });
     return { paid, balance: Math.max(0, owed - paid) };
-  }, [profilePayments]);
+  }, [profilePayments, profileGaps, profileStudent, batches]);
 
   const profileAtt = useMemo(() => {
     const total = profileAttendance.length;
@@ -330,7 +382,16 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     };
   }, [profileAttendance]);
 
+  // फ़ॉर्म खुलते ही पिछली फ़ोटो-पसंद साफ़
+  useEffect(() => {
+    if (editStudent) setStudentPhoto(emptyPhotoChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editStudent?.id, !!editStudent]);
+
   const canAdd = isManager || hasRight("admission");
+  // पूर्व विद्यार्थी: निष्क्रिय + छोड़ने की तिथि दर्ज (left_date)
+  const isAlumni = (s: Student) => !s.active && !!s.left_date;
+  const alumniCount = students.filter(isAlumni).length;
 
   const batchMap = useMemo(() => {
     const m = new Map<string, Batch>();
@@ -342,7 +403,10 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     const q = query.trim().toLowerCase();
     return students.filter((s) => {
       if (statusFilter === "active" && !s.active) return false;
-      if (statusFilter === "inactive" && s.active) return false;
+      if (statusFilter === "inactive" && (s.active || s.left_date))
+        return false;
+      if (statusFilter === "alumni" && (s.active || !s.left_date))
+        return false;
       if (batchFilter !== "all" && s.batch_id !== batchFilter) return false;
       if (!q) return true;
       return (
@@ -386,10 +450,16 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         address: editStudent.address?.trim() || null,
         active: editStudent.active ?? true,
       };
+      let savedId: string | null = null;
+      let savedStudent: Student | null = null;
+      const oldPhotoUrl = editStudent.id
+        ? students.find((x) => x.id === editStudent.id)?.photo_url
+        : null;
       if (editStudent.id) {
         const before = students.find((x) => x.id === editStudent.id);
         const { error } = await sb.from("students").update(payload).eq("id", editStudent.id);
         if (error) throw error;
+        savedId = editStudent.id;
         await logActivity({
           actor: profile,
           action: "update",
@@ -405,10 +475,11 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
               )
             : undefined,
         });
-        toast("Student updated", { tone: "success" });
       } else {
         const { data, error } = await sb.from("students").insert(payload).select().single();
         if (error) throw error;
+        savedId = data?.id || null;
+        savedStudent = (data as Student) || null;
         await logActivity({
           actor: profile,
           action: "create",
@@ -416,13 +487,51 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           recordId: data?.id,
           description: `Admitted student: ${payload.name}`,
         });
-        toast("Student added", { tone: "success" });
-        if (data) setDocStudent({ s: data as Student, type: "letter" });
       }
+      // फ़ोटो: अभिलेख बनने के बाद private bucket में चढ़ती है।
+      // फ़ोटो अटके तो विद्यार्थी सहेजा रहता है, साफ़ संदेश आता है।
+      let photoError: string | null = null;
+      if (savedId && (studentPhoto.blob || studentPhoto.remove)) {
+        try {
+          await applyPhotoChange("students", savedId, studentPhoto, oldPhotoUrl);
+          if (savedStudent && studentPhoto.blob) {
+            const { data: fresh } = await sb
+              .from("students")
+              .select("photo_url")
+              .eq("id", savedId)
+              .maybeSingle();
+            if (fresh?.photo_url)
+              savedStudent = { ...savedStudent, photo_url: fresh.photo_url };
+          }
+        } catch (err) {
+          photoError = err instanceof Error ? err.message : String(err);
+        }
+      }
+      if (photoError) {
+        toast(
+          hi
+            ? `विद्यार्थी सहेजा गया है, पर फ़ोटो नहीं चढ़ सकी: ${photoError}। बाद में बदलें फ़ॉर्म से फ़ोटो लगा दीजिए।`
+            : `Student saved, but the photo could not be uploaded: ${photoError}. Please add it later from the edit form.`,
+          { tone: "error" }
+        );
+      } else {
+        toast(
+          editStudent.id
+            ? hi
+              ? "विद्यार्थी की जानकारी सहेज दी गई है।"
+              : "Student updated"
+            : hi
+              ? "विद्यार्थी का प्रवेश हो गया है।"
+              : "Student added",
+          { tone: "success" }
+        );
+      }
+      if (savedStudent) setDocStudent({ s: savedStudent, type: "letter" });
       setEditStudent(null);
+      setStudentPhoto(emptyPhotoChange);
       await refreshCore(true);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to save student", { tone: "error" });
+      toast(err instanceof Error ? err.message : hi ? "विद्यार्थी सहेजा नहीं जा सका।" : "Failed to save student", { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -600,7 +709,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         }
         const { error: updErr } = await sb
           .from("students")
-          .update({ active: true })
+          .update({ active: true, left_date: null, left_reason: null })
           .eq("id", s.id);
         if (updErr) {
           if (openGap)
@@ -737,7 +846,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       name: s.name,
       actionLabel: hi ? "हटाइए (कचरे में)" : "Delete (to trash)",
       description: hi
-        ? "विद्यार्थी कचरे में जाएँगे और सूची से हट जाएँगे। बाद में Settings के इतिहास से वापस लाए जा सकते हैं। पहले पूरा नाम लिखिए।"
+        ? "विद्यार्थी कचरे में जाएँगे और सूची से हट जाएँगे। बाद में सेटिंग्स के इतिहास से वापस लाए जा सकते हैं। पहले पूरा नाम लिखिए।"
         : "The student will move to trash and leave the list. They can be restored later from Settings history. Type the full name first.",
       onConfirm: async () => {
         setNameConfirmBusy(true);
@@ -781,6 +890,112 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     });
   };
 
+  /* ---------- पूर्व विद्यार्थी ---------- */
+  // पढ़ाई पूरी करके गए विद्यार्थी: निष्क्रिय + छोड़ने की तिथि/कारण दर्ज।
+  // अभिलेख, फीस और उपस्थिति सुरक्षित रहती है; सक्रिय सूची, फीस और
+  // उपस्थिति में नहीं आते। वापस सक्रिय करना आसान है (नाम नहीं लिखना)।
+
+  const openAlumni = (s: Student) => {
+    setAlumniForm({ leftDate: todayISO(), reason: "", confirmName: "" });
+    setAlumniSheet(s);
+  };
+
+  const submitAlumni = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!alumniSheet || saving || !isManager) return;
+    const s = alumniSheet;
+    if (!nameMatches(alumniForm.confirmName, s.name))
+      return toast(
+        hi
+          ? "नाम मेल नहीं खाया — कुछ नहीं बदला। पूरा नाम लिखिए।"
+          : "The name did not match — nothing was changed. Type the full name.",
+        { tone: "error" }
+      );
+    if (!alumniForm.leftDate || alumniForm.leftDate > todayISO())
+      return toast(
+        hi
+          ? "छोड़ने की तिथि आज या पहले की चुनिए।"
+          : "Choose a leaving date of today or earlier.",
+        { tone: "error" }
+      );
+    setSaving(true);
+    try {
+      const { error } = await sb
+        .from("students")
+        .update({
+          active: false,
+          left_date: alumniForm.leftDate,
+          left_reason: alumniForm.reason.trim() || null,
+        })
+        .eq("id", s.id);
+      if (error) throw error;
+      await logActivity({
+        actor: profile,
+        action: "update",
+        tableName: "students",
+        recordId: s.id,
+        description: `Made alumni: ${s.name} on ${alumniForm.leftDate}${alumniForm.reason.trim() ? ` (${alumniForm.reason.trim()})` : ""}`,
+        beforeData: { active: true, left_date: null, left_reason: null },
+      });
+      setAlumniSheet(null);
+      await refreshCore(true);
+      toast(
+        hi
+          ? `${s.name} पूर्व विद्यार्थी बन गए हैं। अभिलेख सुरक्षित है।`
+          : `${s.name} is now an alumnus. The record stays safe.`,
+        {
+          tone: "success",
+          onUndo: async () => {
+            await sb
+              .from("students")
+              .update({ active: true, left_date: null, left_reason: null })
+              .eq("id", s.id);
+            await refreshCore(true);
+          },
+        }
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed", { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reactivateAlumni = async (s: Student) => {
+    if (!isManager || saving) return;
+    setSaving(true);
+    try {
+      const { error } = await sb
+        .from("students")
+        .update({ active: true, left_date: null, left_reason: null })
+        .eq("id", s.id);
+      if (error) throw error;
+      await logActivity({
+        actor: profile,
+        action: "update",
+        tableName: "students",
+        recordId: s.id,
+        description: `Alumni reactivated: ${s.name}`,
+        beforeData: {
+          active: false,
+          left_date: s.left_date || null,
+          left_reason: s.left_reason || null,
+        },
+      });
+      await refreshCore(true);
+      toast(
+        hi
+          ? `${s.name} फिर सक्रिय विद्यार्थी हो गए हैं।`
+          : `${s.name} is an active student again.`,
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed", { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   // Abhibhavak ko student dashboard ka link SMS se bhejna.
   // create_parent_link RPC token banata hai; link khulne par
   // PortalView me poora student dashboard dikhta hai. SMS ek hi
@@ -822,7 +1037,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         }
       );
       if (linkErr || !link?.token)
-        throw linkErr || new Error(hi ? "Link नहीं बना" : "Link was not created");
+        throw linkErr || new Error(hi ? "लिंक नहीं बना" : "Link was not created");
       const url = `${window.location.host}/?${link.token}`;
       const first = s.name.trim().split(/\s+/)[0] || s.name;
       const variants = [
@@ -870,13 +1085,13 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       }
       toast(
         hi
-          ? "अभिभावक link का संदेश बन गया — ऐप से जाएगा या संदेश सूची से भेजिए। Link बंद करना हो तो Settings → SMS और अभिभावक लिंक से होगा।"
+          ? "अभिभावक लिंक का संदेश बन गया — ऐप से जाएगा या संदेश सूची से भेजिए। लिंक बंद करना हो तो सेटिंग्स → SMS और अभिभावक लिंक से होगा।"
           : "Parent link message queued — it will go from the app or the SMS list. To close the link, use Settings → SMS & Parent Links.",
         { tone: "success" }
       );
     } catch (err) {
       toast(
-        (hi ? "Link नहीं गया: " : "Link not sent: ") +
+        (hi ? "लिंक नहीं गया: " : "Link not sent: ") +
           (err instanceof Error ? err.message : String(err)),
         { tone: "error" }
       );
@@ -903,16 +1118,16 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       if (editBatch.id) {
         const { error } = await sb.from("batches").update(payload).eq("id", editBatch.id);
         if (error) throw error;
-        toast("Batch updated", { tone: "success" });
+        toast(hi ? "बैच की जानकारी सहेज दी गई है।" : "Batch updated", { tone: "success" });
       } else {
         const { error } = await sb.from("batches").insert(payload);
         if (error) throw error;
-        toast("Batch created", { tone: "success" });
+        toast(hi ? "बैच बना दिया गया है।" : "Batch created", { tone: "success" });
       }
       setEditBatch(null);
       await refreshCore(true);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to save batch", { tone: "error" });
+      toast(err instanceof Error ? err.message : hi ? "बैच सहेजा नहीं जा सका।" : "Failed to save batch", { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -931,7 +1146,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         discount: s.discount || 0,
         gender: s.gender || "",
         dob: s.dob || "",
-        status: s.active ? "Active" : "Inactive",
+        status: s.active ? "Active" : s.left_date ? "Alumni" : "Inactive",
       }))
     );
     downloadFile(`students-${todayISO()}.csv`, csv);
@@ -957,6 +1172,26 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
               {canAdd && (
                 <Button
                   size="sm"
+                  variant="secondary"
+                  onClick={() => setBulkOpen(true)}
+                >
+                  <Upload size={14} />
+                  {hi ? "एक साथ प्रवेश" : "Bulk Admission"}
+                </Button>
+              )}
+              {isManager && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setSessionOpen(true)}
+                >
+                  <CalendarCheck size={14} />
+                  {hi ? "नया सत्र" : "New Session"}
+                </Button>
+              )}
+              {canAdd && (
+                <Button
+                  size="sm"
                   onClick={() =>
                     setEditStudent({ active: true, admission_date: todayISO() })
                   }
@@ -970,7 +1205,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           {tab === "batches" && isManager && (
             <Button size="sm" onClick={() => setEditBatch({ active: true, fee_cycle: "monthly" })}>
               <Plus size={14} />
-              New Batch
+              {hi ? "नया बैच" : "New Batch"}
             </Button>
           )}
         </div>
@@ -984,13 +1219,13 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
               <Input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search by name, phone, admission no..."
+                placeholder={hi ? "नाम, मोबाइल या प्रवेश क्रमांक से खोजिए…" : "Search by name, phone, admission no..."}
                 className="pl-9"
               />
             </div>
             <div className="sm:col-span-4">
               <Select value={batchFilter} onChange={(e) => setBatchFilter(e.target.value)}>
-                <option value="all">All batches</option>
+                <option value="all">{hi ? "सभी बैच" : "All batches"}</option>
                 {batches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
@@ -1001,11 +1236,26 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             <div className="sm:col-span-3">
               <Select
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as "active" | "inactive" | "all")}
+                onChange={(e) =>
+                  setStatusFilter(
+                    e.target.value as "active" | "inactive" | "alumni" | "all"
+                  )
+                }
               >
-                <option value="active">Active only</option>
-                <option value="inactive">Inactive</option>
-                <option value="all">All records</option>
+                <option value="active">
+                  {hi ? "केवल सक्रिय" : "Active only"}
+                </option>
+                <option value="inactive">
+                  {hi ? "निष्क्रिय (अंतराल)" : "Inactive (on gap)"}
+                </option>
+                <option value="alumni">
+                  {hi
+                    ? `पूर्व विद्यार्थी · ${alumniCount}`
+                    : `Alumni · ${alumniCount}`}
+                </option>
+                <option value="all">
+                  {hi ? "सभी अभिलेख" : "All records"}
+                </option>
               </Select>
             </div>
           </div>
@@ -1013,15 +1263,15 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           {filteredStudents.length === 0 ? (
             <EmptyState
               icon={<GraduationCap size={20} />}
-              title="No students match this filter"
-              description="Try adjusting your search or add a new student."
+              title={hi ? "इस छँटाई से कोई विद्यार्थी नहीं मिला" : "No students match this filter"}
+              description={hi ? "खोज बदलकर देखिए या नया विद्यार्थी जोड़िए।" : "Try adjusting your search or add a new student."}
               action={
                 canAdd ? (
                   <Button
                     size="sm"
                     onClick={() => setEditStudent({ active: true, admission_date: todayISO() })}
                   >
-                    <Plus size={14} /> Add First Student
+                    <Plus size={14} /> {hi ? "पहला विद्यार्थी जोड़िए" : "Add First Student"}
                   </Button>
                 ) : undefined
               }
@@ -1033,12 +1283,12 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-[#1F2F47] text-left text-xs font-medium text-slate-500">
-                      <th className="py-2.5 pr-3">Student</th>
-                      <th className="py-2.5 px-3">Batch</th>
-                      <th className="py-2.5 px-3">Guardian &amp; Phone</th>
-                      <th className="py-2.5 px-3 text-right">Monthly Fee</th>
-                      <th className="py-2.5 px-3">Status</th>
-                      <th className="py-2.5 pl-3 text-right">Actions</th>
+                      <th className="py-2.5 pr-3">{hi ? "विद्यार्थी" : "Student"}</th>
+                      <th className="py-2.5 px-3">{hi ? "बैच" : "Batch"}</th>
+                      <th className="py-2.5 px-3">{hi ? "अभिभावक और मोबाइल" : "Guardian & Phone"}</th>
+                      <th className="py-2.5 px-3 text-right">{hi ? "मासिक फीस" : "Monthly Fee"}</th>
+                      <th className="py-2.5 px-3">{hi ? "स्थिति" : "Status"}</th>
+                      <th className="py-2.5 pl-3 text-right">{hi ? "कार्रवाई" : "Actions"}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-[#1A2940]">
@@ -1052,17 +1302,11 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                         >
                           <td className="py-2.5 pr-3">
                             <div className="flex items-center gap-2.5">
-                              {s.photo_url ? (
-                                <img
-                                  src={s.photo_url}
-                                  alt={s.name}
-                                  className="w-8 h-8 rounded-lg object-cover shrink-0"
-                                />
-                              ) : (
-                                <div className="w-8 h-8 rounded-lg bg-navy-50 dark:bg-navy-800 text-navy-800 dark:text-gold-400 text-xs font-bold flex items-center justify-center shrink-0">
-                                  {initials(s.name)}
-                                </div>
-                              )}
+                              <Avatar
+                                name={s.name}
+                                photoUrl={s.photo_url}
+                                className="w-9 h-9"
+                              />
                               <div className="min-w-0">
                                 <button
                                   type="button"
@@ -1072,7 +1316,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                                   {s.name}
                                 </button>
                                 <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                                  {s.admission_no || "No ID"}
+                                  {s.admission_no || (hi ? "क्रमांक नहीं" : "No ID")}
                                 </div>
                               </div>
                             </div>
@@ -1092,15 +1336,33 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                             {formatINR(Math.max(0, fee - Number(s.discount || 0)))}
                           </td>
                           <td className="py-2.5 px-3">
-                            <StatusText tone={s.active ? "success" : "danger"}>
-                              {s.active ? "Active" : "Inactive"}
+                            <StatusText
+                              tone={
+                                s.active
+                                  ? "success"
+                                  : isAlumni(s)
+                                    ? "gold"
+                                    : "danger"
+                              }
+                            >
+                              {s.active
+                                ? hi
+                                  ? "सक्रिय"
+                                  : "Active"
+                                : isAlumni(s)
+                                  ? hi
+                                    ? "पूर्व विद्यार्थी"
+                                    : "Alumni"
+                                  : hi
+                                    ? "निष्क्रिय"
+                                    : "Inactive"}
                             </StatusText>
                           </td>
                           <td className="py-2.5 pl-3">
                             <div className="flex items-center justify-end gap-1">
                               <button
                                 type="button"
-                                title="पहचान-पत्र"
+                                title={hi ? "पहचान-पत्र" : "ID card"}
                                 onClick={() => setDocStudent({ s, type: "id" })}
                                 className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                               >
@@ -1108,7 +1370,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               </button>
                               <button
                                 type="button"
-                                title="प्रवेश पत्र"
+                                title={hi ? "प्रवेश पत्र" : "Admission letter"}
                                 onClick={() => setDocStudent({ s, type: "letter" })}
                                 className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                               >
@@ -1116,7 +1378,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               </button>
                               <button
                                 type="button"
-                                title="प्रमाण-पत्र"
+                                title={hi ? "प्रमाण-पत्र" : "Certificate"}
                                 onClick={() => setDocStudent({ s, type: "certificate" })}
                                 className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                               >
@@ -1124,7 +1386,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               </button>
                               {s.mobile && (
                                 <a
-                                  href={whatsappUrl(s.mobile, `Hello from ${ACADEMY_INFO.nameEn}`)}
+                                  href={whatsappUrl(s.mobile, `नमस्ते, ${ACADEMY_INFO.nameHi} से संदेश है।`)}
                                   target="_blank"
                                   rel="noreferrer"
                                   title="WhatsApp"
@@ -1137,7 +1399,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                                 <>
                                   <button
                                     type="button"
-                                    title={hi ? "अभिभावक को link भेजिए" : "Send parent link"}
+                                    title={hi ? "अभिभावक को लिंक भेजिए" : "Send parent link"}
                                     disabled={sendingLinkId === s.id}
                                     onClick={() => sendParentLink(s)}
                                     className="p-2 rounded-lg text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer disabled:opacity-50"
@@ -1146,7 +1408,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                                   </button>
                                   <button
                                     type="button"
-                                    title="Edit"
+                                    title={hi ? "बदलें" : "Edit"}
                                     onClick={() => setEditStudent(s)}
                                     className="p-2 rounded-lg text-navy-700 dark:text-gold-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                   >
@@ -1159,17 +1421,43 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                                         ? hi
                                           ? "अंतराल शुरू कीजिए"
                                           : "Start gap"
-                                        : hi
-                                          ? "पुनः प्रवेश"
-                                          : "Rejoin"
+                                        : isAlumni(s)
+                                          ? hi
+                                            ? "फिर सक्रिय कीजिए"
+                                            : "Make active again"
+                                          : hi
+                                            ? "पुनः प्रवेश"
+                                            : "Rejoin"
                                     }
                                     onClick={() =>
-                                      s.active ? openGapStart(s) : openRejoin(s)
+                                      s.active
+                                        ? openGapStart(s)
+                                        : isAlumni(s)
+                                          ? reactivateAlumni(s)
+                                          : openRejoin(s)
                                     }
                                     className="p-2 rounded-lg text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
                                   >
-                                    <Power size={15} />
+                                    {isAlumni(s) ? (
+                                      <RotateCcw size={15} />
+                                    ) : (
+                                      <Power size={15} />
+                                    )}
                                   </button>
+                                  {s.active && (
+                                    <button
+                                      type="button"
+                                      title={
+                                        hi
+                                          ? "पूर्व विद्यार्थी कीजिए"
+                                          : "Make alumni"
+                                      }
+                                      onClick={() => openAlumni(s)}
+                                      className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                    >
+                                      <GraduationCap size={15} />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     title={hi ? "बैच बदलिए" : "Change Batch"}
@@ -1183,7 +1471,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               {isAdmin && (
                                 <button
                                   type="button"
-                                  title="Move to Trash"
+                                  title={hi ? "कचरे में डालिए" : "Move to Trash"}
                                   onClick={() => softDeleteStudent(s)}
                                   className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                                 >
@@ -1208,9 +1496,11 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                     <div key={s.id} className="py-3.5 first:pt-0 last:pb-0 space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-10 h-10 rounded-xl bg-navy-50 dark:bg-navy-800 text-navy-800 dark:text-gold-400 text-xs font-bold flex items-center justify-center shrink-0">
-                            {initials(s.name)}
-                          </div>
+                          <Avatar
+                            name={s.name}
+                            photoUrl={s.photo_url}
+                            className="w-10 h-10"
+                          />
                           <div className="min-w-0">
                             <button
                               type="button"
@@ -1230,8 +1520,22 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                           <div className="text-sm font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
                             {formatINR(Math.max(0, fee - Number(s.discount || 0)))}
                           </div>
-                          <StatusText tone={s.active ? "success" : "danger"}>
-                            {s.active ? "Active" : "Inactive"}
+                          <StatusText
+                            tone={
+                              s.active ? "success" : isAlumni(s) ? "gold" : "danger"
+                            }
+                          >
+                            {s.active
+                              ? hi
+                                ? "सक्रिय"
+                                : "Active"
+                              : isAlumni(s)
+                                ? hi
+                                  ? "पूर्व विद्यार्थी"
+                                  : "Alumni"
+                                : hi
+                                  ? "निष्क्रिय"
+                                  : "Inactive"}
                           </StatusText>
                         </div>
                       </div>
@@ -1241,7 +1545,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                             href={`tel:${s.mobile}`}
                             className="inline-flex items-center gap-1 text-xs font-medium text-navy-700 dark:text-gold-400 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800"
                           >
-                            <Phone size={12} /> Call
+                            <Phone size={12} /> {hi ? "कॉल" : "Call"}
                           </a>
                         )}
                         <button
@@ -1249,21 +1553,21 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                           onClick={() => setDocStudent({ s, type: "letter" })}
                           className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
                         >
-                          <FileText size={12} /> प्रवेश पत्र
+                          <FileText size={12} /> {hi ? "प्रवेश पत्र" : "Admission letter"}
                         </button>
                         <button
                           type="button"
                           onClick={() => setDocStudent({ s, type: "certificate" })}
                           className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
                         >
-                          <Award size={12} /> प्रमाण-पत्र
+                          <Award size={12} /> {hi ? "प्रमाण-पत्र" : "Certificate"}
                         </button>
                         <button
                           type="button"
                           onClick={() => setDocStudent({ s, type: "id" })}
                           className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
                         >
-                          <IdCard size={12} /> पहचान-पत्र
+                          <IdCard size={12} /> {hi ? "पहचान-पत्र" : "ID card"}
                         </button>
                         {isManager && (
                           <>
@@ -1273,31 +1577,53 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               onClick={() => sendParentLink(s)}
                               className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer disabled:opacity-50"
                             >
-                              <Send size={12} /> {hi ? "Link भेजिए" : "Send Link"}
+                              <Send size={12} /> {hi ? "लिंक भेजिए" : "Send Link"}
                             </button>
                             <button
                               type="button"
                               onClick={() => setEditStudent(s)}
                               className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
                             >
-                              <Edit3 size={12} /> Edit
+                              <Edit3 size={12} /> {hi ? "बदलें" : "Edit"}
                             </button>
                             <button
                               type="button"
                               onClick={() =>
-                                s.active ? openGapStart(s) : openRejoin(s)
+                                s.active
+                                  ? openGapStart(s)
+                                  : isAlumni(s)
+                                    ? reactivateAlumni(s)
+                                    : openRejoin(s)
                               }
                               className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
                             >
-                              <Clock size={12} />{" "}
+                              {isAlumni(s) ? (
+                                <RotateCcw size={12} />
+                              ) : (
+                                <Clock size={12} />
+                              )}{" "}
                               {s.active
                                 ? hi
                                   ? "अंतराल"
                                   : "Gap"
-                                : hi
-                                  ? "पुनः प्रवेश"
-                                  : "Rejoin"}
+                                : isAlumni(s)
+                                  ? hi
+                                    ? "फिर सक्रिय कीजिए"
+                                    : "Make Active"
+                                  : hi
+                                    ? "पुनः प्रवेश"
+                                    : "Rejoin"}
                             </button>
+                            {s.active && (
+                              <button
+                                type="button"
+                                onClick={() => openAlumni(s)}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
+                              >
+                                <GraduationCap size={12} />{" "}
+                                {hi ? "पूर्व विद्यार्थी" : "Alumni"}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openBatchChange(s)}
@@ -1333,8 +1659,8 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             <Card className="md:col-span-2 lg:col-span-3">
               <EmptyState
                 icon={<Layers size={20} />}
-                title="No batches configured"
-                description="Create your first batch with timings and monthly tuition."
+                title={hi ? "कोई बैच नहीं बना है" : "No batches configured"}
+                description={hi ? "समय और मासिक फीस के साथ पहला बैच बनाइए।" : "Create your first batch with timings and monthly tuition."}
               />
             </Card>
           ) : (
@@ -1348,23 +1674,23 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                         {b.name}
                       </h3>
                       <StatusText tone={b.active ? "success" : "danger"}>
-                        {b.active ? "Active" : "Inactive"}
+                        {b.active ? (hi ? "सक्रिय" : "Active") : hi ? "निष्क्रिय" : "Inactive"}
                       </StatusText>
                     </div>
                     <p className="text-xs text-slate-500 mt-1">
-                      {[b.timing, b.days].filter(Boolean).join(" · ") || "Schedule not set"}
+                      {[b.timing, b.days].filter(Boolean).join(" · ") || (hi ? "समय तय नहीं है" : "Schedule not set")}
                     </p>
                   </div>
                   <div className="flex items-end justify-between pt-3 border-t border-slate-100 dark:border-[#1A2940]">
                     <div>
-                      <div className="text-[11px] text-slate-500">Monthly Tuition</div>
+                      <div className="text-[11px] text-slate-500">{hi ? "मासिक फीस" : "Monthly Tuition"}</div>
                       <div className="font-mono text-lg font-bold text-slate-900 dark:text-white tabular-nums">
                         {formatINR(b.monthly_fee ?? b.fee_amount ?? 0)}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-slate-500 tabular-nums">
-                        {count} students
+                        {count} {hi ? "विद्यार्थी" : "students"}
                       </span>
                       {isManager && (
                         <Button size="sm" variant="secondary" onClick={() => setEditBatch(b)}>
@@ -1384,7 +1710,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       <Sheet
         open={!!editStudent && (editStudent.id ? isManager : canAdd)}
         onClose={() => setEditStudent(null)}
-        title={editStudent?.id ? "Edit Student" : "New Student Admission"}
+        title={editStudent?.id ? (hi ? "विद्यार्थी बदलिए" : "Edit Student") : hi ? "नया प्रवेश" : "New Student Admission"}
         size="lg"
         footer={
           <>
@@ -1399,7 +1725,17 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       >
         {editStudent && (
           <form id="student-form" onSubmit={saveStudent} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="Student Name" required>
+            <div className="sm:col-span-2">
+              <PhotoField
+                name={editStudent.name || ""}
+                photoUrl={editStudent.photo_url}
+                change={studentPhoto}
+                onChange={setStudentPhoto}
+                hi={hi}
+                canEdit={canAdd}
+              />
+            </div>
+            <Field label={hi ? "विद्यार्थी का नाम" : "Student Name"} required>
               <Input
                 required
                 value={editStudent.name || ""}
@@ -1407,7 +1743,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
               />
             </Field>
             <Field
-              label="Batch"
+              label={hi ? "बैच" : "Batch"}
               hint={
                 editStudent.id
                   ? hi
@@ -1421,7 +1757,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 disabled={!!editStudent.id}
                 onChange={(e) => setEditStudent({ ...editStudent, batch_id: e.target.value })}
               >
-                <option value="">Select batch</option>
+                <option value="">{hi ? "बैच चुनिए" : "Select batch"}</option>
                 {editStudent.batch_id &&
                   !batches.some(
                     (b) => b.id === editStudent.batch_id && b.active
@@ -1438,20 +1774,20 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 ))}
               </Select>
             </Field>
-            <Field label="Admission Number">
+            <Field label={hi ? "प्रवेश क्रमांक" : "Admission Number"}>
               <Input
                 value={editStudent.admission_no || ""}
                 onChange={(e) => setEditStudent({ ...editStudent, admission_no: e.target.value })}
               />
             </Field>
-            <Field label="Admission Date">
+            <Field label={hi ? "प्रवेश तिथि" : "Admission Date"}>
               <Input
                 type="date"
                 value={editStudent.admission_date || todayISO()}
                 onChange={(e) => setEditStudent({ ...editStudent, admission_date: e.target.value })}
               />
             </Field>
-            <Field label="Father / Guardian Name">
+            <Field label={hi ? "पिता / अभिभावक का नाम" : "Father / Guardian Name"}>
               <Input
                 value={editStudent.parent_name || editStudent.father_name || ""}
                 onChange={(e) =>
@@ -1459,17 +1795,17 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 }
               />
             </Field>
-            <Field label="Mobile Number">
+            <Field label={hi ? "मोबाइल नंबर" : "Mobile Number"}>
               <Input
                 type="tel"
                 value={editStudent.mobile || ""}
                 onChange={(e) => setEditStudent({ ...editStudent, mobile: e.target.value })}
               />
             </Field>
-            <Field label="Custom Monthly Fee (optional)">
+            <Field label={hi ? "अपनी मासिक फीस (वैकल्पिक)" : "Custom Monthly Fee (optional)"}>
               <Input
                 type="number"
-                placeholder="Uses batch fee if blank"
+                placeholder={hi ? "खाली छोड़ने पर बैच की फीस लगेगी" : "Uses batch fee if blank"}
                 value={editStudent.fee_amount ?? ""}
                 onChange={(e) =>
                   setEditStudent({
@@ -1479,33 +1815,33 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 }
               />
             </Field>
-            <Field label="Discount (₹ / month)">
+            <Field label={hi ? "छूट (₹ / माह)" : "Discount (₹ / month)"}>
               <Input
                 type="number"
                 value={editStudent.discount ?? 0}
                 onChange={(e) => setEditStudent({ ...editStudent, discount: Number(e.target.value || 0) })}
               />
             </Field>
-            <Field label="Date of Birth">
+            <Field label={hi ? "जन्म तिथि" : "Date of Birth"}>
               <Input
                 type="date"
                 value={editStudent.dob || ""}
                 onChange={(e) => setEditStudent({ ...editStudent, dob: e.target.value })}
               />
             </Field>
-            <Field label="Gender">
+            <Field label={hi ? "लिंग" : "Gender"}>
               <Select
                 value={editStudent.gender || ""}
                 onChange={(e) => setEditStudent({ ...editStudent, gender: e.target.value })}
               >
-                <option value="">Not specified</option>
-                <option value="Male">Male</option>
-                <option value="Female">Female</option>
-                <option value="Other">Other</option>
+                <option value="">{hi ? "नहीं बताया गया" : "Not specified"}</option>
+                <option value="Male">{hi ? "पुरुष" : "Male"}</option>
+                <option value="Female">{hi ? "महिला" : "Female"}</option>
+                <option value="Other">{hi ? "अन्य" : "Other"}</option>
               </Select>
             </Field>
             <div className="sm:col-span-2">
-              <Field label="Address">
+              <Field label={hi ? "पता" : "Address"}>
                 <Textarea
                   value={editStudent.address || ""}
                   onChange={(e) => setEditStudent({ ...editStudent, address: e.target.value })}
@@ -1520,7 +1856,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       <Sheet
         open={!!editBatch}
         onClose={() => setEditBatch(null)}
-        title={editBatch?.id ? "Edit Batch" : "Create New Batch"}
+        title={editBatch?.id ? (hi ? "बैच बदलिए" : "Edit Batch") : hi ? "नया बैच बनाइए" : "Create New Batch"}
         size="sm"
         footer={
           <>
@@ -1535,14 +1871,14 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       >
         {editBatch && (
           <form id="batch-form" onSubmit={saveBatch} className="space-y-4">
-            <Field label="Batch Name" required>
+            <Field label={hi ? "बैच का नाम" : "Batch Name"} required>
               <Input
                 required
                 value={editBatch.name || ""}
                 onChange={(e) => setEditBatch({ ...editBatch, name: e.target.value })}
               />
             </Field>
-            <Field label="Monthly Fee (₹)" required>
+            <Field label={hi ? "मासिक फीस (₹)" : "Monthly Fee (₹)"} required>
               <Input
                 type="number"
                 required
@@ -1556,16 +1892,16 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 }
               />
             </Field>
-            <Field label="Class Timing">
+            <Field label={hi ? "कक्षा का समय" : "Class Timing"}>
               <Input
-                placeholder="e.g. 07:00 AM - 09:00 AM"
+                placeholder={hi ? "जैसे सुबह 7:00 – 9:00" : "e.g. 07:00 AM - 09:00 AM"}
                 value={editBatch.timing || ""}
                 onChange={(e) => setEditBatch({ ...editBatch, timing: e.target.value })}
               />
             </Field>
-            <Field label="Days">
+            <Field label={hi ? "दिन" : "Days"}>
               <Input
-                placeholder="e.g. Mon - Sat"
+                placeholder={hi ? "जैसे सोमवार – शनिवार" : "e.g. Mon - Sat"}
                 value={editBatch.days || ""}
                 onChange={(e) => setEditBatch({ ...editBatch, days: e.target.value })}
               />
@@ -1645,17 +1981,12 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             return (
               <div className="space-y-4">
                 <div className="flex items-center gap-3">
-                  {s.photo_url ? (
-                    <img
-                      src={s.photo_url}
-                      alt={s.name}
-                      className="w-14 h-14 rounded-xl object-cover shrink-0"
-                    />
-                  ) : (
-                    <div className="w-14 h-14 rounded-xl bg-navy-50 dark:bg-navy-800 text-navy-800 dark:text-gold-400 text-base font-bold flex items-center justify-center shrink-0">
-                      {initials(s.name)}
-                    </div>
-                  )}
+                  <Avatar
+                    name={s.name}
+                    photoUrl={s.photo_url}
+                    className="w-16 h-16"
+                    textClassName="text-base"
+                  />
                   <div className="min-w-0">
                     <div className="text-lg font-bold text-slate-900 dark:text-white truncate">
                       {s.name}
@@ -1669,15 +2000,35 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                           {chip}
                         </span>
                       ))}
-                      <StatusText tone={s.active ? "success" : "danger"}>
+                      <StatusText
+                        tone={
+                          s.active
+                            ? "success"
+                            : isAlumni(s)
+                              ? "gold"
+                              : "danger"
+                        }
+                      >
                         {s.active
                           ? hi
                             ? "सक्रिय"
                             : "Active"
-                          : hi
-                            ? "निष्क्रिय"
-                            : "Inactive"}
+                          : isAlumni(s)
+                            ? hi
+                              ? "पूर्व विद्यार्थी"
+                              : "Alumni"
+                            : hi
+                              ? "निष्क्रिय"
+                              : "Inactive"}
                       </StatusText>
+                      {isAlumni(s) && s.left_date && (
+                        <span className="text-xs text-slate-500 tabular-nums">
+                          {hi
+                            ? `${formatDate(s.left_date, lang)} से`
+                            : `since ${formatDate(s.left_date, lang)}`}
+                          {s.left_reason ? ` · ${s.left_reason}` : ""}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1709,13 +2060,32 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 {isManager && (
                   <div className="flex flex-wrap items-center gap-2">
                     {s.active ? (
+                      <>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => openGapStart(s)}
+                        >
+                          <Clock size={14} />{" "}
+                          {hi ? "अंतराल शुरू कीजिए" : "Start Gap"}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => openAlumni(s)}
+                        >
+                          <GraduationCap size={14} />{" "}
+                          {hi ? "पूर्व विद्यार्थी कीजिए" : "Make Alumni"}
+                        </Button>
+                      </>
+                    ) : isAlumni(s) ? (
                       <Button
                         variant="secondary"
                         size="sm"
-                        onClick={() => openGapStart(s)}
+                        onClick={() => reactivateAlumni(s)}
                       >
-                        <Clock size={14} />{" "}
-                        {hi ? "अंतराल शुरू कीजिए" : "Start Gap"}
+                        <RotateCcw size={14} />{" "}
+                        {hi ? "फिर सक्रिय कीजिए" : "Make Active Again"}
                       </Button>
                     ) : (
                       <Button
@@ -2331,6 +2701,97 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         logoSrc={logoSrc}
         initialType={docStudent?.type ?? "letter"}
         onClose={() => setDocStudent(null)}
+      />
+      {/* पूर्व विद्यार्थी कीजिए — सिर्फ़ Manager, नाम लिखकर */}
+      <Sheet
+        open={!!alumniSheet && isManager}
+        onClose={() => setAlumniSheet(null)}
+        title={hi ? "पूर्व विद्यार्थी कीजिए" : "Make Alumni"}
+        subtitle={alumniSheet?.name}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setAlumniSheet(null)}>
+              {t("cancel")}
+            </Button>
+            <Button
+              type="submit"
+              form="alumni-form"
+              disabled={
+                saving ||
+                !alumniSheet ||
+                !nameMatches(alumniForm.confirmName, alumniSheet.name)
+              }
+            >
+              {saving
+                ? t("saving")
+                : hi
+                  ? "पूर्व विद्यार्थी कीजिए"
+                  : "Make Alumni"}
+            </Button>
+          </>
+        }
+      >
+        {alumniSheet && (
+          <form id="alumni-form" onSubmit={submitAlumni} className="space-y-4">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              {hi
+                ? "पढ़ाई पूरी करके गए विद्यार्थी सक्रिय सूची, फीस और उपस्थिति से हट जाएँगे। अभिलेख सुरक्षित रहेगा और पूर्व विद्यार्थियों की अलग सूची में दिखेंगे। चाहें तो बाद में फिर सक्रिय कर सकते हैं।"
+                : "The student will leave the active list, fees and attendance. The record stays safe in the separate alumni list, and they can be made active again later."}
+            </p>
+            <Field label={hi ? "छोड़ने की तिथि" : "Leaving Date"} required>
+              <Input
+                type="date"
+                required
+                max={todayISO()}
+                value={alumniForm.leftDate}
+                onChange={(e) =>
+                  setAlumniForm({ ...alumniForm, leftDate: e.target.value })
+                }
+              />
+            </Field>
+            <Field label={hi ? "कारण (चाहें तो)" : "Reason (optional)"}>
+              <Textarea
+                value={alumniForm.reason}
+                onChange={(e) =>
+                  setAlumniForm({ ...alumniForm, reason: e.target.value })
+                }
+                placeholder={
+                  hi ? "जैसे पाठ्यक्रम पूर्ण" : "For example: course completed"
+                }
+              />
+            </Field>
+            <Field
+              label={
+                hi
+                  ? `पूरा नाम लिखिए: ${alumniSheet.name}`
+                  : `Type the full name: ${alumniSheet.name}`
+              }
+              required
+              hint={
+                hi
+                  ? "पूर्व विद्यार्थी करने से पहले नाम लिखना ज़रूरी है।"
+                  : "Typing the name is required before making alumni."
+              }
+            >
+              <Input
+                required
+                value={alumniForm.confirmName}
+                onChange={(e) =>
+                  setAlumniForm({ ...alumniForm, confirmName: e.target.value })
+                }
+                placeholder={alumniSheet.name}
+                autoComplete="off"
+              />
+            </Field>
+          </form>
+        )}
+      </Sheet>
+
+      <BulkAdmissionSheet open={bulkOpen} onClose={() => setBulkOpen(false)} />
+      <NewSessionSheet
+        open={sessionOpen}
+        onClose={() => setSessionOpen(false)}
       />
       <NameConfirmSheet
         request={nameConfirm}

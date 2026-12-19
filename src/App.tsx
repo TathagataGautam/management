@@ -8,6 +8,7 @@ import { AppShell } from "./components/AppShell";
 import { AuthView } from "./components/AuthView";
 import type { AppRoute, Profile } from "./lib/types";
 import { ACADEMY_INFO } from "./lib/utils";
+import { startSmsRunner } from "./lib/smsBridge";
 
 // Lazy-loaded view chunks for blazing-fast startup on mobile & GitHub Pages
 const DashboardView = lazy(() => import("./views/DashboardView"));
@@ -72,6 +73,13 @@ const AuthenticatedApp: React.FC<{
     window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
   }, []);
 
+  // Android app me khule hon to pending SMS SIM se apne aap jayen
+  // (sirf Admin/Principal ke phone se; aam browser me kuchh nahi).
+  useEffect(() => {
+    if (profile.role !== "admin" && profile.role !== "principal") return;
+    return startSmsRunner();
+  }, [profile.role]);
+
   useEffect(() => {
     const onHash = () => setRoute(parseHashRoute());
     window.addEventListener("hashchange", onHash);
@@ -120,6 +128,7 @@ export function App() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
   const [recoveryMode, setRecoveryMode] = useState(false);
+  const [mfaRequired, setMfaRequired] = useState(false);
 
   const loadProfile = useCallback(async () => {
     const {
@@ -128,9 +137,26 @@ export function App() {
     if (!session?.user) {
       setProfile(null);
       setPendingNotice(null);
+      setMfaRequired(false);
       setBooting(false);
       return;
     }
+
+    // 2FA chalu khata: session milne par bhi code baki ho to
+    // andar nahi — pehle AuthView ka code wala hissa.
+    try {
+      const { data: aal } =
+        await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aal && aal.currentLevel === "aal1" && aal.nextLevel === "aal2") {
+        setProfile(null);
+        setMfaRequired(true);
+        setBooting(false);
+        return;
+      }
+    } catch {
+      // MFA jaankari na mile to aam login rasta chale
+    }
+    setMfaRequired(false);
 
     let { data: prof } = await sb
       .from("profiles")
@@ -187,6 +213,7 @@ export function App() {
   const handleSignOut = async () => {
     await sb.auth.signOut();
     setProfile(null);
+    setMfaRequired(false);
     window.location.hash = "";
   };
 
@@ -227,6 +254,11 @@ export function App() {
                 setRecoveryMode(false);
                 loadProfile();
               }}
+            />
+          ) : mfaRequired ? (
+            <AuthView
+              initialMode="mfa"
+              onSuccess={() => loadProfile()}
             />
           ) : !profile ? (
             <AuthView

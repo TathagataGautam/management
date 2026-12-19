@@ -121,3 +121,15 @@ Baki saaf suchi:
 - Parent link: student suchi (desktop/mobile) aur profile se "Link भेजिए"; SMS ek count (70 akshar), ek din ek baar, abhibhavak mobile par. Link par poora student dashboard: fees, upasthiti kul/aaj-kal, test, medha, shikshak ki baat, samay-saarini, tithi-patrak, library, soochna, UPI. Link band karna Settings SMS screen se (pehle se tha).
 - Naya schema: schema_parent_link_sms.sql (sms_queue kind parent_link) — chalana baki; na chala ho to site purane kind se bhejti hai.
 Baki: Android SIM SMS sender + phone live test, gap dinon ki fees/attendance ginati, Admin UPI bharna, kuch purani gehrai (photo crop, salary heads, alumni, new session/bulk, 2FA, xlsx, poori Hindi jaanch).
+
+## Gap fees + Hindi jaanch + Android SMS rasta (19 Dec 2026 raat)
+- Gap dinon ki fees ginati (`src/lib/gapFees.ts`): poora mahina band = fees 0 (mode kuchh bhi ho), aadha mahina fee_mode se (din ke hisab / maaf / poori). Lagu: Fees collect (har advance mahina alag), purana bakaya (previous balance), bakayadar (defaulter) suchi, parivaar hisse, student profile bakaya. Vilamb shulk/fee heads gap se nahi katte. Collect aur bakayadar suchi me antaral ki tippani dikhti hai.
+- Poori Hindi jaanch: Fees collect/rasid/history, Students suchi/form/batch, Library, Auth, Attendance, AppShell, Primitives, PWA sthapna, Documents ke button/form (dastavej hamesha Devanagari), Portal (abhibhavak, poori Devanagari shisht) — English-only aur mixed (Link/Settings/tap/tick aadi) linein theek. Raseed ab poori Devanagari.
+- Android SIM SMS rasta (`src/lib/smsBridge.ts`): web bridge AndroidSms.sendSms/shareText/isApp, __smsResult jawab, pending SMS app khulne par (Admin/Principal, swatah SMS chalu ho to) daave (pending->sending) ke saath SIM se; 10 minute purani sending phir uthti hai. Settings SMS suchi me har pending/failed par ek-tap bhej button (app me SIM se, browser me sandesh app khulta hai, sent_via manual), app/browser sthiti aur suchi apne aap taaza. Android app ab management.tathagatapsc.in kholta hai.
+- Baki: APK banana aur phone par asal SMS jaanch (build is hisse me nahi kiya gaya); Supabase me student_gaps/sms_queue schema chala hona chahiye (na chala ho to fees purane tareeke se, SMS suchi khali dikhegi).
+
+## Bache features antim hissa (19 Dec 2026 raat)
+- Photo crop/upload, alumni, naya session bulk move, bulk admission.
+- Salary slip/heads gehrai, Admin 2FA, xlsx backup/restore.
+- Gap dinon ki fees ginati, poori Hindi jaanch, Android SIM SMS bridge taiyar (APK/phone test baki).
+Baki saaf: APK banana + phone par SMS/photo jaanch, Supabase me schema_photo_alumni_bulk_session.sql chalana, Dashboard me TOTP chalu karke Admin 2FA lagana, Admin UPI bharna.

@@ -173,11 +173,11 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             })()
           : undefined,
       });
-      toast("Member saved", { tone: "success" });
+      toast(hi ? "सदस्य की जानकारी सहेज दी गई है।" : "Member saved", { tone: "success" });
       setEditMember(null);
       await loadAll();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to save member", { tone: "error" });
+      toast(err instanceof Error ? err.message : hi ? "सदस्य सहेजा नहीं जा सका।" : "Failed to save member", { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -201,7 +201,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             ? "सदस्य निष्क्रिय हो जाएँगे और सीट खाली मानी जाएगी। पहले पूरा नाम लिखिए।"
             : "The member will become inactive and the seat will be free. Type the full name first."
           : hi
-            ? "सदस्य कचरे में जाएँगे। बाद में Settings के इतिहास से वापस लाए जा सकते हैं। पहले पूरा नाम लिखिए।"
+            ? "सदस्य कचरे में जाएँगे। बाद में सेटिंग्स के इतिहास से वापस लाए जा सकते हैं। पहले पूरा नाम लिखिए।"
             : "The member will move to trash. They can be restored later from Settings history. Type the full name first.",
       onConfirm: async () => {
         setNameConfirmBusy(true);
@@ -237,7 +237,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             { tone: "success" }
           );
         } catch (err) {
-          toast(err instanceof Error ? err.message : "Failed", { tone: "error" });
+          toast(err instanceof Error ? err.message : hi ? "काम नहीं हो सका।" : "Failed", { tone: "error" });
         } finally {
           setNameConfirmBusy(false);
         }
@@ -280,11 +280,11 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         collected_by: profile?.id || null,
       });
       if (error) throw error;
-      toast("Library fee collected", { tone: "success" });
+      toast(hi ? "लाइब्रेरी फीस जमा हो गई है।" : "Library fee collected", { tone: "success" });
       setPayMember(null);
       await loadAll();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to collect fee", { tone: "error" });
+      toast(err instanceof Error ? err.message : hi ? "फीस जमा नहीं हो सकी।" : "Failed to collect fee", { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -316,7 +316,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         .eq("dedupe_key", dedupeKey)
         .maybeSingle();
       if (existing) {
-        toast(hi ? "आज link पहले से भेजा गया है।" : "Link already sent today.");
+        toast(hi ? "आज लिंक पहले से भेजा गया है।" : "Link already sent today.");
         return;
       }
       const { data: link, error: linkErr } = await sb.rpc("create_parent_link", {
@@ -326,7 +326,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         p_days: 180,
         p_label: "library_link",
       });
-      if (linkErr || !link?.token) throw linkErr || new Error("Link nahi bana");
+      if (linkErr || !link?.token) throw linkErr || new Error(hi ? "लिंक नहीं बना" : "The link could not be made");
       const paid = payments
         .filter(
           (pay) =>
@@ -362,20 +362,20 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       });
       if (error) {
         if (error.code === "23505") {
-          toast(hi ? "आज link पहले से भेजा गया है।" : "Link already sent today.");
+          toast(hi ? "आज लिंक पहले से भेजा गया है।" : "Link already sent today.");
           return;
         }
         throw error;
       }
       toast(
         hi
-          ? "Link का संदेश बन गया — ऐप से जाएगा या संदेश सूची से भेजिए"
+          ? "लिंक का संदेश बन गया है — ऐप से जाएगा या संदेश सूची से भेजिए।"
           : "Link message queued — it will go from the app or the SMS list",
         { tone: "success" }
       );
     } catch (err) {
       toast(
-        (hi ? "Link नहीं गया: " : "Link not sent: ") +
+        (hi ? "लिंक नहीं गया: " : "Link not sent: ") +
           (err instanceof Error ? err.message : String(err)),
         { tone: "error" }
       );
@@ -405,11 +405,11 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         const { error } = await sb.from("books").insert(payload);
         if (error) throw error;
       }
-      toast("Book saved", { tone: "success" });
+      toast(hi ? "पुस्तक सहेज दी गई है।" : "Book saved", { tone: "success" });
       setEditBook(null);
       await loadAll();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to save book", { tone: "error" });
+      toast(err instanceof Error ? err.message : hi ? "पुस्तक सहेजी नहीं जा सकी।" : "Failed to save book", { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -433,11 +433,11 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       if (b && b.available > 0) {
         await sb.from("books").update({ available: b.available - 1 }).eq("id", b.id);
       }
-      toast("Book issued", { tone: "success" });
+      toast(hi ? "पुस्तक दे दी गई है।" : "Book issued", { tone: "success" });
       setIssueSheet(false);
       await loadAll();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not issue book", { tone: "error" });
+      toast(err instanceof Error ? err.message : hi ? "पुस्तक नहीं दी जा सकी।" : "Could not issue book", { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -454,10 +454,10 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       if (b) {
         await sb.from("books").update({ available: Math.min(b.copies, b.available + 1) }).eq("id", b.id);
       }
-      toast("Book marked returned", { tone: "success" });
+      toast(hi ? "पुस्तक वापसी दर्ज हो गई है।" : "Book marked returned", { tone: "success" });
       await loadAll();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not return book", { tone: "error" });
+      toast(err instanceof Error ? err.message : hi ? "पुस्तक वापसी दर्ज नहीं हो सकी।" : "Could not return book", { tone: "error" });
     }
   };
 
@@ -475,9 +475,9 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           timing: settings.timing || "6 AM - 1 AM",
         });
       if (error) throw error;
-      toast("Library settings saved", { tone: "success" });
+      toast(hi ? "लाइब्रेरी व्यवस्था सहेज दी गई है।" : "Library settings saved", { tone: "success" });
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to save settings", { tone: "error" });
+      toast(err instanceof Error ? err.message : hi ? "व्यवस्था सहेजी नहीं जा सकी।" : "Failed to save settings", { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -490,10 +490,10 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           active={tab}
           onChange={setTab}
           tabs={[
-            { id: "seats", label: "Seat Map", count: activeMembers.length },
-            { id: "members", label: "Members", count: activeMembers.length },
-            { id: "books", label: "Books & Issues", count: openIssues.length },
-            ...(isAdmin ? [{ id: "settings", label: "Settings" }] : []),
+            { id: "seats", label: hi ? "सीट नक्शा" : "Seat Map", count: activeMembers.length },
+            { id: "members", label: hi ? "सदस्य" : "Members", count: activeMembers.length },
+            { id: "books", label: hi ? "पुस्तकें और निर्गम" : "Books & Issues", count: openIssues.length },
+            ...(isAdmin ? [{ id: "settings", label: hi ? "व्यवस्था" : "Settings" }] : []),
           ]}
         />
         <div className="flex items-center gap-2">
@@ -508,11 +508,11 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                 })
               }
             >
-              <Plus size={14} /> Add Member
+              <Plus size={14} /> {hi ? "सदस्य जोड़िए" : "Add Member"}
             </Button>
           )}
           <Button size="sm" variant="secondary" onClick={() => setIssueSheet(true)}>
-            <BookOpen size={14} /> Issue Book
+            <BookOpen size={14} /> {hi ? "पुस्तक दीजिए" : "Issue Book"}
           </Button>
         </div>
       </div>
@@ -526,8 +526,12 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           {tab === "seats" && (
             <Card>
               <SectionHeader
-                title="Library Seat Map"
-                subtitle={`${activeMembers.filter((m) => m.seat_no).length} occupied / ${totalSeats} total seats · ${settings?.timing || "6 AM - 1 AM"}`}
+                title={hi ? "लाइब्रेरी सीट नक्शा" : "Library Seat Map"}
+                subtitle={
+                  hi
+                    ? `${activeMembers.filter((m) => m.seat_no).length} सीट भरी / कुल ${totalSeats} सीट · ${settings?.timing || "6 AM - 1 AM"}`
+                    : `${activeMembers.filter((m) => m.seat_no).length} occupied / ${totalSeats} total seats · ${settings?.timing || "6 AM - 1 AM"}`
+                }
               />
               <div className="grid grid-cols-5 sm:grid-cols-8 md:grid-cols-10 gap-2">
                 {Array.from({ length: totalSeats }).map((_, idx) => {
@@ -555,7 +559,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                     >
                       <div className="font-mono text-xs font-bold tabular-nums">{seatNo}</div>
                       <div className="text-[10px] truncate opacity-85 mt-0.5">
-                        {occupant ? occupant.name.split(" ")[0] : "Free"}
+                        {occupant ? occupant.name.split(" ")[0] : hi ? "खाली" : "Free"}
                       </div>
                     </button>
                   );
@@ -566,9 +570,16 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
 
           {tab === "members" && (
             <Card>
-              <SectionHeader title="Library Members" subtitle={`${payments.filter((p) => (p.month || "").slice(0, 7) === monthISO(0)).length} fees paid this month`} />
+              <SectionHeader
+                title={hi ? "लाइब्रेरी सदस्य" : "Library Members"}
+                subtitle={
+                  hi
+                    ? `इस महीने ${payments.filter((p) => (p.month || "").slice(0, 7) === monthISO(0)).length} फीस जमा हुई`
+                    : `${payments.filter((p) => (p.month || "").slice(0, 7) === monthISO(0)).length} fees paid this month`
+                }
+              />
               {members.length === 0 ? (
-                <EmptyState icon={<Users size={20} />} title="No members yet" />
+                <EmptyState icon={<Users size={20} />} title={hi ? "अभी कोई सदस्य नहीं है" : "No members yet"} />
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
                   {members.map((m) => (
@@ -578,7 +589,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                           {m.name}
                         </div>
                         <div className="text-xs text-slate-500 tabular-nums">
-                          {m.seat_no ? `Seat ${m.seat_no}` : "No seat"} · {formatINR(m.fee_amount ?? settings?.fee_amount ?? 500)}/mo
+                          {m.seat_no ? (hi ? `सीट ${m.seat_no}` : `Seat ${m.seat_no}`) : hi ? "सीट नहीं" : "No seat"} · {formatINR(m.fee_amount ?? settings?.fee_amount ?? 500)}{hi ? "/माह" : "/mo"}
                           {m.mobile ? ` · ${m.mobile}` : ""}
                           {!m.active ? (hi ? " · निष्क्रिय" : " · Inactive") : ""}
                         </div>
@@ -591,7 +602,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                             disabled={sendingLinkId === m.id}
                             onClick={() => sendLibraryLink(m)}
                           >
-                            <Send size={13} /> {hi ? "Link भेजिए" : "Send Link"}
+                            <Send size={13} /> {hi ? "लिंक भेजिए" : "Send Link"}
                           </Button>
                         )}
                         {m.active && (
@@ -603,7 +614,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                               setPayAmount(String(m.fee_amount ?? settings?.fee_amount ?? 500));
                             }}
                           >
-                            Collect Fee
+                            {hi ? "फीस जमा कीजिए" : "Collect Fee"}
                           </Button>
                         )}
                         {isManager && (
@@ -639,30 +650,34 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
               <Card className="lg:col-span-6">
                 <SectionHeader
-                  title="Issued & Overdue Books"
-                  subtitle={`${openIssues.filter((i) => i.due_date < today).length} overdue`}
+                  title={hi ? "दी गई और विलंबित पुस्तकें" : "Issued & Overdue Books"}
+                  subtitle={
+                    hi
+                      ? `${openIssues.filter((i) => i.due_date < today).length} विलंबित`
+                      : `${openIssues.filter((i) => i.due_date < today).length} overdue`
+                  }
                 />
                 {openIssues.length === 0 ? (
-                  <EmptyState icon={<CheckCircle2 size={20} />} title="No books currently out" />
+                  <EmptyState icon={<CheckCircle2 size={20} />} title={hi ? "अभी कोई पुस्तक बाहर नहीं है" : "No books currently out"} />
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
                     {openIssues.map((i) => {
                       const overdue = i.due_date < today;
-                      const bTitle = books.find((b) => b.id === i.book_id)?.title || "Book";
-                      const mName = members.find((m) => m.id === i.member_id)?.name || "Member";
+                      const bTitle = books.find((b) => b.id === i.book_id)?.title || (hi ? "पुस्तक" : "Book");
+                      const mName = members.find((m) => m.id === i.member_id)?.name || (hi ? "सदस्य" : "Member");
                       return (
                         <div key={i.id} className="py-3 flex items-center justify-between gap-3">
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
                               <span className="text-sm font-medium text-slate-900 dark:text-white truncate">{bTitle}</span>
-                              {overdue && <StatusText tone="danger">Overdue</StatusText>}
+                              {overdue && <StatusText tone="danger">{hi ? "विलंबित" : "Overdue"}</StatusText>}
                             </div>
                             <div className="text-xs text-slate-500 tabular-nums">
-                              {mName} · Due {formatDate(i.due_date)}
+                              {mName} · {hi ? "वापसी तिथि" : "Due"} {formatDate(i.due_date, lang)}
                             </div>
                           </div>
                           <Button size="sm" variant="secondary" onClick={() => returnBook(i)}>
-                            <RotateCcw size={13} /> Return
+                            <RotateCcw size={13} /> {hi ? "वापसी" : "Return"}
                           </Button>
                         </div>
                       );
@@ -673,25 +688,25 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
 
               <Card className="lg:col-span-6">
                 <SectionHeader
-                  title="Book Catalog"
+                  title={hi ? "पुस्तक सूची" : "Book Catalog"}
                   action={
                     <Button size="sm" variant="secondary" onClick={() => setEditBook({ copies: 1, available: 1 })}>
-                      <Plus size={13} /> Add Book
+                      <Plus size={13} /> {hi ? "पुस्तक जोड़िए" : "Add Book"}
                     </Button>
                   }
                 />
                 {books.length === 0 ? (
-                  <EmptyState icon={<BookOpen size={20} />} title="Catalog is empty" />
+                  <EmptyState icon={<BookOpen size={20} />} title={hi ? "पुस्तक सूची खाली है" : "Catalog is empty"} />
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
                     {books.map((b) => (
                       <div key={b.id} className="py-2.5 flex items-center justify-between gap-3">
                         <div className="min-w-0">
                           <div className="text-sm font-medium text-slate-900 dark:text-white truncate">{b.title}</div>
-                          <div className="text-xs text-slate-500">{[b.author, b.category].filter(Boolean).join(" · ") || "General"}</div>
+                          <div className="text-xs text-slate-500">{[b.author, b.category].filter(Boolean).join(" · ") || (hi ? "सामान्य" : "General")}</div>
                         </div>
                         <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300 shrink-0">
-                          {b.available}/{b.copies} avail.
+                          {b.available}/{b.copies} {hi ? "उपलब्ध" : "avail."}
                         </span>
                       </div>
                     ))}
@@ -703,9 +718,9 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
 
           {tab === "settings" && isAdmin && settings && (
             <Card className="max-w-md">
-              <SectionHeader title="Library Configuration" />
+              <SectionHeader title={hi ? "लाइब्रेरी व्यवस्था" : "Library Configuration"} />
               <form onSubmit={saveSettings} className="space-y-4">
-                <Field label="Total Seats">
+                <Field label={hi ? "कुल सीट" : "Total Seats"}>
                   <Input
                     type="number"
                     min="1"
@@ -713,21 +728,21 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                     onChange={(e) => setSettings({ ...settings, total_seats: Number(e.target.value) })}
                   />
                 </Field>
-                <Field label="Default Monthly Fee (₹)">
+                <Field label={hi ? "सामान्य मासिक फीस (₹)" : "Default Monthly Fee (₹)"}>
                   <Input
                     type="number"
                     value={settings.fee_amount ?? 500}
                     onChange={(e) => setSettings({ ...settings, fee_amount: Number(e.target.value) })}
                   />
                 </Field>
-                <Field label="Operating Hours">
+                <Field label={hi ? "खुलने का समय" : "Operating Hours"}>
                   <Input
                     value={settings.timing ?? ""}
                     onChange={(e) => setSettings({ ...settings, timing: e.target.value })}
                   />
                 </Field>
                 <Button type="submit" disabled={saving}>
-                  <Settings2 size={14} /> {saving ? "Saving..." : "Save Settings"}
+                  <Settings2 size={14} /> {saving ? (hi ? "सहेज रहे हैं…" : "Saving...") : hi ? "व्यवस्था सहेजिए" : "Save Settings"}
                 </Button>
               </form>
             </Card>
@@ -739,28 +754,28 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       <Sheet
         open={!!editMember}
         onClose={() => setEditMember(null)}
-        title={editMember?.id ? "Edit Member" : "Add Library Member"}
+        title={editMember?.id ? (hi ? "सदस्य बदलिए" : "Edit Member") : hi ? "लाइब्रेरी सदस्य जोड़िए" : "Add Library Member"}
         size="sm"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setEditMember(null)}>Cancel</Button>
-            <Button type="submit" form="lib-member-form" disabled={saving}>Save</Button>
+            <Button variant="secondary" onClick={() => setEditMember(null)}>{hi ? "रद्द कीजिए" : "Cancel"}</Button>
+            <Button type="submit" form="lib-member-form" disabled={saving}>{hi ? "सहेजिए" : "Save"}</Button>
           </>
         }
       >
         {editMember && (
           <form id="lib-member-form" onSubmit={saveMember} className="space-y-3.5">
-            <Field label="Member Name" required>
+            <Field label={hi ? "सदस्य का नाम" : "Member Name"} required>
               <Input required value={editMember.name || ""} onChange={(e) => setEditMember({ ...editMember, name: e.target.value })} />
             </Field>
-            <Field label="Mobile">
+            <Field label={hi ? "मोबाइल नंबर" : "Mobile"}>
               <Input type="tel" value={editMember.mobile || ""} onChange={(e) => setEditMember({ ...editMember, mobile: e.target.value })} />
             </Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Seat Number">
+              <Field label={hi ? "सीट क्रमांक" : "Seat Number"}>
                 <Input type="number" value={editMember.seat_no ?? ""} onChange={(e) => setEditMember({ ...editMember, seat_no: Number(e.target.value) || null })} />
               </Field>
-              <Field label="Monthly Fee (₹)">
+              <Field label={hi ? "मासिक फीस (₹)" : "Monthly Fee (₹)"}>
                 <Input type="number" value={editMember.fee_amount ?? 500} onChange={(e) => setEditMember({ ...editMember, fee_amount: Number(e.target.value) })} />
               </Field>
             </div>
@@ -772,25 +787,25 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       <Sheet
         open={!!payMember}
         onClose={() => setPayMember(null)}
-        title="Collect Library Fee"
+        title={hi ? "लाइब्रेरी फीस जमा कीजिए" : "Collect Library Fee"}
         subtitle={payMember?.name}
         size="sm"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setPayMember(null)}>Cancel</Button>
-            <Button type="submit" form="lib-pay-form" disabled={saving}>Save Payment</Button>
+            <Button variant="secondary" onClick={() => setPayMember(null)}>{hi ? "रद्द कीजिए" : "Cancel"}</Button>
+            <Button type="submit" form="lib-pay-form" disabled={saving}>{hi ? "जमा सहेजिए" : "Save Payment"}</Button>
           </>
         }
       >
         <form id="lib-pay-form" onSubmit={collectLibFee} className="space-y-3.5">
-          <Field label="Amount (₹)" required>
+          <Field label={hi ? "राशि (₹)" : "Amount (₹)"} required>
             <Input type="number" required value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="font-mono" />
           </Field>
-          <Field label="Method">
+          <Field label={hi ? "भुगतान का तरीका" : "Method"}>
             <Select value={payMethod} onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}>
-              <option value="cash">Cash</option>
+              <option value="cash">{hi ? "नकद" : "Cash"}</option>
               <option value="upi">UPI</option>
-              <option value="bank">Bank</option>
+              <option value="bank">{hi ? "बैंक से" : "Bank"}</option>
             </Select>
           </Field>
         </form>
@@ -800,28 +815,28 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       <Sheet
         open={!!editBook}
         onClose={() => setEditBook(null)}
-        title="Add Book"
+        title={hi ? "पुस्तक जोड़िए" : "Add Book"}
         size="sm"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setEditBook(null)}>Cancel</Button>
-            <Button type="submit" form="book-form" disabled={saving}>Save</Button>
+            <Button variant="secondary" onClick={() => setEditBook(null)}>{hi ? "रद्द कीजिए" : "Cancel"}</Button>
+            <Button type="submit" form="book-form" disabled={saving}>{hi ? "सहेजिए" : "Save"}</Button>
           </>
         }
       >
         {editBook && (
           <form id="book-form" onSubmit={saveBook} className="space-y-3.5">
-            <Field label="Title" required>
+            <Field label={hi ? "पुस्तक का नाम" : "Title"} required>
               <Input required value={editBook.title || ""} onChange={(e) => setEditBook({ ...editBook, title: e.target.value })} />
             </Field>
-            <Field label="Author">
+            <Field label={hi ? "लेखक" : "Author"}>
               <Input value={editBook.author || ""} onChange={(e) => setEditBook({ ...editBook, author: e.target.value })} />
             </Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Category">
+              <Field label={hi ? "श्रेणी" : "Category"}>
                 <Input value={editBook.category || ""} onChange={(e) => setEditBook({ ...editBook, category: e.target.value })} />
               </Field>
-              <Field label="Total Copies">
+              <Field label={hi ? "कुल प्रतियाँ" : "Total Copies"}>
                 <Input type="number" min="1" value={editBook.copies ?? 1} onChange={(e) => setEditBook({ ...editBook, copies: Number(e.target.value) })} />
               </Field>
             </div>
@@ -833,33 +848,33 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       <Sheet
         open={issueSheet}
         onClose={() => setIssueSheet(false)}
-        title="Issue Book"
+        title={hi ? "पुस्तक दीजिए" : "Issue Book"}
         size="sm"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setIssueSheet(false)}>Cancel</Button>
-            <Button type="submit" form="issue-form" disabled={saving}>Issue Book</Button>
+            <Button variant="secondary" onClick={() => setIssueSheet(false)}>{hi ? "रद्द कीजिए" : "Cancel"}</Button>
+            <Button type="submit" form="issue-form" disabled={saving}>{hi ? "पुस्तक दीजिए" : "Issue Book"}</Button>
           </>
         }
       >
         <form id="issue-form" onSubmit={issueBook} className="space-y-3.5">
-          <Field label="Book" required>
+          <Field label={hi ? "पुस्तक" : "Book"} required>
             <Select required value={issueBookId} onChange={(e) => setIssueBookId(e.target.value)}>
-              <option value="">Select available book</option>
+              <option value="">{hi ? "उपलब्ध पुस्तक चुनिए" : "Select available book"}</option>
               {books.filter((b) => b.available > 0).map((b) => (
-                <option key={b.id} value={b.id}>{b.title} ({b.available} left)</option>
+                <option key={b.id} value={b.id}>{b.title} ({b.available} {hi ? "बची" : "left"})</option>
               ))}
             </Select>
           </Field>
-          <Field label="Member" required>
+          <Field label={hi ? "सदस्य" : "Member"} required>
             <Select required value={issueMemberId} onChange={(e) => setIssueMemberId(e.target.value)}>
-              <option value="">Select member</option>
+              <option value="">{hi ? "सदस्य चुनिए" : "Select member"}</option>
               {activeMembers.map((m) => (
                 <option key={m.id} value={m.id}>{m.name}</option>
               ))}
             </Select>
           </Field>
-          <Field label="Due Date" required>
+          <Field label={hi ? "वापसी तिथि" : "Due Date"} required>
             <Input type="date" required value={issueDue} onChange={(e) => setIssueDue(e.target.value)} />
           </Field>
         </form>

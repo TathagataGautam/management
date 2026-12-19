@@ -109,8 +109,7 @@ export const toCSV = (rows: Record<string, unknown>[]): string => {
   return "\uFEFF" + lines.join("\r\n");
 };
 
-export const downloadFile = (filename: string, content: string, mime = "text/csv;charset=utf-8"): void => {
-  const blob = new Blob([content], { type: mime });
+export const downloadBlob = (filename: string, blob: Blob): void => {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -119,6 +118,10 @@ export const downloadFile = (filename: string, content: string, mime = "text/csv
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+export const downloadFile = (filename: string, content: string, mime = "text/csv;charset=utf-8"): void => {
+  downloadBlob(filename, new Blob([content], { type: mime }));
 };
 
 export const parseCSV = (text: string): Record<string, string>[] => {

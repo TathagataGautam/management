@@ -369,9 +369,9 @@ export const AttendanceView: React.FC = () => {
         tableName: "teacher_attendance",
         description: `Saved faculty & staff attendance for ${date}`,
       });
-      toast("Staff & faculty attendance saved", { tone: "success" });
+      toast(hi ? "शिक्षक और स्टाफ की उपस्थिति सहेज दी गई है।" : "Staff & faculty attendance saved", { tone: "success" });
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to save staff attendance", { tone: "error" });
+      toast(err instanceof Error ? err.message : hi ? "उपस्थिति सहेजी नहीं जा सकी।" : "Failed to save staff attendance", { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -439,7 +439,7 @@ export const AttendanceView: React.FC = () => {
                   if (e.target.value !== "all") setOpenBatchId(e.target.value);
                 }}
               >
-                <option value="all">All my batches</option>
+                <option value="all">{hi ? "मेरे सभी बैच" : "All my batches"}</option>
                 {visibleBatches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
@@ -451,7 +451,7 @@ export const AttendanceView: React.FC = () => {
                 <Input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Filter student..."
+                  placeholder={hi ? "विद्यार्थी खोजिए…" : "Filter student..."}
                   className="pl-9"
                 />
               </div>

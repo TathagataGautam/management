@@ -29,7 +29,7 @@ import java.io.FileOutputStream;
 import java.util.ArrayList;
 
 /**
- * Tathagata PSC Academy Manage — manage.tathagatapsc.in ka app.
+ * Tathagata PSC Academy Manage — management.tathagatapsc.in ka app.
  * Website hi app me khulti hai; farq sirf itna hai ki admission /
  * fees / reminder ka SMS is phone ke SIM se apne aap chala jata
  * hai (koi SMS recharge/gateway nahi). Website JS bridge:
@@ -38,7 +38,7 @@ import java.util.ArrayList;
  *   window.__smsResult(queueId, true/false, error)
  */
 public class MainActivity extends Activity {
-    private static final String HOME = "https://manage.tathagatapsc.in/";
+    private static final String HOME = "https://management.tathagatapsc.in/";
     private static final String SMS_SENT = "in.tathagatapsc.manage.SMS_SENT";
     private static final int REQ_SMS = 101;
     private static final int REQ_FILE = 102;
@@ -74,7 +74,8 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 String url = req.getUrl().toString();
-                if (url.startsWith("https://manage.tathagatapsc.in")) return false;
+                if (url.startsWith("https://management.tathagatapsc.in")
+                        || url.startsWith("https://manage.tathagatapsc.in")) return false;
                 openExternal(url);
                 return true;
             }
@@ -110,7 +111,7 @@ public class MainActivity extends Activity {
                 i.setType("image/*");
                 i.addCategory(Intent.CATEGORY_OPENABLE);
                 try {
-                    startActivityForResult(Intent.createChooser(i, "Photo chuno"), REQ_FILE);
+                    startActivityForResult(Intent.createChooser(i, "फ़ोटो चुनिए"), REQ_FILE);
                 } catch (Exception e) {
                     fileCallback = null;
                     return false;
@@ -128,7 +129,7 @@ public class MainActivity extends Activity {
                     report(id, true, "");
                 } else {
                     String err = code == SmsManager.RESULT_ERROR_NO_SERVICE
-                            ? "Network nahi hai" : "SMS nahi gaya (code " + code + ")";
+                            ? "नेटवर्क नहीं है" : "SMS नहीं गया (कोड " + code + ")";
                     report(id, false, err);
                 }
             }
@@ -157,7 +158,7 @@ public class MainActivity extends Activity {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (Exception e) {
-            Toast.makeText(this, "Link nahi khula", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "लिंक नहीं खुला", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -178,7 +179,7 @@ public class MainActivity extends Activity {
                 Intent i = new Intent(Intent.ACTION_SEND);
                 i.setType("text/plain");
                 i.putExtra(Intent.EXTRA_TEXT, text);
-                startActivity(Intent.createChooser(i, "Sajha kijiye"));
+                startActivity(Intent.createChooser(i, "साझा कीजिए"));
             });
         }
 
@@ -199,7 +200,7 @@ public class MainActivity extends Activity {
                     i.setType(mime != null && !mime.isEmpty() ? mime : "image/png");
                     i.putExtra(Intent.EXTRA_STREAM, uri);
                     i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startActivity(Intent.createChooser(i, "Sajha kijiye"));
+                    startActivity(Intent.createChooser(i, "साझा कीजिए"));
                 });
                 return true;
             } catch (Exception e) {
@@ -272,15 +273,15 @@ public class MainActivity extends Activity {
             }
         } else {
             if (pendingId != null) {
-                report(pendingId, false, "SMS permission nahi mili");
+                report(pendingId, false, "SMS की अनुमति नहीं मिली");
                 pendingId = pendingMobile = pendingMessage = null;
             }
             new AlertDialog.Builder(this)
-                    .setTitle("SMS permission")
-                    .setMessage("SMS permission nahi mili, isliye fees/admission ka SMS "
-                            + "SIM se apne aap nahi jayega. Phone Settings > Apps > "
-                            + "Tathagata PSC Academy Manage > Permissions me SMS allow kar do.")
-                    .setPositiveButton("Samajh gaya", null)
+                    .setTitle("SMS की अनुमति")
+                    .setMessage("SMS की अनुमति नहीं मिली, इसलिए फीस/प्रवेश का SMS "
+                            + "SIM से अपने आप नहीं जाएगा। कृपया फ़ोन की सेटिंग्स > ऐप्स > "
+                            + "Tathagata PSC Academy Manage > अनुमतियाँ में SMS चालू कर दीजिए।")
+                    .setPositiveButton("समझ गया", null)
                     .show();
         }
     }

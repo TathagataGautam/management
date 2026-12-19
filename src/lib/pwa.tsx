@@ -57,7 +57,8 @@ export const PWAInstallButton: React.FC<{
 }> = ({ compact, className = "" }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOS, setShowIOS] = useState(false);
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const hi = lang === "hi";
 
   if (isInstalled) return null;
   if (!isInstallable && !isIOS) return null;
@@ -89,7 +90,7 @@ export const PWAInstallButton: React.FC<{
           >
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                Install on iPhone / iPad
+                {hi ? "iPhone / iPad पर लगाइए" : "Install on iPhone / iPad"}
               </h3>
               <button
                 type="button"
@@ -102,16 +103,16 @@ export const PWAInstallButton: React.FC<{
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed flex flex-col gap-2">
               <span className="flex items-center gap-2">
                 <Share size={15} className="text-navy-700 dark:text-gold-400 shrink-0" />
-                1. Tap the Share icon in Safari.
+                {hi ? "1. Safari में साझा करने के चिह्न पर दबाइए।" : "1. Tap the Share icon in Safari."}
               </span>
-              <span>2. Scroll down and tap Add to Home Screen.</span>
+              <span>{hi ? "2. नीचे जाकर ‘होम स्क्रीन पर जोड़िए’ दबाइए।" : "2. Scroll down and tap Add to Home Screen."}</span>
             </p>
             <button
               type="button"
               onClick={() => setShowIOS(false)}
               className="mt-4 w-full min-h-[42px] rounded-lg bg-navy-900 text-white text-sm font-medium cursor-pointer"
             >
-              Got it
+              {hi ? "समझ गया" : "Got it"}
             </button>
           </div>
         </div>

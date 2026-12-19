@@ -1,5 +1,16 @@
-import React, { useEffect, useState } from "react";
-import { Plus, Users, Briefcase, Wallet, Printer, Power, Trash2 } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Plus,
+  Users,
+  Briefcase,
+  Wallet,
+  Printer,
+  Power,
+  Trash2,
+  MessageCircle,
+  MessageSquareText,
+  X,
+} from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
@@ -8,8 +19,23 @@ import {
   NameConfirmSheet,
   type NameConfirmRequest,
 } from "../components/NameConfirm";
-import { ACADEMY_INFO, formatDate, formatINR, makeReceiptNo, monthISO, todayISO } from "../lib/utils";
-import type { StaffMember, Teacher } from "../lib/types";
+import {
+  ACADEMY_INFO,
+  formatDate,
+  formatINR,
+  formatMonthLabel,
+  makeReceiptNo,
+  monthISO,
+  todayISO,
+  whatsappUrl,
+} from "../lib/utils";
+import type {
+  EmployeeAdvance,
+  SalaryHead,
+  StaffMember,
+  StaffPayment,
+  Teacher,
+} from "../lib/types";
 import {
   Button,
   Card,
@@ -23,6 +49,52 @@ import {
   StatusText,
   useToast,
 } from "../components/ui/Primitives";
+import {
+  Avatar,
+  PhotoField,
+  emptyPhotoChange,
+  type PhotoChange,
+} from "../components/PhotoCrop";
+import { applyPhotoChange } from "../lib/photo";
+
+// Vetan/advance sirf Admin ko (tab hi Admin ko dikhta hai, data bhi
+// sirf Admin ke liye manga jata hai; RLS me bhi sirf Admin hai).
+// Heads: bhatta (allowance) + katauti (deduction) ki suchi
+// staff_payments.heads me save hoti hai. bonus/deduction khano me
+// heads ka kul juda rehta hai, taaki baki ka purana hisab
+// (employee_view) sahi rahe; slip par shudh bonus/katauti heads
+// ghata kar dikhaya jata hai.
+
+interface HeadRow {
+  head: string;
+  amount: string;
+}
+
+const ALLOWANCE_PRESETS = [
+  "House Rent Allowance",
+  "Travel Allowance",
+  "Dearness Allowance",
+  "Special Allowance",
+  "मकान किराया भत्ता",
+  "यात्रा भत्ता",
+  "महँगाई भत्ता",
+  "विशेष भत्ता",
+];
+const DEDUCTION_PRESETS = [
+  "Provident Fund",
+  "Professional Tax",
+  "Late Coming",
+  "Other Deduction",
+  "भविष्य निधि",
+  "व्यावसायिक कर",
+  "देर से आना",
+  "अन्य कटौती",
+];
+
+const num = (v: string | number | null | undefined): number => {
+  const n = Number(v || 0);
+  return Number.isFinite(n) ? n : 0;
+};
 
 export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const { teachers, staff, profile, isAdmin, isManager, logoSrc, refreshCore } =
@@ -38,30 +110,168 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
   );
   const [editTeacher, setEditTeacher] = useState<Partial<Teacher> | null>(null);
   const [editStaff, setEditStaff] = useState<Partial<StaffMember> | null>(null);
-  const [payments, setPayments] = useState<Array<Record<string, unknown>>>([]);
+  const [payments, setPayments] = useState<StaffPayment[]>([]);
+  const [advances, setAdvances] = useState<EmployeeAdvance[]>([]);
+  // Tay mahina vetan (teacher_private/staff_private) — sirf Admin
+  const [monthlySalary, setMonthlySalary] = useState<Record<string, number>>({});
+  // payroll_heads: Admin ki tay allowance/deduction mad (naam + rakam)
+  const [headPresets, setHeadPresets] = useState<
+    Array<{ name: string; type: string; amount: number }>
+  >([]);
   const [paySheet, setPaySheet] = useState(false);
   const [payKind, setPayKind] = useState<"teacher" | "staff">("teacher");
   const [payPersonId, setPayPersonId] = useState("");
   const [payType, setPayType] = useState<"salary" | "advance">("salary");
+  const [payMonth, setPayMonth] = useState(monthISO(0));
+  const [payDate, setPayDate] = useState(todayISO());
   const [payAmount, setPayAmount] = useState("");
-  const [payMethod, setPayMethod] = useState<"cash" | "upi" | "bank">("cash");
-  const [slip, setSlip] = useState<Record<string, unknown> | null>(null);
+  const [baseAmount, setBaseAmount] = useState("");
+  const [bonus, setBonus] = useState("");
+  const [absentDeduction, setAbsentDeduction] = useState("");
+  const [otherDeduction, setOtherDeduction] = useState("");
+  const [allowanceHeads, setAllowanceHeads] = useState<HeadRow[]>([]);
+  const [deductionHeads, setDeductionHeads] = useState<HeadRow[]>([]);
+  const [recoveryAdvanceId, setRecoveryAdvanceId] = useState("");
+  const [recoveryAmount, setRecoveryAmount] = useState("");
+  const [monthlyRecovery, setMonthlyRecovery] = useState("");
+  const [payMethod, setPayMethod] = useState<"cash" | "upi" | "bank" | "other">("cash");
+  const [payNote, setPayNote] = useState("");
+  const [slip, setSlip] = useState<StaffPayment | null>(null);
   const [saving, setSaving] = useState(false);
+  const [teacherPhoto, setTeacherPhoto] =
+    useState<PhotoChange>(emptyPhotoChange);
+  const [staffPhoto, setStaffPhoto] = useState<PhotoChange>(emptyPhotoChange);
 
-  const loadPayments = async () => {
+  // फ़ॉर्म खुलते ही पिछली फ़ोटो-पसंद साफ़
+  useEffect(() => {
+    if (editTeacher) setTeacherPhoto(emptyPhotoChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editTeacher?.id, !!editTeacher]);
+  useEffect(() => {
+    if (editStaff) setStaffPhoto(emptyPhotoChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editStaff?.id, !!editStaff]);
+  const [smsBusy, setSmsBusy] = useState(false);
+
+  const loadPayroll = async () => {
     if (!isAdmin) return;
     const { data } = await sb
       .from("staff_payments")
       .select("*")
       .is("deleted_at", null)
       .order("created_at", { ascending: false })
-      .limit(100);
-    setPayments((data as Array<Record<string, unknown>>) || []);
+      .limit(300);
+    setPayments((data as StaffPayment[]) || []);
+    // Advance ledger / tay vetan ki table na ho (migration baki)
+    // to vetan ka aam kaam na ruke — khali suchi rahegi.
+    const [advRes, tpRes, spRes, phRes] = await Promise.all([
+      sb
+        .from("employee_advances")
+        .select("*")
+        .is("deleted_at", null)
+        .order("given_on", { ascending: false })
+        .limit(300),
+      sb.from("teacher_private").select("teacher_id, monthly_salary"),
+      sb.from("staff_private").select("staff_id, monthly_salary"),
+      sb
+        .from("payroll_heads")
+        .select("name, type, amount")
+        .eq("active", true)
+        .is("deleted_at", null),
+    ]);
+    if (!phRes.error)
+      setHeadPresets(
+        ((phRes.data || []) as Array<Record<string, unknown>>).map((r) => ({
+          name: String(r.name || ""),
+          type: String(r.type || ""),
+          amount: num(r.amount as number),
+        }))
+      );
+    if (!advRes.error) setAdvances((advRes.data as EmployeeAdvance[]) || []);
+    const salaryMap: Record<string, number> = {};
+    if (!tpRes.error)
+      for (const r of (tpRes.data || []) as Array<Record<string, unknown>>)
+        salaryMap[`teacher:${String(r.teacher_id)}`] = num(r.monthly_salary as number);
+    if (!spRes.error)
+      for (const r of (spRes.data || []) as Array<Record<string, unknown>>)
+        salaryMap[`staff:${String(r.staff_id)}`] = num(r.monthly_salary as number);
+    setMonthlySalary(salaryMap);
   };
 
   useEffect(() => {
-    loadPayments();
+    loadPayroll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAdmin]);
+
+  // Advance par ab tak kitni katauti hui
+  const recoveredByAdvance = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of payments) {
+      if (p.advance_id && num(p.advance_recovery) > 0)
+        map.set(p.advance_id, (map.get(p.advance_id) || 0) + num(p.advance_recovery));
+    }
+    return map;
+  }, [payments]);
+
+  const advanceBalance = (a: EmployeeAdvance): number =>
+    Math.max(0, num(a.amount) - (recoveredByAdvance.get(a.id) || 0));
+
+  const personAdvances = useMemo(
+    () =>
+      advances.filter((a) =>
+        payKind === "teacher" ? a.teacher_id === payPersonId : a.staff_id === payPersonId
+      ),
+    [advances, payKind, payPersonId]
+  );
+  const openAdvances = personAdvances.filter((a) => advanceBalance(a) > 0);
+
+  // Vyakti chunte hi tay vetan aur pehla khula advance bhar dijiye
+  useEffect(() => {
+    if (!payPersonId) return;
+    const tay = monthlySalary[`${payKind}:${payPersonId}`];
+    if (tay && tay > 0) setBaseAmount(String(tay));
+    const open = advances.filter(
+      (a) =>
+        (payKind === "teacher" ? a.teacher_id === payPersonId : a.staff_id === payPersonId) &&
+        num(a.amount) - (recoveredByAdvance.get(a.id) || 0) > 0
+    );
+    if (open.length > 0) {
+      const first = open[0];
+      const balance = num(first.amount) - (recoveredByAdvance.get(first.id) || 0);
+      setRecoveryAdvanceId(first.id);
+      setRecoveryAmount(
+        String(Math.min(num(first.monthly_recovery) || balance, balance))
+      );
+    } else {
+      setRecoveryAdvanceId("");
+      setRecoveryAmount("");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payPersonId, payKind]);
+
+  const allowanceTotal = allowanceHeads.reduce((s, h) => s + num(h.amount), 0);
+  const deductionHeadsTotal = deductionHeads.reduce((s, h) => s + num(h.amount), 0);
+  const grossPay = num(baseAmount) + allowanceTotal + num(bonus);
+  const totalDeductions =
+    deductionHeadsTotal +
+    num(otherDeduction) +
+    num(absentDeduction) +
+    (recoveryAdvanceId ? num(recoveryAmount) : 0);
+  const netPay = grossPay - totalDeductions;
+
+  const thisMonth = monthISO(0);
+  const monthTotals = useMemo(() => {
+    const rows = payments.filter((p) => p.month === thisMonth);
+    return {
+      salary: rows
+        .filter((p) => (p.type || "salary") !== "advance")
+        .reduce((s, p) => s + num(p.amount), 0),
+      advance: rows
+        .filter((p) => p.type === "advance")
+        .reduce((s, p) => s + num(p.amount), 0),
+      recovery: rows.reduce((s, p) => s + num(p.advance_recovery), 0),
+    };
+  }, [payments, thisMonth]);
 
   const saveTeacher = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,15 +287,42 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
         employment_type: editTeacher.employment_type || "full_time",
         active: editTeacher.active ?? true,
       };
-      const { error } = editTeacher.id
-        ? await sb.from("teachers").update(payload).eq("id", editTeacher.id)
-        : await sb.from("teachers").insert(payload);
-      if (error) throw error;
+      let savedTeacherId = editTeacher.id || null;
+      if (editTeacher.id) {
+        const { error } = await sb
+          .from("teachers")
+          .update(payload)
+          .eq("id", editTeacher.id);
+        if (error) throw error;
+      } else {
+        const { data, error } = await sb
+          .from("teachers")
+          .insert(payload)
+          .select("id")
+          .single();
+        if (error) throw error;
+        savedTeacherId = data?.id || null;
+      }
+      // फ़ोटो private bucket में; अटके तो अभिलेख सहेजा रहता है
+      let teacherPhotoError: string | null = null;
+      if (savedTeacherId && (teacherPhoto.blob || teacherPhoto.remove)) {
+        try {
+          await applyPhotoChange(
+            "teachers",
+            savedTeacherId,
+            teacherPhoto,
+            editTeacher.photo_url
+          );
+        } catch (err) {
+          teacherPhotoError =
+            err instanceof Error ? err.message : String(err);
+        }
+      }
       await logActivity({
         actor: profile,
         action: editTeacher.id ? "update" : "create",
         tableName: "teachers",
-        recordId: editTeacher.id || null,
+        recordId: savedTeacherId,
         description: `${editTeacher.id ? "Updated" : "Added"} teacher: ${payload.name}`,
         beforeData: editTeacher.id
           ? (() => {
@@ -101,11 +338,30 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
             })()
           : undefined,
       });
-      toast("Faculty saved", { tone: "success" });
+      if (teacherPhotoError) {
+        toast(
+          hi
+            ? `शिक्षक सहेजे गए हैं, पर फ़ोटो नहीं चढ़ सकी: ${teacherPhotoError}। बाद में बदलें फ़ॉर्म से फ़ोटो लगा दीजिए।`
+            : `Teacher saved, but the photo could not be uploaded: ${teacherPhotoError}. Please add it later from the edit form.`,
+          { tone: "error" }
+        );
+      } else {
+        toast(hi ? "शिक्षक की जानकारी सहेज दी गई है।" : "Faculty saved", {
+          tone: "success",
+        });
+      }
       setEditTeacher(null);
+      setTeacherPhoto(emptyPhotoChange);
       await refreshCore(true);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to save faculty", { tone: "error" });
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "शिक्षक की जानकारी सहेजी नहीं जा सकी।"
+            : "Failed to save faculty",
+        { tone: "error" }
+      );
     } finally {
       setSaving(false);
     }
@@ -124,15 +380,40 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
         joining_date: editStaff.joining_date || todayISO(),
         active: editStaff.active ?? true,
       };
-      const { error } = editStaff.id
-        ? await sb.from("staff").update(payload).eq("id", editStaff.id)
-        : await sb.from("staff").insert(payload);
-      if (error) throw error;
+      let savedStaffId = editStaff.id || null;
+      if (editStaff.id) {
+        const { error } = await sb
+          .from("staff")
+          .update(payload)
+          .eq("id", editStaff.id);
+        if (error) throw error;
+      } else {
+        const { data, error } = await sb
+          .from("staff")
+          .insert(payload)
+          .select("id")
+          .single();
+        if (error) throw error;
+        savedStaffId = data?.id || null;
+      }
+      let staffPhotoError: string | null = null;
+      if (savedStaffId && (staffPhoto.blob || staffPhoto.remove)) {
+        try {
+          await applyPhotoChange(
+            "staff",
+            savedStaffId,
+            staffPhoto,
+            editStaff.photo_url
+          );
+        } catch (err) {
+          staffPhotoError = err instanceof Error ? err.message : String(err);
+        }
+      }
       await logActivity({
         actor: profile,
         action: editStaff.id ? "update" : "create",
         tableName: "staff",
-        recordId: editStaff.id || null,
+        recordId: savedStaffId,
         description: `${editStaff.id ? "Updated" : "Added"} staff: ${payload.name}`,
         beforeData: editStaff.id
           ? (() => {
@@ -148,11 +429,30 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
             })()
           : undefined,
       });
-      toast("Staff member saved", { tone: "success" });
+      if (staffPhotoError) {
+        toast(
+          hi
+            ? `स्टाफ सहेजे गए हैं, पर फ़ोटो नहीं चढ़ सकी: ${staffPhotoError}। बाद में बदलें फ़ॉर्म से फ़ोटो लगा दीजिए।`
+            : `Staff member saved, but the photo could not be uploaded: ${staffPhotoError}. Please add it later from the edit form.`,
+          { tone: "error" }
+        );
+      } else {
+        toast(hi ? "स्टाफ की जानकारी सहेज दी गई है।" : "Staff member saved", {
+          tone: "success",
+        });
+      }
       setEditStaff(null);
+      setStaffPhoto(emptyPhotoChange);
       await refreshCore(true);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to save staff", { tone: "error" });
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "स्टाफ की जानकारी सहेजी नहीं जा सकी।"
+            : "Failed to save staff",
+        { tone: "error" }
+      );
     } finally {
       setSaving(false);
     }
@@ -180,7 +480,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
             ? "ये निष्क्रिय हो जाएँगे। पहले पूरा नाम लिखिए।"
             : "This person will become inactive. Type the full name first."
           : hi
-            ? "ये कचरे में जाएँगे। बाद में Settings के इतिहास से वापस लाए जा सकते हैं। पहले पूरा नाम लिखिए।"
+            ? "ये कचरे में जाएँगे। बाद में सेटिंग्स के इतिहास से वापस लाए जा सकते हैं। पहले पूरा नाम लिखिए।"
             : "This person will move to trash. They can be restored later from Settings history. Type the full name first.",
       onConfirm: async () => {
         setNameConfirmBusy(true);
@@ -245,40 +545,474 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
     );
   };
 
+  const getPerson = (p: {
+    teacher_id?: string | null;
+    staff_id?: string | null;
+  }): { name: string; mobile: string; detail: string } => {
+    if (p.teacher_id) {
+      const t = teachers.find((x) => x.id === p.teacher_id);
+      return {
+        name: t?.name || (hi ? "शिक्षक" : "Faculty"),
+        mobile: t?.mobile || "",
+        detail: t?.qualification || (hi ? "शिक्षण स्टाफ" : "Teaching Staff"),
+      };
+    }
+    if (p.staff_id) {
+      const s = staff.find((x) => x.id === p.staff_id);
+      return {
+        name: s?.name || (hi ? "स्टाफ" : "Staff"),
+        mobile: s?.mobile || "",
+        detail: s?.post || (hi ? "गैर-शिक्षण स्टाफ" : "Non-Teaching Staff"),
+      };
+    }
+    return { name: hi ? "कर्मचारी" : "Employee", mobile: "", detail: "" };
+  };
+
+  const resetPayForm = () => {
+    setPayAmount("");
+    setBaseAmount("");
+    setBonus("");
+    setAbsentDeduction("");
+    setOtherDeduction("");
+    setAllowanceHeads([]);
+    setDeductionHeads([]);
+    setRecoveryAdvanceId("");
+    setRecoveryAmount("");
+    setMonthlyRecovery("");
+    setPayNote("");
+    setPayMonth(monthISO(0));
+    setPayDate(todayISO());
+  };
+
   const savePayroll = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payPersonId || !payAmount) return;
+    if (!isAdmin || !payPersonId) return;
+    const person = getPerson(
+      payKind === "teacher" ? { teacher_id: payPersonId } : { staff_id: payPersonId }
+    );
+
+    if (payType === "salary") {
+      const badHead = [...allowanceHeads, ...deductionHeads].find(
+        (h) => num(h.amount) > 0 && !h.head.trim()
+      );
+      if (badHead)
+        return toast(
+          hi
+            ? "हर मद का नाम लिखिए, या वह पंक्ति हटा दीजिए।"
+            : "Please name every head, or remove that row.",
+          { tone: "error" }
+        );
+      if (netPay <= 0)
+        return toast(
+          hi
+            ? "शुद्ध वेतन शून्य या उससे कम है — मूल वेतन और कटौती जाँच लीजिए।"
+            : "Net salary is zero or less — please check the base salary and deductions.",
+          { tone: "error" }
+        );
+      const chosenAdvance = openAdvances.find((a) => a.id === recoveryAdvanceId);
+      if (chosenAdvance && num(recoveryAmount) > advanceBalance(chosenAdvance))
+        return toast(
+          hi
+            ? `कटौती अग्रिम के बाकी ${formatINR(advanceBalance(chosenAdvance))} से अधिक है।`
+            : `Recovery is more than the advance balance of ${formatINR(advanceBalance(chosenAdvance))}.`,
+          { tone: "error" }
+        );
+    } else if (num(payAmount) <= 0) {
+      return toast(
+        hi ? "अग्रिम की राशि लिखिए।" : "Please enter the advance amount.",
+        { tone: "error" }
+      );
+    }
+
     setSaving(true);
     try {
-      const payload = {
+      const heads: SalaryHead[] = [
+        ...allowanceHeads
+          .filter((h) => h.head.trim() && num(h.amount) > 0)
+          .map((h) => ({
+            head: h.head.trim(),
+            amount: num(h.amount),
+            kind: "allowance" as const,
+          })),
+        ...deductionHeads
+          .filter((h) => h.head.trim() && num(h.amount) > 0)
+          .map((h) => ({
+            head: h.head.trim(),
+            amount: num(h.amount),
+            kind: "deduction" as const,
+          })),
+      ];
+
+      let ledgerId: string | null = null;
+      let ledgerWarn = false;
+      if (payType === "advance") {
+        // Advance ledger me bhi likhiye, taaki har mahine katauti
+        // aur baki hisab banta rahe. Ledger na bane to bhugtan
+        // phir bhi save hoga, chetaavni ke saath.
+        const { data: ledger, error: ledgerErr } = await sb
+          .from("employee_advances")
+          .insert({
+            teacher_id: payKind === "teacher" ? payPersonId : null,
+            staff_id: payKind === "staff" ? payPersonId : null,
+            amount: num(payAmount),
+            given_on: payDate,
+            monthly_recovery: num(monthlyRecovery),
+            method: payMethod,
+            note: payNote.trim() || null,
+          })
+          .select()
+          .single();
+        if (ledgerErr) ledgerWarn = true;
+        else ledgerId = (ledger as EmployeeAdvance).id;
+      }
+
+      const basic = {
         teacher_id: payKind === "teacher" ? payPersonId : null,
         staff_id: payKind === "staff" ? payPersonId : null,
-        month: monthISO(0),
+        month: payMonth,
         type: payType,
-        amount: Number(payAmount),
-        paid_on: todayISO(),
+        amount: payType === "salary" ? netPay : num(payAmount),
+        paid_on: payDate,
         method: payMethod,
         receipt_no: makeReceiptNo("SAL"),
+        note: payNote.trim() || null,
         paid_by: profile?.id || null,
       };
-      const { data, error } = await sb.from("staff_payments").insert(payload).select().single();
+      const full: Record<string, unknown> =
+        payType === "salary"
+          ? {
+              ...basic,
+              base_amount: num(baseAmount),
+              // heads ka kul bonus/deduction me juda (upar ki tippani)
+              bonus: num(bonus) + allowanceTotal,
+              deduction: num(otherDeduction) + deductionHeadsTotal,
+              absent_deduction: num(absentDeduction),
+              advance_recovery: recoveryAdvanceId ? num(recoveryAmount) : 0,
+              advance_id: recoveryAdvanceId || null,
+              heads,
+            }
+          : { ...basic, advance_ledger_id: ledgerId };
+
+      let { data, error } = await sb
+        .from("staff_payments")
+        .insert(full)
+        .select()
+        .single();
+      let headsWarn = false;
+      if (error && /column|schema cache/i.test(error.message)) {
+        // Purana database (migration baki): aam bhugtan save kijiye
+        headsWarn = payType === "salary" && heads.length > 0;
+        const retry = await sb
+          .from("staff_payments")
+          .insert(basic)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) throw error;
-      toast("Salary recorded", { tone: "success" });
+
+      await logActivity({
+        actor: profile,
+        action: "create",
+        tableName: "staff_payments",
+        recordId: (data as StaffPayment).id,
+        description: `${payType === "salary" ? "Salary" : "Advance"} paid to ${person.name}: ${formatINR(basic.amount)} (${payMonth})`,
+      });
+      toast(
+        payType === "salary"
+          ? hi
+            ? `वेतन दर्ज हो गया है — ${person.name}, ${formatINR(netPay)}।`
+            : `Salary recorded — ${person.name}, ${formatINR(netPay)}.`
+          : hi
+            ? `अग्रिम दर्ज हो गया है — ${person.name}, ${formatINR(num(payAmount))}।`
+            : `Advance recorded — ${person.name}, ${formatINR(num(payAmount))}.`,
+        { tone: "success" }
+      );
+      if (ledgerWarn)
+        toast(
+          hi
+            ? "अग्रिम का खाता नहीं बन सका — कटौती का हिसाब हाथ से रखना होगा।"
+            : "The advance ledger could not be created — recovery will need manual tracking.",
+          { tone: "error" }
+        );
+      if (headsWarn)
+        toast(
+          hi
+            ? "मदों का विवरण सहेजा नहीं जा सका, शुद्ध राशि सहेज दी गई है।"
+            : "Head details could not be saved (database migration pending); the net amount is saved.",
+          { tone: "error" }
+        );
       setPaySheet(false);
-      setSlip(data as Record<string, unknown>);
-      await loadPayments();
+      setSlip(data as StaffPayment);
+      resetPayForm();
+      await loadPayroll();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not record payroll", { tone: "error" });
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "भुगतान दर्ज नहीं हो सका।"
+            : "Could not record payroll",
+        { tone: "error" }
+      );
     } finally {
       setSaving(false);
     }
   };
 
-  const getPersonName = (p: Record<string, unknown>) => {
-    if (p.teacher_id) return teachers.find((t) => t.id === p.teacher_id)?.name || "Faculty";
-    if (p.staff_id) return staff.find((s) => s.id === p.staff_id)?.name || "Staff";
-    return "Employee";
+  // ---- Slip ke hisab ----
+  const slipBreakdown = (p: StaffPayment) => {
+    const heads = Array.isArray(p.heads) ? p.heads : [];
+    const allowances = heads.filter((h) => h.kind === "allowance");
+    const deductions = heads.filter((h) => h.kind === "deduction");
+    const allowanceSum = allowances.reduce((s, h) => s + num(h.amount), 0);
+    const deductionSum = deductions.reduce((s, h) => s + num(h.amount), 0);
+    const pureBonus = Math.max(0, num(p.bonus) - allowanceSum);
+    const pureDeduction = Math.max(0, num(p.deduction) - deductionSum);
+    const gross =
+      p.base_amount !== null && p.base_amount !== undefined
+        ? num(p.base_amount) + allowanceSum + pureBonus
+        : null;
+    const totalDed =
+      deductionSum +
+      pureDeduction +
+      num(p.absent_deduction) +
+      num(p.advance_recovery);
+    return { allowances, deductions, pureBonus, pureDeduction, gross, totalDed };
   };
+
+  // Is bhugtan ke baad advance ka baki
+  const balanceAfterSlip = (p: StaffPayment): number | null => {
+    const advanceId = p.type === "advance" ? p.advance_ledger_id : p.advance_id;
+    if (!advanceId) return null;
+    const adv = advances.find((a) => a.id === advanceId);
+    if (!adv) return p.type === "advance" ? num(p.amount) : null;
+    const recoveredOthers = payments
+      .filter((x) => x.advance_id === advanceId && x.id !== p.id)
+      .reduce((s, x) => s + num(x.advance_recovery), 0);
+    return Math.max(
+      0,
+      num(adv.amount) - recoveredOthers - num(p.advance_recovery)
+    );
+  };
+
+  const methodLabel = (m: string) =>
+    m === "upi"
+      ? "UPI"
+      : m === "bank"
+        ? hi
+          ? "बैंक"
+          : "Bank"
+        : m === "other"
+          ? hi
+            ? "अन्य"
+            : "Other"
+          : hi
+            ? "नकद"
+            : "Cash";
+
+  const slipText = (p: StaffPayment): string => {
+    const person = getPerson(p);
+    const b = slipBreakdown(p);
+    const balance = balanceAfterSlip(p);
+    const lines: string[] = [];
+    if (hi) {
+      lines.push(`${ACADEMY_INFO.nameHi} — ${p.type === "advance" ? "अग्रिम पर्ची" : "वेतन पर्ची"}`);
+      lines.push(`नाम: ${person.name}${person.detail ? ` (${person.detail})` : ""}`);
+      lines.push(`महीना: ${formatMonthLabel(p.month, "hi")} · रसीद: ${p.receipt_no || ""}`);
+      if (p.type !== "advance" && b.gross !== null) {
+        lines.push(`मूल वेतन: ${formatINR(p.base_amount)}`);
+        for (const h of b.allowances) lines.push(`${h.head}: +${formatINR(h.amount)}`);
+        if (b.pureBonus > 0) lines.push(`बोनस: +${formatINR(b.pureBonus)}`);
+        lines.push(`कुल देय: ${formatINR(b.gross)}`);
+        for (const h of b.deductions) lines.push(`${h.head}: −${formatINR(h.amount)}`);
+        if (b.pureDeduction > 0) lines.push(`अन्य कटौती: −${formatINR(b.pureDeduction)}`);
+        if (num(p.absent_deduction) > 0)
+          lines.push(`अनुपस्थित कटौती: −${formatINR(p.absent_deduction)}`);
+        if (num(p.advance_recovery) > 0)
+          lines.push(`अग्रिम कटौती: −${formatINR(p.advance_recovery)}`);
+      }
+      lines.push(
+        `${p.type === "advance" ? "दिया गया अग्रिम" : "शुद्ध वेतन"}: ${formatINR(p.amount)} (${methodLabel(p.method)}, ${formatDate(p.paid_on, "hi")})`
+      );
+      if (balance !== null) lines.push(`अग्रिम बाकी: ${formatINR(balance)}`);
+      if (p.note) lines.push(`टिप्पणी: ${p.note}`);
+      lines.push(`धन्यवाद। — ${ACADEMY_INFO.nameHi}, ${ACADEMY_INFO.phone}`);
+    } else {
+      lines.push(`${ACADEMY_INFO.nameEn} — ${p.type === "advance" ? "Advance Slip" : "Salary Slip"}`);
+      lines.push(`Name: ${person.name}${person.detail ? ` (${person.detail})` : ""}`);
+      lines.push(`Month: ${formatMonthLabel(p.month, "en")} · Receipt: ${p.receipt_no || ""}`);
+      if (p.type !== "advance" && b.gross !== null) {
+        lines.push(`Base salary: ${formatINR(p.base_amount)}`);
+        for (const h of b.allowances) lines.push(`${h.head}: +${formatINR(h.amount)}`);
+        if (b.pureBonus > 0) lines.push(`Bonus: +${formatINR(b.pureBonus)}`);
+        lines.push(`Gross pay: ${formatINR(b.gross)}`);
+        for (const h of b.deductions) lines.push(`${h.head}: −${formatINR(h.amount)}`);
+        if (b.pureDeduction > 0) lines.push(`Other deduction: −${formatINR(b.pureDeduction)}`);
+        if (num(p.absent_deduction) > 0)
+          lines.push(`Absent deduction: −${formatINR(p.absent_deduction)}`);
+        if (num(p.advance_recovery) > 0)
+          lines.push(`Advance recovery: −${formatINR(p.advance_recovery)}`);
+      }
+      lines.push(
+        `${p.type === "advance" ? "Advance given" : "Net salary"}: ${formatINR(p.amount)} (${methodLabel(p.method)}, ${formatDate(p.paid_on, "en")})`
+      );
+      if (balance !== null) lines.push(`Advance balance: ${formatINR(balance)}`);
+      if (p.note) lines.push(`Note: ${p.note}`);
+      lines.push(`Thank you. — ${ACADEMY_INFO.nameEn}, ${ACADEMY_INFO.phone}`);
+    }
+    return lines.join("\n");
+  };
+
+  const sendSlipWhatsApp = (p: StaffPayment) => {
+    const person = getPerson(p);
+    if (person.mobile.replace(/\D/g, "").length < 10)
+      return toast(
+        hi
+          ? `${person.name} का मोबाइल नंबर दर्ज नहीं है।`
+          : `No mobile number is recorded for ${person.name}.`,
+        { tone: "error" }
+      );
+    window.open(whatsappUrl(person.mobile, slipText(p)), "_blank");
+  };
+
+  // SMS: ek shisht Devanagari SMS (70 akshar tak), sms_queue me.
+  // Asli SMS SIM wale phone/app se jata hai, jaise baaki SMS.
+  const queueSlipSms = async (p: StaffPayment) => {
+    const person = getPerson(p);
+    const mobile = person.mobile.replace(/\D/g, "").slice(-10);
+    if (mobile.length !== 10)
+      return toast(
+        hi
+          ? `${person.name} का मोबाइल नंबर दर्ज नहीं है।`
+          : `No mobile number is recorded for ${person.name}.`,
+        { tone: "error" }
+      );
+    const first = person.name.trim().split(/\s+/)[0] || "";
+    const amount = `₹${Math.round(num(p.amount)).toLocaleString("en-IN")}`;
+    const withName =
+      p.type === "advance"
+        ? `नमस्ते ${first}, आपको ${amount} अग्रिम दिया गया है। तथागत अकादमी`
+        : `नमस्ते ${first}, ${formatMonthLabel(p.month, "hi")} का वेतन ${amount} दिया गया है। तथागत अकादमी`;
+    const message =
+      withName.length <= 70
+        ? withName
+        : p.type === "advance"
+          ? `नमस्ते, आपको ${amount} अग्रिम दिया गया है। तथागत अकादमी ${ACADEMY_INFO.phoneRaw}`
+          : `नमस्ते, आपका वेतन ${amount} दिया गया है। तथागत अकादमी ${ACADEMY_INFO.phoneRaw}`;
+    setSmsBusy(true);
+    try {
+      const { error } = await sb.from("sms_queue").insert({
+        kind: p.type === "advance" ? "advance_paid" : "salary_paid",
+        teacher_id: p.teacher_id || null,
+        staff_id: p.staff_id || null,
+        mobile,
+        message,
+        month: p.month,
+        dedupe_key: `salary-slip-${p.id}`,
+        created_by: profile?.id || null,
+      });
+      if (error && /duplicate|unique/i.test(error.message)) {
+        toast(
+          hi
+            ? "इस पर्ची का SMS पहले ही सूची में डाल दिया गया है।"
+            : "The SMS for this slip is already in the sending list.",
+          { tone: "success" }
+        );
+        return;
+      }
+      if (error) throw error;
+      toast(
+        hi
+          ? "SMS भेजने की सूची में डाल दिया गया है।"
+          : "SMS added to the sending list.",
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        (hi ? "SMS सूची में नहीं डाला जा सका: " : "Could not queue the SMS: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
+    } finally {
+      setSmsBusy(false);
+    }
+  };
+
+  const headRowsEditor = (
+    rows: HeadRow[],
+    setRows: React.Dispatch<React.SetStateAction<HeadRow[]>>,
+    presets: string[],
+    listId: string,
+    kind: "allowance" | "deduction"
+  ) => (
+    <div className="space-y-2">
+      <datalist id={listId}>
+        {presets.map((preset) => (
+          <option key={preset} value={preset} />
+        ))}
+      </datalist>
+      {rows.map((row, i) => (
+        <div key={i} className="flex items-center gap-2">
+          <Input
+            list={listId}
+            value={row.head}
+            placeholder={hi ? "मद का नाम" : "Head name"}
+            onChange={(e) => {
+              const name = e.target.value;
+              const preset = headPresets.find(
+                (presetRow) =>
+                  presetRow.type === kind &&
+                  presetRow.name.toLowerCase() === name.trim().toLowerCase()
+              );
+              setRows(
+                rows.map((r, j) =>
+                  j === i
+                    ? {
+                        head: name,
+                        amount:
+                          preset && preset.amount > 0
+                            ? String(preset.amount)
+                            : r.amount,
+                      }
+                    : r
+                )
+              );
+            }}
+            className="flex-1 min-w-0"
+          />
+          <Input
+            type="number"
+            min="0"
+            value={row.amount}
+            placeholder="₹"
+            onChange={(e) =>
+              setRows(rows.map((r, j) => (j === i ? { ...r, amount: e.target.value } : r)))
+            }
+            className="w-28 font-mono shrink-0"
+          />
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-label={hi ? "पंक्ति हटाइए" : "Remove row"}
+            onClick={() => setRows(rows.filter((_, j) => j !== i))}
+          >
+            <X size={14} />
+          </Button>
+        </div>
+      ))}
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        onClick={() => setRows([...rows, { head: "", amount: "" }])}
+      >
+        <Plus size={13} /> {hi ? "मद जोड़िए" : "Add head"}
+      </Button>
+    </div>
+  );
 
   return (
     <div className="space-y-4">
@@ -287,25 +1021,41 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
           active={tab}
           onChange={setTab}
           tabs={[
-            { id: "teachers", label: "Faculty", count: teachers.filter((t) => t.active).length },
-            { id: "staff", label: "Non-Teaching", count: staff.filter((s) => s.active).length },
-            ...(isAdmin ? [{ id: "payroll", label: "Salary & Advances", count: payments.length }] : []),
+            {
+              id: "teachers",
+              label: hi ? "शिक्षक" : "Faculty",
+              count: teachers.filter((t) => t.active).length,
+            },
+            {
+              id: "staff",
+              label: hi ? "गैर-शिक्षण स्टाफ" : "Non-Teaching",
+              count: staff.filter((s) => s.active).length,
+            },
+            ...(isAdmin
+              ? [
+                  {
+                    id: "payroll",
+                    label: hi ? "वेतन और अग्रिम" : "Salary & Advances",
+                    count: payments.length,
+                  },
+                ]
+              : []),
           ]}
         />
         <div className="flex items-center gap-2">
           {tab === "teachers" && (
             <Button size="sm" onClick={() => setEditTeacher({ active: true, joining_date: todayISO() })}>
-              <Plus size={14} /> Add Faculty
+              <Plus size={14} /> {hi ? "शिक्षक जोड़िए" : "Add Faculty"}
             </Button>
           )}
           {tab === "staff" && (
             <Button size="sm" onClick={() => setEditStaff({ active: true, joining_date: todayISO() })}>
-              <Plus size={14} /> Add Staff
+              <Plus size={14} /> {hi ? "स्टाफ जोड़िए" : "Add Staff"}
             </Button>
           )}
           {tab === "payroll" && isAdmin && (
             <Button size="sm" onClick={() => setPaySheet(true)}>
-              <Wallet size={14} /> Record Payout
+              <Wallet size={14} /> {hi ? "भुगतान दर्ज कीजिए" : "Record Payout"}
             </Button>
           )}
         </div>
@@ -313,22 +1063,33 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
 
       {tab === "teachers" && (
         <Card>
-          <SectionHeader title="Teaching Faculty" />
+          <SectionHeader title={hi ? "शिक्षण स्टाफ" : "Teaching Faculty"} />
           {teachers.length === 0 ? (
-            <EmptyState icon={<Users size={20} />} title="No faculty added yet" />
+            <EmptyState
+              icon={<Users size={20} />}
+              title={hi ? "अभी कोई शिक्षक नहीं जोड़ा गया है" : "No faculty added yet"}
+            />
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
               {teachers.map((tr) => (
                 <div key={tr.id} className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-medium text-slate-900 dark:text-white">{tr.name}</div>
-                    <div className="text-xs text-slate-500">
-                      {[tr.qualification, tr.mobile, tr.email].filter(Boolean).join(" · ") || "Faculty"}
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Avatar name={tr.name} photoUrl={tr.photo_url} className="w-10 h-10" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-slate-900 dark:text-white">{tr.name}</div>
+                      <div className="text-xs text-slate-500">
+                        {[tr.qualification, tr.mobile, tr.email].filter(Boolean).join(" · ") ||
+                          (hi ? "शिक्षक" : "Faculty")}
+                      </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <StatusText tone={tr.active ? "success" : "danger"}>{tr.active ? "Active" : "Inactive"}</StatusText>
-                    <Button size="sm" variant="secondary" onClick={() => setEditTeacher(tr)}>Edit</Button>
+                    <StatusText tone={tr.active ? "success" : "danger"}>
+                      {tr.active ? (hi ? "सक्रिय" : "Active") : hi ? "निष्क्रिय" : "Inactive"}
+                    </StatusText>
+                    <Button size="sm" variant="secondary" onClick={() => setEditTeacher(tr)}>
+                      {hi ? "बदलिए" : "Edit"}
+                    </Button>
                     {isManager &&
                       (tr.active ? (
                         <Button size="sm" variant="secondary" onClick={() => personAction("teachers", tr, "inactive")}>
@@ -354,22 +1115,33 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
 
       {tab === "staff" && (
         <Card>
-          <SectionHeader title="Non-Teaching Staff" />
+          <SectionHeader title={hi ? "गैर-शिक्षण स्टाफ" : "Non-Teaching Staff"} />
           {staff.length === 0 ? (
-            <EmptyState icon={<Briefcase size={20} />} title="No staff added yet" />
+            <EmptyState
+              icon={<Briefcase size={20} />}
+              title={hi ? "अभी कोई स्टाफ नहीं जोड़ा गया है" : "No staff added yet"}
+            />
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
               {staff.map((st) => (
                 <div key={st.id} className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-medium text-slate-900 dark:text-white">{st.name}</div>
-                    <div className="text-xs text-slate-500">
-                      {[st.post, st.mobile, st.email].filter(Boolean).join(" · ") || "Staff"}
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Avatar name={st.name} photoUrl={st.photo_url} className="w-10 h-10" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-slate-900 dark:text-white">{st.name}</div>
+                      <div className="text-xs text-slate-500">
+                        {[st.post, st.mobile, st.email].filter(Boolean).join(" · ") ||
+                          (hi ? "स्टाफ" : "Staff")}
+                      </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <StatusText tone={st.active ? "success" : "danger"}>{st.active ? "Active" : "Inactive"}</StatusText>
-                    <Button size="sm" variant="secondary" onClick={() => setEditStaff(st)}>Edit</Button>
+                    <StatusText tone={st.active ? "success" : "danger"}>
+                      {st.active ? (hi ? "सक्रिय" : "Active") : hi ? "निष्क्रिय" : "Inactive"}
+                    </StatusText>
+                    <Button size="sm" variant="secondary" onClick={() => setEditStaff(st)}>
+                      {hi ? "बदलिए" : "Edit"}
+                    </Button>
                     {isManager &&
                       (st.active ? (
                         <Button size="sm" variant="secondary" onClick={() => personAction("staff", st, "inactive")}>
@@ -394,53 +1166,192 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
       )}
 
       {tab === "payroll" && isAdmin && (
-        <Card>
-          <SectionHeader title="Salary & Advance Ledger" subtitle="Visible to Administrators only" />
-          {payments.length === 0 ? (
-            <EmptyState icon={<Wallet size={20} />} title="No payouts recorded" />
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
-              {payments.map((p) => (
-                <div key={String(p.id)} className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-medium text-slate-900 dark:text-white">
-                      {getPersonName(p)}
-                    </div>
-                    <div className="text-xs text-slate-500 font-mono tabular-nums">
-                      {String(p.receipt_no || "")} · {String(p.type || "salary")} · {formatDate(String(p.paid_on || ""))}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-sm font-bold tabular-nums">{formatINR(Number(p.amount || 0))}</span>
-                    <Button size="sm" variant="secondary" onClick={() => setSlip(p)}>
-                      <Printer size={13} /> Slip
-                    </Button>
-                  </div>
+        <div className="space-y-4">
+          <div className="grid grid-cols-3 gap-3">
+            {[
+              {
+                label: hi
+                  ? `इस महीने का वेतन (${formatMonthLabel(thisMonth, "hi")})`
+                  : `Salary this month (${formatMonthLabel(thisMonth, "en")})`,
+                value: monthTotals.salary,
+              },
+              {
+                label: hi ? "इस महीने का अग्रिम" : "Advance this month",
+                value: monthTotals.advance,
+              },
+              {
+                label: hi ? "इस महीने की अग्रिम कटौती" : "Advance recovery this month",
+                value: monthTotals.recovery,
+              },
+            ].map((item) => (
+              <Card key={item.label} className="!p-3.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                  {item.label}
                 </div>
-              ))}
-            </div>
-          )}
-        </Card>
+                <div className="font-mono text-base sm:text-lg font-bold tabular-nums text-slate-900 dark:text-white mt-1">
+                  {formatINR(item.value)}
+                </div>
+              </Card>
+            ))}
+          </div>
+
+          <Card>
+            <SectionHeader
+              title={hi ? "वेतन और अग्रिम का विवरण" : "Salary & Advance Ledger"}
+              subtitle={
+                hi
+                  ? "कुल और वेतन केवल Admin को दिखता है।"
+                  : "Totals and salary are visible to the Admin only."
+              }
+            />
+            {payments.length === 0 ? (
+              <EmptyState
+                icon={<Wallet size={20} />}
+                title={hi ? "अभी कोई भुगतान दर्ज नहीं है" : "No payouts recorded"}
+              />
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                {payments.map((p) => (
+                  <div key={p.id} className="py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-slate-900 dark:text-white">
+                        {getPerson(p).name}
+                      </div>
+                      <div className="text-xs text-slate-500 tabular-nums">
+                        {p.type === "advance"
+                          ? hi
+                            ? "अग्रिम"
+                            : "Advance"
+                          : hi
+                            ? "वेतन"
+                            : "Salary"}{" "}
+                        · {formatMonthLabel(p.month, hi ? "hi" : "en")} ·{" "}
+                        {formatDate(p.paid_on, hi ? "hi" : "en")}
+                        {num(p.advance_recovery) > 0
+                          ? hi
+                            ? ` · अग्रिम कटौती ${formatINR(p.advance_recovery)}`
+                            : ` · recovery ${formatINR(p.advance_recovery)}`
+                          : ""}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono text-sm font-bold tabular-nums">
+                        {formatINR(p.amount)}
+                      </span>
+                      <Button size="sm" variant="secondary" onClick={() => setSlip(p)}>
+                        <Printer size={13} /> {hi ? "पर्ची" : "Slip"}
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card>
+            <SectionHeader
+              title={hi ? "अग्रिम / ऋण का खाता" : "Advance / Loan Ledger"}
+              subtitle={
+                hi
+                  ? `कुल बाकी अग्रिम ${formatINR(advances.reduce((s, a) => s + advanceBalance(a), 0))} — वेतन से कटौती अपने आप घटती है।`
+                  : `Total advance balance ${formatINR(advances.reduce((s, a) => s + advanceBalance(a), 0))} — salary recovery reduces it automatically.`
+              }
+            />
+            {advances.length === 0 ? (
+              <EmptyState
+                icon={<Wallet size={20} />}
+                title={hi ? "अभी कोई अग्रिम दर्ज नहीं है" : "No advance recorded yet"}
+              />
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                {advances.map((a) => {
+                  const balance = advanceBalance(a);
+                  return (
+                    <div key={a.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 dark:text-white">
+                          {getPerson(a).name}
+                        </div>
+                        <div className="text-xs text-slate-500 tabular-nums">
+                          {hi ? "दिया गया" : "Given"} {formatINR(a.amount)} ·{" "}
+                          {formatDate(a.given_on, hi ? "hi" : "en")}
+                          {num(a.monthly_recovery) > 0
+                            ? hi
+                              ? ` · हर महीने कटौती ${formatINR(a.monthly_recovery)}`
+                              : ` · monthly recovery ${formatINR(a.monthly_recovery)}`
+                            : ""}
+                          {a.note ? ` · ${a.note}` : ""}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="font-mono text-sm font-bold tabular-nums">
+                          {formatINR(balance)}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {balance > 0
+                            ? hi
+                              ? "बाकी"
+                              : "balance"
+                            : hi
+                              ? "पूरा कट गया"
+                              : "fully recovered"}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+        </div>
       )}
 
       <Sheet
         open={!!editTeacher}
         onClose={() => setEditTeacher(null)}
-        title={editTeacher?.id ? "Edit Faculty" : "Add Faculty Member"}
+        title={
+          editTeacher?.id
+            ? hi
+              ? "शिक्षक की जानकारी बदलिए"
+              : "Edit Faculty"
+            : hi
+              ? "शिक्षक जोड़िए"
+              : "Add Faculty Member"
+        }
         size="sm"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setEditTeacher(null)}>Cancel</Button>
-            <Button type="submit" form="teacher-form" disabled={saving}>Save</Button>
+            <Button variant="secondary" onClick={() => setEditTeacher(null)}>
+              {hi ? "रद्द कीजिए" : "Cancel"}
+            </Button>
+            <Button type="submit" form="teacher-form" disabled={saving}>
+              {hi ? "सहेजिए" : "Save"}
+            </Button>
           </>
         }
       >
         {editTeacher && (
           <form id="teacher-form" onSubmit={saveTeacher} className="space-y-3.5">
-            <Field label="Name" required><Input required value={editTeacher.name || ""} onChange={(e) => setEditTeacher({ ...editTeacher, name: e.target.value })} /></Field>
-            <Field label="Mobile"><Input type="tel" value={editTeacher.mobile || ""} onChange={(e) => setEditTeacher({ ...editTeacher, mobile: e.target.value })} /></Field>
-            <Field label="Registered Login Email"><Input type="email" value={editTeacher.email || ""} onChange={(e) => setEditTeacher({ ...editTeacher, email: e.target.value })} /></Field>
-            <Field label="Qualification"><Input value={editTeacher.qualification || ""} onChange={(e) => setEditTeacher({ ...editTeacher, qualification: e.target.value })} /></Field>
+            <PhotoField
+              name={editTeacher.name || ""}
+              photoUrl={editTeacher.photo_url}
+              change={teacherPhoto}
+              onChange={setTeacherPhoto}
+              hi={hi}
+              canEdit={isManager}
+            />
+            <Field label={hi ? "नाम" : "Name"} required>
+              <Input required value={editTeacher.name || ""} onChange={(e) => setEditTeacher({ ...editTeacher, name: e.target.value })} />
+            </Field>
+            <Field label={hi ? "मोबाइल" : "Mobile"}>
+              <Input type="tel" value={editTeacher.mobile || ""} onChange={(e) => setEditTeacher({ ...editTeacher, mobile: e.target.value })} />
+            </Field>
+            <Field label={hi ? "पंजीकृत लॉगिन ईमेल" : "Registered Login Email"}>
+              <Input type="email" value={editTeacher.email || ""} onChange={(e) => setEditTeacher({ ...editTeacher, email: e.target.value })} />
+            </Field>
+            <Field label={hi ? "योग्यता" : "Qualification"}>
+              <Input value={editTeacher.qualification || ""} onChange={(e) => setEditTeacher({ ...editTeacher, qualification: e.target.value })} />
+            </Field>
           </form>
         )}
       </Sheet>
@@ -448,21 +1359,53 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
       <Sheet
         open={!!editStaff}
         onClose={() => setEditStaff(null)}
-        title={editStaff?.id ? "Edit Staff" : "Add Non-Teaching Staff"}
+        title={
+          editStaff?.id
+            ? hi
+              ? "स्टाफ की जानकारी बदलिए"
+              : "Edit Staff"
+            : hi
+              ? "स्टाफ जोड़िए"
+              : "Add Non-Teaching Staff"
+        }
         size="sm"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setEditStaff(null)}>Cancel</Button>
-            <Button type="submit" form="staff-form" disabled={saving}>Save</Button>
+            <Button variant="secondary" onClick={() => setEditStaff(null)}>
+              {hi ? "रद्द कीजिए" : "Cancel"}
+            </Button>
+            <Button type="submit" form="staff-form" disabled={saving}>
+              {hi ? "सहेजिए" : "Save"}
+            </Button>
           </>
         }
       >
         {editStaff && (
           <form id="staff-form" onSubmit={saveStaff} className="space-y-3.5">
-            <Field label="Name" required><Input required value={editStaff.name || ""} onChange={(e) => setEditStaff({ ...editStaff, name: e.target.value })} /></Field>
-            <Field label="Designation / Role"><Input value={editStaff.post || ""} onChange={(e) => setEditStaff({ ...editStaff, post: e.target.value })} placeholder="Clerk, Librarian, Guard..." /></Field>
-            <Field label="Mobile"><Input type="tel" value={editStaff.mobile || ""} onChange={(e) => setEditStaff({ ...editStaff, mobile: e.target.value })} /></Field>
-            <Field label="Login Email (optional)"><Input type="email" value={editStaff.email || ""} onChange={(e) => setEditStaff({ ...editStaff, email: e.target.value })} /></Field>
+            <PhotoField
+              name={editStaff.name || ""}
+              photoUrl={editStaff.photo_url}
+              change={staffPhoto}
+              onChange={setStaffPhoto}
+              hi={hi}
+              canEdit={isManager}
+            />
+            <Field label={hi ? "नाम" : "Name"} required>
+              <Input required value={editStaff.name || ""} onChange={(e) => setEditStaff({ ...editStaff, name: e.target.value })} />
+            </Field>
+            <Field label={hi ? "पद / कार्य" : "Designation / Role"}>
+              <Input
+                value={editStaff.post || ""}
+                onChange={(e) => setEditStaff({ ...editStaff, post: e.target.value })}
+                placeholder={hi ? "लिपिक, लाइब्रेरियन, चौकीदार…" : "Clerk, Librarian, Guard..."}
+              />
+            </Field>
+            <Field label={hi ? "मोबाइल" : "Mobile"}>
+              <Input type="tel" value={editStaff.mobile || ""} onChange={(e) => setEditStaff({ ...editStaff, mobile: e.target.value })} />
+            </Field>
+            <Field label={hi ? "लॉगिन ईमेल (वैकल्पिक)" : "Login Email (optional)"}>
+              <Input type="email" value={editStaff.email || ""} onChange={(e) => setEditStaff({ ...editStaff, email: e.target.value })} />
+            </Field>
           </form>
         )}
       </Sheet>
@@ -470,79 +1413,416 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
       <Sheet
         open={paySheet}
         onClose={() => setPaySheet(false)}
-        title="Record Salary / Advance"
-        size="sm"
+        title={hi ? "वेतन / अग्रिम दर्ज कीजिए" : "Record Salary / Advance"}
+        subtitle={
+          hi ? "केवल Admin के लिए" : "Admin only"
+        }
+        size="md"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setPaySheet(false)}>Cancel</Button>
-            <Button type="submit" form="pay-form" disabled={saving}>Save Payout</Button>
+            <Button variant="secondary" onClick={() => setPaySheet(false)}>
+              {hi ? "रद्द कीजिए" : "Cancel"}
+            </Button>
+            <Button type="submit" form="pay-form" disabled={saving}>
+              {saving
+                ? hi
+                  ? "सहेज रहे हैं…"
+                  : "Saving…"
+                : hi
+                  ? "भुगतान सहेजिए"
+                  : "Save Payout"}
+            </Button>
           </>
         }
       >
         <form id="pay-form" onSubmit={savePayroll} className="space-y-3.5">
-          <Field label="Employee Group">
-            <Select value={payKind} onChange={(e) => { setPayKind(e.target.value as "teacher" | "staff"); setPayPersonId(""); }}>
-              <option value="teacher">Teaching Faculty</option>
-              <option value="staff">Non-Teaching Staff</option>
-            </Select>
-          </Field>
-          <Field label="Employee" required>
-            <Select required value={payPersonId} onChange={(e) => setPayPersonId(e.target.value)}>
-              <option value="">Select employee</option>
-              {(payKind === "teacher" ? teachers : staff).filter((x) => x.active).map((x) => (
-                <option key={x.id} value={x.id}>{x.name}</option>
-              ))}
-            </Select>
-          </Field>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Type">
-              <Select value={payType} onChange={(e) => setPayType(e.target.value as "salary" | "advance")}>
-                <option value="salary">Salary</option>
-                <option value="advance">Advance</option>
+            <Field label={hi ? "कर्मचारी वर्ग" : "Employee Group"}>
+              <Select
+                value={payKind}
+                onChange={(e) => {
+                  setPayKind(e.target.value as "teacher" | "staff");
+                  setPayPersonId("");
+                }}
+              >
+                <option value="teacher">{hi ? "शिक्षण स्टाफ" : "Teaching Faculty"}</option>
+                <option value="staff">{hi ? "गैर-शिक्षण स्टाफ" : "Non-Teaching Staff"}</option>
               </Select>
             </Field>
-            <Field label="Method">
-              <Select value={payMethod} onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}>
-                <option value="cash">Cash</option>
-                <option value="upi">UPI</option>
-                <option value="bank">Bank</option>
+            <Field label={hi ? "प्रकार" : "Type"}>
+              <Select value={payType} onChange={(e) => setPayType(e.target.value as "salary" | "advance")}>
+                <option value="salary">{hi ? "वेतन" : "Salary"}</option>
+                <option value="advance">{hi ? "अग्रिम / ऋण" : "Advance / Loan"}</option>
               </Select>
             </Field>
           </div>
-          <Field label="Amount (₹)" required>
-            <Input type="number" required value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="font-mono" />
+          <Field label={hi ? "कर्मचारी" : "Employee"} required>
+            <Select required value={payPersonId} onChange={(e) => setPayPersonId(e.target.value)}>
+              <option value="">{hi ? "कर्मचारी चुनिए" : "Select employee"}</option>
+              {(payKind === "teacher" ? teachers : staff)
+                .filter((x) => x.active)
+                .map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                  </option>
+                ))}
+            </Select>
           </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={hi ? "महीना" : "Month"} required>
+              <Input type="month" required value={payMonth} onChange={(e) => setPayMonth(e.target.value)} />
+            </Field>
+            <Field label={hi ? "भुगतान तारीख़" : "Paid On"} required>
+              <Input type="date" required value={payDate} onChange={(e) => setPayDate(e.target.value)} />
+            </Field>
+          </div>
+
+          {payType === "salary" ? (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label={hi ? "मूल वेतन (₹)" : "Base Salary (₹)"} required>
+                  <Input
+                    type="number"
+                    min="0"
+                    required
+                    value={baseAmount}
+                    onChange={(e) => setBaseAmount(e.target.value)}
+                    className="font-mono"
+                  />
+                </Field>
+                <Field label={hi ? "बोनस (₹)" : "Bonus (₹)"}>
+                  <Input
+                    type="number"
+                    min="0"
+                    value={bonus}
+                    onChange={(e) => setBonus(e.target.value)}
+                    className="font-mono"
+                  />
+                </Field>
+              </div>
+              <Field
+                label={
+                  hi
+                    ? `भत्ते की मदें${allowanceTotal > 0 ? ` — कुल ${formatINR(allowanceTotal)}` : ""}`
+                    : `Allowance Heads${allowanceTotal > 0 ? ` — total ${formatINR(allowanceTotal)}` : ""}`
+                }
+              >
+                {headRowsEditor(
+                  allowanceHeads,
+                  setAllowanceHeads,
+                  [
+                    ...headPresets
+                      .filter((preset) => preset.type === "allowance")
+                      .map((preset) => preset.name),
+                    ...ALLOWANCE_PRESETS,
+                  ],
+                  "allowance-presets",
+                  "allowance"
+                )}
+              </Field>
+              <Field
+                label={
+                  hi
+                    ? `कटौती की मदें${deductionHeadsTotal > 0 ? ` — कुल ${formatINR(deductionHeadsTotal)}` : ""}`
+                    : `Deduction Heads${deductionHeadsTotal > 0 ? ` — total ${formatINR(deductionHeadsTotal)}` : ""}`
+                }
+              >
+                {headRowsEditor(
+                  deductionHeads,
+                  setDeductionHeads,
+                  [
+                    ...headPresets
+                      .filter((preset) => preset.type === "deduction")
+                      .map((preset) => preset.name),
+                    ...DEDUCTION_PRESETS,
+                  ],
+                  "deduction-presets",
+                  "deduction"
+                )}
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label={hi ? "अनुपस्थित कटौती (₹)" : "Absent Deduction (₹)"}>
+                  <Input
+                    type="number"
+                    min="0"
+                    value={absentDeduction}
+                    onChange={(e) => setAbsentDeduction(e.target.value)}
+                    className="font-mono"
+                  />
+                </Field>
+                <Field label={hi ? "अन्य कटौती (₹)" : "Other Deduction (₹)"}>
+                  <Input
+                    type="number"
+                    min="0"
+                    value={otherDeduction}
+                    onChange={(e) => setOtherDeduction(e.target.value)}
+                    className="font-mono"
+                  />
+                </Field>
+              </div>
+              {payPersonId &&
+                (openAdvances.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label={hi ? "अग्रिम कटौती — कौन-सा अग्रिम" : "Advance Recovery — Which Advance"}>
+                      <Select
+                        value={recoveryAdvanceId}
+                        onChange={(e) => {
+                          setRecoveryAdvanceId(e.target.value);
+                          const chosen = openAdvances.find((a) => a.id === e.target.value);
+                          if (chosen)
+                            setRecoveryAmount(
+                              String(
+                                Math.min(
+                                  num(chosen.monthly_recovery) || advanceBalance(chosen),
+                                  advanceBalance(chosen)
+                                )
+                              )
+                            );
+                          else setRecoveryAmount("");
+                        }}
+                      >
+                        <option value="">{hi ? "इस महीने कटौती नहीं" : "No recovery this month"}</option>
+                        {openAdvances.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {formatDate(a.given_on, hi ? "hi" : "en")} ·{" "}
+                            {hi ? "बाकी" : "balance"} {formatINR(advanceBalance(a))}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label={hi ? "कटौती राशि (₹)" : "Recovery Amount (₹)"}>
+                      <Input
+                        type="number"
+                        min="0"
+                        value={recoveryAmount}
+                        disabled={!recoveryAdvanceId}
+                        onChange={(e) => setRecoveryAmount(e.target.value)}
+                        className="font-mono"
+                      />
+                    </Field>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {hi
+                      ? "इस कर्मचारी का कोई अग्रिम बाकी नहीं है।"
+                      : "This employee has no advance balance."}
+                  </p>
+                ))}
+              <div className="rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47] p-3.5 space-y-1 text-sm tabular-nums">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">{hi ? "कुल देय" : "Gross Pay"}</span>
+                  <span className="font-mono">{formatINR(grossPay)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">{hi ? "कुल कटौती" : "Total Deductions"}</span>
+                  <span className="font-mono">−{formatINR(totalDeductions)}</span>
+                </div>
+                <div className="flex justify-between pt-1.5 border-t border-slate-200 dark:border-[#1F2F47] font-bold text-slate-900 dark:text-white">
+                  <span>{hi ? "शुद्ध वेतन" : "Net Salary"}</span>
+                  <span className="font-mono">{formatINR(netPay)}</span>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label={hi ? "अग्रिम राशि (₹)" : "Advance Amount (₹)"} required>
+                  <Input
+                    type="number"
+                    min="0"
+                    required
+                    value={payAmount}
+                    onChange={(e) => setPayAmount(e.target.value)}
+                    className="font-mono"
+                  />
+                </Field>
+                <Field label={hi ? "हर महीने कटौती (₹)" : "Monthly Recovery (₹)"}>
+                  <Input
+                    type="number"
+                    min="0"
+                    value={monthlyRecovery}
+                    onChange={(e) => setMonthlyRecovery(e.target.value)}
+                    className="font-mono"
+                  />
+                </Field>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                {hi
+                  ? "यह अग्रिम खाते में दर्ज होगा। वेतन देते समय कटौती चुनने पर बाकी अपने आप घटेगा।"
+                  : "This advance is recorded in the ledger. When you choose recovery while paying salary, the balance reduces automatically."}
+              </p>
+            </>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={hi ? "भुगतान माध्यम" : "Method"}>
+              <Select value={payMethod} onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}>
+                <option value="cash">{hi ? "नकद" : "Cash"}</option>
+                <option value="upi">UPI</option>
+                <option value="bank">{hi ? "बैंक" : "Bank"}</option>
+                <option value="other">{hi ? "अन्य" : "Other"}</option>
+              </Select>
+            </Field>
+            <Field label={hi ? "टिप्पणी (वैकल्पिक)" : "Note (optional)"}>
+              <Input value={payNote} onChange={(e) => setPayNote(e.target.value)} />
+            </Field>
+          </div>
         </form>
       </Sheet>
 
       <Sheet
         open={!!slip}
         onClose={() => setSlip(null)}
-        title="Salary Slip"
+        title={
+          slip?.type === "advance"
+            ? hi
+              ? "अग्रिम पर्ची"
+              : "Advance Slip"
+            : hi
+              ? "वेतन पर्ची"
+              : "Salary Slip"
+        }
         size="sm"
-        footer={<Button onClick={() => window.print()}><Printer size={14} /> Print</Button>}
+        footer={
+          slip ? (
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button size="sm" variant="secondary" onClick={() => sendSlipWhatsApp(slip)}>
+                <MessageCircle size={14} /> WhatsApp
+              </Button>
+              <Button size="sm" variant="secondary" disabled={smsBusy} onClick={() => queueSlipSms(slip)}>
+                <MessageSquareText size={14} />{" "}
+                {smsBusy ? (hi ? "डाल रहे हैं…" : "Queuing…") : "SMS"}
+              </Button>
+              <Button size="sm" onClick={() => window.print()}>
+                <Printer size={14} /> {hi ? "प्रिंट कीजिए" : "Print"}
+              </Button>
+            </div>
+          ) : undefined
+        }
       >
-        {slip && (
-          <div className="print-card border border-slate-300 rounded-xl p-5 bg-white text-slate-900 space-y-3">
-            <div className="flex items-center gap-3 pb-3 border-b border-slate-200">
-              <img src={logoSrc} alt="" className="w-10 h-10 rounded-lg object-cover" />
-              <div>
-                <div className="font-display font-bold text-navy-900">{ACADEMY_INFO.nameEn}</div>
-                <div className="text-[11px] text-slate-600">Salary / Advance Slip</div>
+        {slip &&
+          (() => {
+            const person = getPerson(slip);
+            const b = slipBreakdown(slip);
+            const balance = balanceAfterSlip(slip);
+            const row = (label: string, value: string, strong = false) => (
+              <div
+                className={`flex justify-between gap-3 ${strong ? "font-bold text-slate-900" : ""}`}
+              >
+                <span className={strong ? "" : "text-slate-500"}>{label}</span>
+                <span className="font-mono tabular-nums text-right">{value}</span>
               </div>
-            </div>
-            <div className="space-y-1.5 text-xs tabular-nums">
-              <div className="flex justify-between"><span className="text-slate-500">Receipt</span><span className="font-mono">{String(slip.receipt_no || "")}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Employee</span><span className="font-semibold">{getPersonName(slip)}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Type</span><span className="capitalize">{String(slip.type || "salary")}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Paid On</span><span>{formatDate(String(slip.paid_on || ""))}</span></div>
-              <div className="flex justify-between pt-2 border-t border-slate-200 text-sm font-bold text-navy-900">
-                <span>Net Paid</span>
-                <span className="font-mono">{formatINR(Number(slip.amount || 0))}</span>
+            );
+            return (
+              <div className="print-card print-area border border-slate-300 rounded-xl p-5 bg-white text-slate-900 space-y-3">
+                {/* Letterhead */}
+                <div className="flex items-center gap-3 pb-3 border-b-2 border-slate-800">
+                  <img src={logoSrc} alt="" className="w-12 h-12 rounded-lg object-cover shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-display font-bold text-navy-900 leading-tight">
+                      {hi ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn}
+                    </div>
+                    <div className="text-[11px] text-slate-600 leading-snug">
+                      {hi ? ACADEMY_INFO.addressHi : ACADEMY_INFO.addressEn}
+                    </div>
+                    <div className="text-[11px] text-slate-600 tabular-nums">
+                      {hi ? "मोबाइल" : "Mobile"}: {ACADEMY_INFO.phone} · {ACADEMY_INFO.website}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-center text-sm font-bold tracking-wide">
+                  {slip.type === "advance"
+                    ? hi
+                      ? "अग्रिम पर्ची"
+                      : "ADVANCE SLIP"
+                    : hi
+                      ? "वेतन पर्ची"
+                      : "SALARY SLIP"}
+                </div>
+                <div className="space-y-1.5 text-xs tabular-nums">
+                  {row(hi ? "रसीद संख्या" : "Receipt No.", slip.receipt_no || "—")}
+                  {row(
+                    hi ? "कर्मचारी" : "Employee",
+                    person.detail ? `${person.name} (${person.detail})` : person.name
+                  )}
+                  {row(
+                    hi ? "महीना" : "Month",
+                    formatMonthLabel(slip.month, hi ? "hi" : "en")
+                  )}
+                  {row(
+                    hi ? "भुगतान तारीख़" : "Paid On",
+                    `${formatDate(slip.paid_on, hi ? "hi" : "en")} · ${methodLabel(slip.method)}`
+                  )}
+                </div>
+                {slip.type !== "advance" && b.gross !== null && (
+                  <div className="space-y-1.5 text-xs tabular-nums pt-2 border-t border-slate-200">
+                    {row(hi ? "मूल वेतन" : "Base Salary", formatINR(slip.base_amount))}
+                    {b.allowances.map((h) => (
+                      <React.Fragment key={`a-${h.head}`}>
+                        {row(h.head, `+${formatINR(h.amount)}`)}
+                      </React.Fragment>
+                    ))}
+                    {b.pureBonus > 0 &&
+                      row(hi ? "बोनस" : "Bonus", `+${formatINR(b.pureBonus)}`)}
+                    {row(hi ? "कुल देय" : "Gross Pay", formatINR(b.gross), true)}
+                    {b.deductions.map((h) => (
+                      <React.Fragment key={`d-${h.head}`}>
+                        {row(h.head, `−${formatINR(h.amount)}`)}
+                      </React.Fragment>
+                    ))}
+                    {b.pureDeduction > 0 &&
+                      row(
+                        hi ? "अन्य कटौती" : "Other Deduction",
+                        `−${formatINR(b.pureDeduction)}`
+                      )}
+                    {num(slip.absent_deduction) > 0 &&
+                      row(
+                        hi ? "अनुपस्थित कटौती" : "Absent Deduction",
+                        `−${formatINR(slip.absent_deduction)}`
+                      )}
+                    {num(slip.advance_recovery) > 0 &&
+                      row(
+                        hi ? "अग्रिम कटौती" : "Advance Recovery",
+                        `−${formatINR(slip.advance_recovery)}`
+                      )}
+                    {b.totalDed > 0 &&
+                      row(
+                        hi ? "कुल कटौती" : "Total Deductions",
+                        `−${formatINR(b.totalDed)}`,
+                        true
+                      )}
+                  </div>
+                )}
+                <div className="space-y-1.5 text-xs tabular-nums pt-2 border-t border-slate-200">
+                  <div className="flex justify-between text-sm font-bold text-navy-900">
+                    <span>
+                      {slip.type === "advance"
+                        ? hi
+                          ? "दिया गया अग्रिम"
+                          : "Advance Given"
+                        : hi
+                          ? "शुद्ध वेतन"
+                          : "Net Salary"}
+                    </span>
+                    <span className="font-mono">{formatINR(slip.amount)}</span>
+                  </div>
+                  {balance !== null &&
+                    row(hi ? "अग्रिम बाकी" : "Advance Balance", formatINR(balance))}
+                  {slip.note && row(hi ? "टिप्पणी" : "Note", slip.note)}
+                </div>
+                <div className="flex justify-between items-end pt-6 text-[11px] text-slate-600">
+                  <span>
+                    {hi ? "कर्मचारी हस्ताक्षर" : "Employee Signature"}
+                  </span>
+                  <span className="text-right">
+                    {hi ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn}
+                    <br />
+                    {hi ? "प्रबंधक हस्ताक्षर" : "Manager Signature"}
+                  </span>
+                </div>
               </div>
-            </div>
-          </div>
-        )}
+            );
+          })()}
       </Sheet>
       <NameConfirmSheet
         request={nameConfirm}

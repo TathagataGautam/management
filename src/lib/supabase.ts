@@ -20,5 +20,5 @@ export function getAuthRedirectUrl(): string {
   if (typeof window !== "undefined" && window.location.origin) {
     return `${window.location.origin}${window.location.pathname}`;
   }
-  return "https://manage.tathagatapsc.in/";
+  return "https://management.tathagatapsc.in/";
 }

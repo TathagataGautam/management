@@ -21,6 +21,7 @@ import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
 import {
   compressImage,
+  downloadBlob,
   downloadFile,
   formatDate,
   parseCSV,
@@ -54,6 +55,16 @@ import {
   useToast,
 } from "../components/ui/Primitives";
 import { UpiSettingsSection } from "./UpiSettingsSection";
+import { AdminMfa } from "../components/AdminMfa";
+import { buildXlsx, parseXlsx, rowsToSheet } from "../lib/xlsx";
+import { ACADEMY_INFO } from "../lib/utils";
+import {
+  AUTO_SMS_KEY,
+  isAndroidApp,
+  runPendingSms,
+  sendSmsOneTap,
+  sendSmsViaApp,
+} from "../lib/smsBridge";
 
 // Janmadin SMS template app_settings.birthday_sms_template me save hota
 // hai; Dashboard par button dabane par hi SMS queue me jata hai
@@ -65,11 +76,10 @@ const BIRTHDAY_PREVIEW_NAME = "आरव कुमार";
 
 // Auto SMS ki koi server (app_settings) setting code me nahi hai;
 // purane system me ye setting usi phone/browser me rehti thi, isliye
-// yahan bhi localStorage me hai. Dhyaan rahe: React code me abhi
-// AndroidSms bridge se SMS bhejne wala hissa kahin nahi hai, isliye
-// ye tick sirf is phone ki pasand save karta hai — pending SMS
-// bhejna abhi bhi app/queue par nirbhar hai.
-const AUTO_SMS_KEY = "tpa_auto_sms";
+// yahan bhi localStorage me hai (kunji smsBridge se aati hai).
+// Android app me pending SMS SIM se apne aap jate hain jab ye tick
+// chalu ho; browser me neeche ki suchi se ek tap me bheje ja sakte
+// hain.
 
 // Backup me code ki saari tables (restore ke FK kram me), lekin
 // sms_queue aur parent_links kabhi nahi — unme mobile number,
@@ -92,7 +102,10 @@ const BACKUP_TABLES = [
   "staff_attendance",
   "fees_payments",
   "fee_installments",
+  // Advance ledger staff_payments se pehle (advance_id ka FK)
+  "employee_advances",
   "staff_payments",
+  "payroll_heads",
   "library_settings",
   "library_members",
   "library_payments",
@@ -244,7 +257,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     if (!sub) return null;
     if (sub === "history") return "history";
     if (sub === "sms" && isManager) return "sms";
-    if (["backup", "rights", "brand", "birthday"].includes(sub) && isAdmin)
+    if (["backup", "rights", "brand", "birthday", "security"].includes(sub) && isAdmin)
       return sub;
     return null;
   };
@@ -311,6 +324,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
   const [smsLoading, setSmsLoading] = useState(false);
   const [smsError, setSmsError] = useState<string | null>(null);
   const [pendingSms, setPendingSms] = useState<SmsRow[]>([]);
+  const [sendingSmsId, setSendingSmsId] = useState<string | null>(null);
+  const inApp = isAndroidApp();
   const [pendingTotal, setPendingTotal] = useState(0);
   const [recentSms, setRecentSms] = useState<SmsRow[]>([]);
   const [parentLinks, setParentLinks] = useState<ParentLinkRow[]>([]);
@@ -491,6 +506,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     } catch {
       // storage band ho to bhi screen par sthiti dikhegi
     }
+    if (on && inApp) void runPendingSms();
     toast(
       hi
         ? on
@@ -502,6 +518,68 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
       { tone: "success" }
     );
   };
+
+  // Ek SMS haath se bhejna: app me SIM se, browser me ek tap par
+  // phone ka sandesh app khulta hai.
+  const sendSmsRow = async (row: SmsRow) => {
+    if (sendingSmsId) return;
+    setSendingSmsId(row.id);
+    try {
+      if (inApp) {
+        const outcome = await sendSmsViaApp(row, [row.status]);
+        toast(
+          outcome === "sent"
+            ? hi
+              ? "SMS भेज दिया गया है।"
+              : "The SMS has been sent."
+            : outcome === "failed"
+              ? hi
+                ? "SMS नहीं जा सका। कारण नीचे संदेश के साथ लिखा है।"
+                : "The SMS could not be sent. The reason is shown with the message below."
+              : outcome === "timeout"
+                ? hi
+                  ? "SMS का जवाब नहीं आया। कृपया कुछ देर बाद सूची फिर देखिए — दोबारा भेजने से पहले जाँच लीजिए कि संदेश गया तो नहीं।"
+                  : "No reply came back for this SMS. Please check the list again after a while before resending."
+                : hi
+                  ? "यह SMS किसी और जगह से भेजा जा रहा है।"
+                  : "This SMS is already being sent from somewhere else.",
+          { tone: outcome === "sent" ? "success" : "error" }
+        );
+      } else {
+        const ok = await sendSmsOneTap(row, [row.status]);
+        toast(
+          ok
+            ? hi
+              ? "संदेश ऐप खुल रहा है — वहाँ ‘भेजिए’ दबा दीजिए।"
+              : "Your messaging app is opening — please tap Send there."
+            : hi
+              ? "यह SMS किसी और जगह से भेजा जा रहा है।"
+              : "This SMS is already being sent from somewhere else.",
+          { tone: ok ? "success" : "error" }
+        );
+      }
+      await loadSms();
+    } catch (err) {
+      toast(
+        (hi ? "SMS नहीं भेजा जा सका: " : "The SMS could not be sent: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
+    } finally {
+      setSendingSmsId(null);
+    }
+  };
+
+  // App se SMS jaane par suchi apne aap taaza ho
+  useEffect(() => {
+    if (tab !== "sms" || !isManager) return;
+    const onChanged = () => {
+      void loadSms();
+    };
+    window.addEventListener("tpa:sms-queue-changed", onChanged);
+    return () =>
+      window.removeEventListener("tpa:sms-queue-changed", onChanged);
+  }, [tab, isManager, loadSms]);
 
   const smsSubjectName = (row: SmsRow): string => {
     if (row.student_id)
@@ -643,7 +721,42 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               ? " — एक SMS में जाएगा।"
               : " — fits in one SMS."}
           {row.error ? ` · ${row.error}` : ""}
+          {row.status === "sent" && row.sent_via
+            ? hi
+              ? row.sent_via === "app"
+                ? " · SIM से गया"
+                : " · एक बार दबाकर भेजा गया"
+              : row.sent_via === "app"
+                ? " · Sent from SIM"
+                : " · Sent with one tap"
+            : ""}
         </div>
+        {["pending", "sending", "failed"].includes(row.status) && (
+          <div className="mt-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={sendingSmsId === row.id}
+              onClick={() => sendSmsRow(row)}
+            >
+              {sendingSmsId === row.id
+                ? hi
+                  ? "भेज रहे हैं…"
+                  : "Sending…"
+                : row.status === "failed"
+                  ? hi
+                    ? "फिर भेजिए"
+                    : "Send again"
+                  : inApp
+                    ? hi
+                      ? "SIM से भेजिए"
+                      : "Send from SIM"
+                    : hi
+                      ? "एक बार दबाकर SMS भेजिए"
+                      : "Send SMS with one tap"}
+            </Button>
+          </div>
+        )}
       </div>
     );
   };
@@ -654,33 +767,47 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
   );
 
   // ---- Backup / Restore (sirf Admin) ----
+  // Saari table ek saath (JSON aur Excel dono isi se bante hain).
+  // Koi table na mile to adhuri prati nahi di jati.
+  const fetchAllBackupTables = async (): Promise<{
+    tablesObj: Record<string, Record<string, unknown>[]>;
+    counts: Record<string, number>;
+    total: number;
+  }> => {
+    const tablesObj: Record<string, Record<string, unknown>[]> = {};
+    const counts: Record<string, number> = {};
+    for (const tbl of BACKUP_TABLES) {
+      const rows: Record<string, unknown>[] = [];
+      for (let from = 0; ; from += EXPORT_PAGE) {
+        const { data, error } = await sb
+          .from(tbl)
+          .select("*")
+          .range(from, from + EXPORT_PAGE - 1);
+        if (error) {
+          throw new Error(
+            hi
+              ? `${tbl} की प्रति नहीं बन सकी: ${error.message} — अधूरी प्रति नहीं दी गई है।`
+              : `Could not copy ${tbl}: ${error.message} — no incomplete backup was given.`
+          );
+        }
+        rows.push(...((data as Record<string, unknown>[]) || []));
+        if (!data || data.length < EXPORT_PAGE) break;
+      }
+      tablesObj[tbl] = rows;
+      counts[tbl] = rows.length;
+    }
+    return {
+      tablesObj,
+      counts,
+      total: Object.values(counts).reduce((sum, n) => sum + n, 0),
+    };
+  };
+
   const exportFullJsonBackup = async () => {
     if (!isAdmin) return;
     setBusy(true);
     try {
-      const tablesObj: Record<string, unknown[]> = {};
-      const counts: Record<string, number> = {};
-      for (const tbl of BACKUP_TABLES) {
-        const rows: unknown[] = [];
-        for (let from = 0; ; from += EXPORT_PAGE) {
-          const { data, error } = await sb
-            .from(tbl)
-            .select("*")
-            .range(from, from + EXPORT_PAGE - 1);
-          if (error) {
-            throw new Error(
-              hi
-                ? `${tbl} की प्रति नहीं बन सकी: ${error.message} — अधूरी प्रति नहीं दी गई है।`
-                : `Could not copy ${tbl}: ${error.message} — no incomplete backup was given.`
-            );
-          }
-          rows.push(...((data as unknown[]) || []));
-          if (!data || data.length < EXPORT_PAGE) break;
-        }
-        tablesObj[tbl] = rows;
-        counts[tbl] = rows.length;
-      }
-      const total = Object.values(counts).reduce((s, n) => s + n, 0);
+      const { tablesObj, counts, total } = await fetchAllBackupTables();
       downloadFile(
         `tathagata-backup-${todayISO()}.json`,
         JSON.stringify(
@@ -700,6 +827,70 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         hi
           ? `पूरी प्रति डाउनलोड हो गई है — ${BACKUP_TABLES.length} तालिकाएँ, कुल ${total} रिकॉर्ड। SMS सूची और अभिभावक लिंक इसमें नहीं हैं।`
           : `Full backup downloaded — ${BACKUP_TABLES.length} tables, ${total} records in total. The SMS list and parent links are not included.`,
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "प्रति नहीं बन सकी। कृपया फिर प्रयास कीजिए।"
+            : "The backup could not be made. Please try again.",
+        { tone: "error" }
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Excel (xlsx) prati: pehli sheet saransh (tarikh + har table
+  // ke record ki ginti), phir har table ki alag sheet.
+  const exportFullXlsxBackup = async () => {
+    if (!isAdmin) return;
+    setBusy(true);
+    try {
+      const { tablesObj, counts, total } = await fetchAllBackupTables();
+      const now = new Date();
+      const summaryRows: Array<Array<string | number | null>> = [
+        [
+          hi
+            ? `${ACADEMY_INFO.nameHi} — पूरी प्रति (Excel)`
+            : `${ACADEMY_INFO.nameEn} — Full Backup (Excel)`,
+          null,
+        ],
+        [
+          hi ? "प्रति की तारीख़" : "Backup date",
+          `${formatDate(todayISO(), hi ? "hi" : "en")} ${now.toLocaleTimeString(hi ? "hi-IN" : "en-IN")}`,
+        ],
+        [hi ? "कुल तालिकाएँ" : "Total tables", BACKUP_TABLES.length],
+        [hi ? "कुल रिकॉर्ड" : "Total records", total],
+        [
+          hi ? "इसमें नहीं हैं" : "Not included",
+          hi
+            ? "SMS सूची और अभिभावक लिंक (मोबाइल नंबर और लिंक की जानकारी)"
+            : "SMS list and parent links (mobile numbers and link details)",
+        ],
+        [
+          hi ? "ध्यान दीजिए" : "Please note",
+          hi
+            ? "हर तालिका की अलग शीट है। json: से शुरू होने वाले खाने वैसे ही रहने दीजिए — पुनर्स्थापना में वे अपने आप सही हो जाते हैं।"
+            : "Each table has its own sheet. Leave cells starting with json: as they are — restore converts them back automatically.",
+        ],
+        [null, null],
+        [hi ? "तालिका" : "Table", hi ? "रिकॉर्ड" : "Records"],
+        ...BACKUP_TABLES.map(
+          (tbl) => [tbl, counts[tbl]] as Array<string | number | null>
+        ),
+      ];
+      const blob = buildXlsx([
+        { name: hi ? "सारांश" : "Summary", rows: summaryRows },
+        ...BACKUP_TABLES.map((tbl) => rowsToSheet(tbl, tablesObj[tbl])),
+      ]);
+      downloadBlob(`tathagata-backup-${todayISO()}.xlsx`, blob);
+      toast(
+        hi
+          ? `Excel प्रति डाउनलोड हो गई है — ${BACKUP_TABLES.length} तालिकाएँ, कुल ${total} रिकॉर्ड। पहली शीट में तारीख़ और गिनती है।`
+          : `Excel backup downloaded — ${BACKUP_TABLES.length} tables, ${total} records in total. The first sheet has the date and counts.`,
         { tone: "success" }
       );
     } catch (err) {
@@ -745,8 +936,40 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     if (!isAdmin) return;
     setRestoreStep(0);
     setRestoreFailures([]);
-    const text = await file.text();
     try {
+      if (file.name.toLowerCase().endsWith(".xlsx")) {
+        const sheets = await parseXlsx(file);
+        const tables: Record<string, Record<string, unknown>[]> = {};
+        const counts: Array<{ table: string; count: number }> = [];
+        const skipped: string[] = [];
+        for (const sheet of sheets) {
+          if (BACKUP_TABLES.includes(sheet.name)) {
+            tables[sheet.name] = sheet.rows;
+            counts.push({ table: sheet.name, count: sheet.rows.length });
+          } else {
+            // Saransh wali pehli sheet aur ajnabi sheet chhod dijiye
+            skipped.push(sheet.name);
+          }
+        }
+        if (counts.length === 0)
+          throw new Error(
+            hi
+              ? "इस Excel फ़ाइल में पुनर्स्थापित करने योग्य कोई तालिका नहीं है।"
+              : "This Excel file has no table that can be restored."
+          );
+        counts.sort(
+          (a, b) =>
+            BACKUP_TABLES.indexOf(a.table) - BACKUP_TABLES.indexOf(b.table)
+        );
+        setImportPreview({
+          table: "__full_xlsx__",
+          rows: [{ raw: tables }],
+          counts,
+          skipped,
+        });
+        return;
+      }
+      const text = await file.text();
       if (file.name.toLowerCase().endsWith(".json")) {
         const parsed = JSON.parse(text) as {
           tables?: Record<string, Record<string, unknown>[]>;
@@ -828,7 +1051,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         table: string;
         rows: Record<string, unknown>[];
       }> =
-        importPreview.table === "__full_json__"
+        importPreview.table === "__full_json__" ||
+          importPreview.table === "__full_xlsx__"
           ? importPreview.counts.map(({ table }) => ({
               table,
               rows:
@@ -1315,6 +1539,14 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 },
               ]
             : []),
+          ...(isAdmin
+            ? [
+                {
+                  id: "security",
+                  label: hi ? "सुरक्षा (2FA)" : "Security (2FA)",
+                },
+              ]
+            : []),
           {
             id: "history",
             label: hi ? "गतिविधि विवरण" : "Activity Log",
@@ -1330,25 +1562,42 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               title={hi ? "पूरी प्रति डाउनलोड कीजिए" : "Download Full Backup"}
               subtitle={
                 hi
-                  ? `सभी ${BACKUP_TABLES.length} तालिकाओं की एक JSON फ़ाइल। SMS सूची और अभिभावक लिंक इसमें नहीं आते। यह सुविधा केवल एडमिन के लिए है।`
-                  : `One JSON file with all ${BACKUP_TABLES.length} tables. The SMS list and parent links are not included. This is for the Admin only.`
+                  ? `सभी ${BACKUP_TABLES.length} तालिकाओं की एक फ़ाइल — JSON या Excel। Excel में पहली शीट पर तारीख़ और गिनती, फिर हर तालिका की अलग शीट। SMS सूची और अभिभावक लिंक इसमें नहीं आते। यह सुविधा केवल एडमिन के लिए है।`
+                  : `One file with all ${BACKUP_TABLES.length} tables — JSON or Excel. In Excel the first sheet has the date and counts, then each table has its own sheet. The SMS list and parent links are not included. This is for the Admin only.`
               }
             />
             <div className="space-y-4">
-              <Button
-                disabled={busy}
-                onClick={exportFullJsonBackup}
-                className="w-full sm:w-auto"
-              >
-                <Download size={15} />{" "}
-                {busy
-                  ? hi
-                    ? "प्रति बन रही है…"
-                    : "Preparing backup…"
-                  : hi
-                    ? "पूरी JSON प्रति डाउनलोड कीजिए"
-                    : "Download Full JSON Backup"}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  disabled={busy}
+                  onClick={exportFullJsonBackup}
+                  className="w-full sm:w-auto"
+                >
+                  <Download size={15} />{" "}
+                  {busy
+                    ? hi
+                      ? "प्रति बन रही है…"
+                      : "Preparing backup…"
+                    : hi
+                      ? "पूरी JSON प्रति डाउनलोड कीजिए"
+                      : "Download Full JSON Backup"}
+                </Button>
+                <Button
+                  disabled={busy}
+                  variant="secondary"
+                  onClick={exportFullXlsxBackup}
+                  className="w-full sm:w-auto"
+                >
+                  <Download size={15} />{" "}
+                  {busy
+                    ? hi
+                      ? "प्रति बन रही है…"
+                      : "Preparing backup…"
+                    : hi
+                      ? "पूरी Excel प्रति डाउनलोड कीजिए"
+                      : "Download Full Excel Backup"}
+                </Button>
+              </div>
               <div className="pt-3 border-t border-slate-100 dark:border-[#1A2940]">
                 <div className="text-xs font-medium text-slate-500 mb-2.5">
                   {hi
@@ -1382,8 +1631,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               title={hi ? "प्रति से पुनर्स्थापना कीजिए" : "Restore from Backup"}
               subtitle={
                 hi
-                  ? "JSON प्रति या CSV फ़ाइल चुनिए। पहले विवरण दिखेगा, फिर दो बार पुष्टि करने पर ही रिकॉर्ड रखे जाएँगे।"
-                  : "Choose a JSON backup or CSV file. You will see the details first, and records are put back only after you confirm twice."
+                  ? "JSON, Excel (xlsx) प्रति या CSV फ़ाइल चुनिए। पहले विवरण दिखेगा, फिर दो बार पुष्टि करने पर ही रिकॉर्ड रखे जाएँगे।"
+                  : "Choose a JSON or Excel (xlsx) backup, or a CSV file. You will see the details first, and records are put back only after you confirm twice."
               }
             />
             <div className="space-y-3.5">
@@ -1412,8 +1661,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 />
                 <span className="text-sm font-medium text-slate-800 dark:text-slate-100">
                   {hi
-                    ? ".json या .csv प्रति फ़ाइल चुनिए"
-                    : "Choose a .json or .csv backup file"}
+                    ? ".json, .xlsx या .csv प्रति फ़ाइल चुनिए"
+                    : "Choose a .json, .xlsx or .csv backup file"}
                 </span>
                 <span className="text-xs text-slate-500 mt-0.5">
                   {hi
@@ -1422,7 +1671,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 </span>
                 <input
                   type="file"
-                  accept=".json,.csv"
+                  accept=".json,.xlsx,.csv"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
@@ -1534,6 +1783,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         </div>
       )}
 
+      {tab === "security" && isAdmin && <AdminMfa />}
+
       {tab === "sms" && isManager && (
         <div className="space-y-4">
           <Card>
@@ -1584,6 +1835,15 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                     : "Off"}
               </StatusText>
             </label>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
+              {inApp
+                ? hi
+                  ? "आप ऐप में हैं — बाकी SMS इस फ़ोन के SIM से अपने आप जाएँगे, जब ऊपर वाला विकल्प चालू हो।"
+                  : "You are in the app — pending SMS will go automatically from this phone's SIM while the option above is on."
+                : hi
+                  ? "आप ब्राउज़र में हैं — ऐप खोलने पर बाकी SMS SIM से अपने आप जाएँगे। यहाँ नीचे की सूची से एक बार दबाकर भी SMS भेज सकते हैं; वहाँ संदेश ऐप खुलेगा और ‘भेजिए’ दबाना होगा।"
+                  : "You are in the browser — pending SMS will go automatically from the SIM when you open the app. Here you can also send from the list below with one tap; your messaging app will open and you will tap Send there."}
+            </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
               {hi
                 ? `एक SMS में ${SMS_CHAR_LIMIT} अक्षर आते हैं। इससे लंबा संदेश दो या अधिक SMS में जाता है, इसलिए हर संदेश के नीचे अक्षर और SMS की संख्या लिखी है।`

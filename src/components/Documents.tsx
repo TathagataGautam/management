@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
+import { shareText } from "../lib/smsBridge";
+import { useI18n } from "../lib/i18n";
 import {
   Award,
   Download,
@@ -12,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
+import { usePhotoUrl } from "../lib/photo";
 import type { Batch, Student } from "../lib/types";
 import {
   ACADEMY_INFO,
@@ -246,11 +249,15 @@ export const StudentDocumentSheet: React.FC<{
   onClose: () => void;
 }> = ({ student: s, batch, logoSrc, initialType, onClose }) => {
   const { toast } = useToast();
+  const { lang } = useI18n();
+  const hi = lang === "hi";
   const docRef = useRef<HTMLDivElement>(null);
   const [type, setType] = useState<StudentDocType>(initialType);
   const [certType, setCertType] = useState<CertType>("merit");
   const [certReason, setCertReason] = useState("");
   const [certDate, setCertDate] = useState(todayISO());
+  // फ़ोटो private bucket में है — signed URL से आएगी (ID/पत्र में वही)
+  const photoSrc = usePhotoUrl(s?.photo_url);
 
   /* परीक्षा प्रवेश-पत्र */
   const [admitSources, setAdmitSources] = useState<AdmitSource[]>([]);
@@ -297,7 +304,7 @@ export const StudentDocumentSheet: React.FC<{
     if (admitLoadedFor.current === s.id) return;
     admitLoadedFor.current = s.id;
     if (!s.batch_id) {
-      setAdmitMsg("विद्यार्थी का बैच दर्ज नहीं है — विषय और तारीख़ हाथ से भरिए।");
+      setAdmitMsg(hi ? "विद्यार्थी का बैच दर्ज नहीं है — विषय और तारीख़ हाथ से भरिए।" : "The student has no batch recorded — please fill in the subjects and dates by hand.");
       return;
     }
     let cancelled = false;
@@ -367,13 +374,15 @@ export const StudentDocumentSheet: React.FC<{
         setAdmitMsg("");
       } else {
         setAdmitMsg(
-          "इस बैच का तिथि-पत्रक या टेस्ट दर्ज नहीं मिला — विषय, तारीख़ और समय हाथ से भरिए।"
+          hi
+            ? "इस बैच का तिथि-पत्रक या टेस्ट दर्ज नहीं मिला — विषय, तारीख़ और समय हाथ से भरिए।"
+            : "No date sheet or test was found for this batch — please fill in the subjects, dates and times by hand."
         );
       }
     })().catch(() => {
       if (cancelled) return;
       setAdmitLoading(false);
-      setAdmitMsg("तिथि-पत्रक नहीं आ सका — विषय, तारीख़ और समय हाथ से भरिए।");
+      setAdmitMsg(hi ? "तिथि-पत्रक नहीं आ सका — विषय, तारीख़ और समय हाथ से भरिए।" : "The date sheet could not be loaded — please fill in the subjects, dates and times by hand.");
     });
     return () => {
       cancelled = true;
@@ -394,7 +403,7 @@ export const StudentDocumentSheet: React.FC<{
   const validAdmitRows = admitRows.filter((r) => r.subject.trim());
   const admitReady = (): boolean => {
     if (type !== "admit" || validAdmitRows.length > 0) return true;
-    toast("पहले कम से कम एक विषय जोड़िए, फिर प्रवेश-पत्र छापिए या भेजिए।", {
+    toast(hi ? "पहले कम से कम एक विषय जोड़िए, फिर प्रवेश-पत्र छापिए या भेजिए।" : "Please add at least one subject before printing or sending the admit card.", {
       tone: "error",
     });
     return false;
@@ -495,7 +504,7 @@ export const StudentDocumentSheet: React.FC<{
     if (!admitReady()) return;
     const w = window.open("", "_blank");
     if (!w) {
-      toast("छपाई का पन्ना नहीं खुल सका — डाउनलोड कीजिए, फिर वहाँ से छापिए।", {
+      toast(hi ? "छपाई का पन्ना नहीं खुल सका — डाउनलोड कीजिए, फिर वहाँ से छापिए।" : "The print page could not be opened — please download the document and print it from there.", {
         tone: "error",
       });
       return;
@@ -529,18 +538,16 @@ export const StudentDocumentSheet: React.FC<{
     if (!admitReady()) return;
     const text = docText();
     try {
-      if (navigator.share) {
-        await navigator.share({ title: `${title} — ${s.name}`, text });
-        return;
-      }
+      // App ke andar AndroidSms.shareText, browser me navigator.share
+      if (await shareText(`${title} — ${s.name}\n${text}`)) return;
       throw new Error("share unavailable");
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") return;
       try {
         await navigator.clipboard.writeText(text);
-        toast("दस्तावेज़ की प्रति बन गई — जहाँ चाहें चिपका दीजिए।", { tone: "success" });
+        toast(hi ? "दस्तावेज़ की प्रति बन गई है — जहाँ चाहें चिपका दीजिए।" : "The document has been copied — paste it wherever you like.", { tone: "success" });
       } catch {
-        toast("साझा नहीं हो सका — WhatsApp पर भेजिए या डाउनलोड कीजिए।", {
+        toast(hi ? "साझा नहीं हो सका — WhatsApp पर भेजिए या डाउनलोड कीजिए।" : "Sharing did not work — please send it on WhatsApp or download it.", {
           tone: "error",
         });
       }
@@ -576,19 +583,19 @@ export const StudentDocumentSheet: React.FC<{
       footer={
         <>
           <Button variant="secondary" size="sm" onClick={onClose}>
-            बंद कीजिए
+            {hi ? "बंद कीजिए" : "Close"}
           </Button>
           <Button size="sm" onClick={printDoc}>
-            <Printer size={13} /> छापिए
+            <Printer size={13} /> {hi ? "छापिए" : "Print"}
           </Button>
           <Button variant="secondary" size="sm" onClick={shareDoc}>
-            <Share2 size={13} /> साझा कीजिए
+            <Share2 size={13} /> {hi ? "साझा कीजिए" : "Share"}
           </Button>
           <Button variant="secondary" size="sm" onClick={whatsappDoc}>
-            <MessageCircle size={13} /> WhatsApp पर भेजिए
+            <MessageCircle size={13} /> {hi ? "WhatsApp पर भेजिए" : "Send on WhatsApp"}
           </Button>
           <Button variant="secondary" size="sm" onClick={downloadDoc}>
-            <Download size={13} /> डाउनलोड कीजिए
+            <Download size={13} /> {hi ? "डाउनलोड कीजिए" : "Download"}
           </Button>
         </>
       }
@@ -602,34 +609,34 @@ export const StudentDocumentSheet: React.FC<{
           variant={type === "letter" ? "primary" : "secondary"}
           onClick={() => setType("letter")}
         >
-          <FileText size={13} /> प्रवेश पत्र
+          <FileText size={13} /> {hi ? "प्रवेश पत्र" : "Admission letter"}
         </Button>
         <Button
           size="sm"
           variant={type === "certificate" ? "primary" : "secondary"}
           onClick={() => setType("certificate")}
         >
-          <Award size={13} /> प्रमाण-पत्र
+          <Award size={13} /> {hi ? "प्रमाण-पत्र" : "Certificate"}
         </Button>
         <Button
           size="sm"
           variant={type === "admit" ? "primary" : "secondary"}
           onClick={() => setType("admit")}
         >
-          <Ticket size={13} /> परीक्षा प्रवेश-पत्र
+          <Ticket size={13} /> {hi ? "परीक्षा प्रवेश-पत्र" : "Exam admit card"}
         </Button>
         <Button
           size="sm"
           variant={type === "id" ? "primary" : "secondary"}
           onClick={() => setType("id")}
         >
-          <IdCard size={13} /> पहचान-पत्र
+          <IdCard size={13} /> {hi ? "पहचान-पत्र" : "ID card"}
         </Button>
       </div>
 
       {type === "certificate" && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
-          <Field label="प्रमाण-पत्र का प्रकार">
+          <Field label={hi ? "प्रमाण-पत्र का प्रकार" : "Certificate type"}>
             <Select
               value={certType}
               onChange={(e) => setCertType(e.target.value as CertType)}
@@ -641,14 +648,14 @@ export const StudentDocumentSheet: React.FC<{
               ))}
             </Select>
           </Field>
-          <Field label="कारण (चाहें तो)">
+          <Field label={hi ? "कारण (चाहें तो)" : "Reason (optional)"}>
             <Input
               value={certReason}
               onChange={(e) => setCertReason(e.target.value)}
-              placeholder="जैसे टेस्ट में प्रथम स्थान"
+              placeholder={hi ? "जैसे टेस्ट में प्रथम स्थान" : "e.g. First place in the test"}
             />
           </Field>
-          <Field label="तारीख़">
+          <Field label={hi ? "तारीख़" : "Date"}>
             <Input
               type="date"
               value={certDate}
@@ -661,7 +668,7 @@ export const StudentDocumentSheet: React.FC<{
       {type === "admit" && (
         <div className="space-y-3 mb-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="तिथि-पत्रक / टेस्ट चुनिए">
+            <Field label={hi ? "तिथि-पत्रक / टेस्ट चुनिए" : "Choose date sheet / test"}>
               <Select
                 value={admitSourceId}
                 onChange={(e) => {
@@ -670,25 +677,25 @@ export const StudentDocumentSheet: React.FC<{
                   else setAdmitSourceId("manual");
                 }}
               >
-                <option value="manual">हाथ से भरिए</option>
+                <option value="manual">{hi ? "हाथ से भरिए" : "Fill in by hand"}</option>
                 {admitSources.map((src) => (
                   <option key={src.id} value={src.id}>
-                    {src.kind === "sheet" ? "तिथि-पत्रक" : "टेस्ट"}: {src.title}
+                    {src.kind === "sheet" ? (hi ? "तिथि-पत्रक" : "Date sheet") : hi ? "टेस्ट" : "Test"}: {src.title}
                   </option>
                 ))}
               </Select>
             </Field>
-            <Field label="परीक्षा का नाम">
+            <Field label={hi ? "परीक्षा का नाम" : "Exam name"}>
               <Input
                 value={admitTitle}
                 onChange={(e) => setAdmitTitle(e.target.value)}
-                placeholder="जैसे मासिक टेस्ट — दिसंबर"
+                placeholder={hi ? "जैसे मासिक टेस्ट — दिसंबर" : "e.g. Monthly test — December"}
               />
             </Field>
           </div>
 
           {admitLoading && (
-            <p className="text-sm text-slate-500">तिथि-पत्रक आ रहा है…</p>
+            <p className="text-sm text-slate-500">{hi ? "तिथि-पत्रक आ रहा है…" : "Loading the date sheet…"}</p>
           )}
           {!admitLoading && admitMsg && (
             <p className="text-sm text-amber-700 dark:text-amber-400">{admitMsg}</p>
@@ -700,7 +707,7 @@ export const StudentDocumentSheet: React.FC<{
                 key={i}
                 className="grid grid-cols-2 sm:grid-cols-[1fr_150px_120px_120px_auto] gap-2 items-end"
               >
-                <Field label={i === 0 ? "विषय" : ""}>
+                <Field label={i === 0 ? (hi ? "विषय" : "Subject") : ""}>
                   <Input
                     value={row.subject}
                     onChange={(e) =>
@@ -710,10 +717,10 @@ export const StudentDocumentSheet: React.FC<{
                         )
                       )
                     }
-                    placeholder="विषय"
+                    placeholder={hi ? "विषय" : "Subject"}
                   />
                 </Field>
-                <Field label={i === 0 ? "तारीख़" : ""}>
+                <Field label={i === 0 ? (hi ? "तारीख़" : "Date") : ""}>
                   <Input
                     type="date"
                     value={row.date}
@@ -726,7 +733,7 @@ export const StudentDocumentSheet: React.FC<{
                     }
                   />
                 </Field>
-                <Field label={i === 0 ? "शुरू समय" : ""}>
+                <Field label={i === 0 ? (hi ? "शुरू समय" : "Start time") : ""}>
                   <Input
                     type="time"
                     value={row.start_time}
@@ -739,7 +746,7 @@ export const StudentDocumentSheet: React.FC<{
                     }
                   />
                 </Field>
-                <Field label={i === 0 ? "समाप्ति समय" : ""}>
+                <Field label={i === 0 ? (hi ? "समाप्ति समय" : "End time") : ""}>
                   <Input
                     type="time"
                     value={row.end_time}
@@ -755,7 +762,7 @@ export const StudentDocumentSheet: React.FC<{
                 <Button
                   variant="ghost"
                   size="sm"
-                  aria-label="पंक्ति हटाइए"
+                  aria-label={hi ? "पंक्ति हटाइए" : "Remove row"}
                   disabled={admitRows.length <= 1}
                   onClick={() =>
                     setAdmitRows((rows) => rows.filter((_, j) => j !== i))
@@ -773,15 +780,15 @@ export const StudentDocumentSheet: React.FC<{
               size="sm"
               onClick={() => setAdmitRows((rows) => [...rows, emptyAdmitRow()])}
             >
-              <Plus size={13} /> विषय जोड़िए
+              <Plus size={13} /> {hi ? "विषय जोड़िए" : "Add subject"}
             </Button>
           </div>
 
-          <Field label="विशेष सूचना (चाहें तो)">
+          <Field label={hi ? "विशेष सूचना (चाहें तो)" : "Special note (optional)"}>
             <Input
               value={admitNote}
               onChange={(e) => setAdmitNote(e.target.value)}
-              placeholder="जैसे परीक्षा अकादमी परिसर में ही होगी"
+              placeholder={hi ? "जैसे परीक्षा अकादमी परिसर में ही होगी" : "e.g. The exam will be held at the academy"}
             />
           </Field>
         </div>
@@ -801,7 +808,7 @@ export const StudentDocumentSheet: React.FC<{
                 <Rows rows={letterRows} />
               </div>
               <div className="lh-photo">
-                {s.photo_url ? <img src={absUrl(s.photo_url)} alt="" /> : "फ़ोटो"}
+                {photoSrc ? <img src={photoSrc} alt="" /> : "फ़ोटो"}
               </div>
             </div>
             <h3 style={{ margin: "14px 0 2px", color: "#14532d" }}>नियम और शर्तें</h3>
@@ -858,7 +865,7 @@ export const StudentDocumentSheet: React.FC<{
                 />
               </div>
               <div className="lh-photo">
-                {s.photo_url ? <img src={absUrl(s.photo_url)} alt="" /> : "फ़ोटो"}
+                {photoSrc ? <img src={photoSrc} alt="" /> : "फ़ोटो"}
               </div>
             </div>
 
@@ -915,7 +922,7 @@ export const StudentDocumentSheet: React.FC<{
           <div className="id-box">
             <div className="lh-center lh-muted">रामानुजगंज · विद्यार्थी पहचान-पत्र</div>
             <div className="id-photo" style={{ marginTop: 10 }}>
-              {s.photo_url ? <img src={absUrl(s.photo_url)} alt="" /> : "फ़ोटो"}
+              {photoSrc ? <img src={photoSrc} alt="" /> : "फ़ोटो"}
             </div>
             <Rows
               rows={[

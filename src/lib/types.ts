@@ -230,6 +230,57 @@ export interface BookIssue {
   deleted_at?: string | null;
 }
 
+// Vetan ki mad (head): bhatta (allowance) ya katauti (deduction).
+// staff_payments.heads (jsonb) me yahi suchi save hoti hai.
+export interface SalaryHead {
+  head: string;
+  amount: number;
+  kind: "allowance" | "deduction";
+}
+
+// staff_payments — sirf Admin (RLS). amount = haath me di gayi
+// shudh rakam. bonus/deduction khano me heads ka kul bhi juda
+// hota hai, taaki purana baki-hisab (employee_view) sahi rahe;
+// slip par shudh bonus/katauti heads ghata kar dikhaya jata hai.
+export interface StaffPayment {
+  id: string;
+  teacher_id?: string | null;
+  staff_id?: string | null;
+  month: string;
+  type: "salary" | "advance" | string;
+  amount: number;
+  base_amount?: number | null;
+  bonus?: number | null;
+  deduction?: number | null;
+  absent_deduction?: number | null;
+  advance_recovery?: number | null;
+  advance_id?: string | null;
+  advance_ledger_id?: string | null;
+  heads?: SalaryHead[] | null;
+  paid_on: string;
+  method: string;
+  receipt_no?: string | null;
+  note?: string | null;
+  paid_by?: string | null;
+  deleted_at?: string | null;
+  created_at?: string;
+}
+
+// employee_advances — advance/loan ledger, sirf Admin (RLS).
+// Baki = amount − us advance par hui kul advance_recovery.
+export interface EmployeeAdvance {
+  id: string;
+  teacher_id?: string | null;
+  staff_id?: string | null;
+  amount: number;
+  given_on: string;
+  monthly_recovery?: number | null;
+  method?: string | null;
+  note?: string | null;
+  deleted_at?: string | null;
+  created_at?: string;
+}
+
 export interface Session {
   id: string;
   name: string;

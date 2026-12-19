@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ShieldCheck,
   Mail,
@@ -18,7 +18,7 @@ import { ACADEMY_INFO } from "../lib/utils";
 import { useI18n } from "../lib/i18n";
 import { Button, Field, Input } from "./ui/Primitives";
 
-type Mode = "login" | "signup" | "forgot" | "resend" | "reset";
+type Mode = "login" | "signup" | "forgot" | "resend" | "reset" | "mfa";
 
 export const AuthView: React.FC<{
   initialMode?: Mode;
@@ -26,14 +26,52 @@ export const AuthView: React.FC<{
   onSuccess: () => void;
 }> = ({ initialMode = "login", pendingNotice, onSuccess }) => {
   const { lang, toggleLang, t } = useI18n();
+  const hi = lang === "hi";
   const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [showPwd, setShowPwd] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // 2FA chalu khate par password ke baad code manga jata hai.
+  // currentLevel aal1 + nextLevel aal2 = code abhi baki hai.
+  // MFA band khate par ye false deta hai, login aage badhta hai.
+  const mfaChallengeNeeded = async (): Promise<boolean> => {
+    try {
+      const { data: aal, error: aalErr } =
+        await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aalErr || !aal) return false;
+      if (aal.currentLevel !== "aal1" || aal.nextLevel !== "aal2")
+        return false;
+      const { data: factors, error: fErr } = await sb.auth.mfa.listFactors();
+      if (fErr) return false;
+      const factor = (factors?.totp || []).find(
+        (f) => f.status === "verified"
+      );
+      if (!factor) return false;
+      setMfaFactorId(factor.id);
+      setMfaCode("");
+      setMode("mfa");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // Session pehle se hai par code baki hai (App yahan bhejta hai)
+  useEffect(() => {
+    if (initialMode === "mfa") {
+      mfaChallengeNeeded().then((needed) => {
+        if (!needed) onSuccess();
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialMode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,10 +87,30 @@ export const AuthView: React.FC<{
           password,
         });
         if (err) throw err;
+        // 2FA chalu ho to pehle code, phir andar
+        if (await mfaChallengeNeeded()) return;
+        onSuccess();
+      } else if (mode === "mfa") {
+        if (!mfaFactorId) {
+          throw new Error(
+            hi
+              ? "कोड की जानकारी नहीं मिली। कृपया फिर लॉगिन कीजिए।"
+              : "Code details were not found. Please sign in again."
+          );
+        }
+        const { data: challenge, error: chErr } =
+          await sb.auth.mfa.challenge({ factorId: mfaFactorId });
+        if (chErr) throw chErr;
+        const { error: err } = await sb.auth.mfa.verify({
+          factorId: mfaFactorId,
+          challengeId: challenge.id,
+          code: mfaCode.trim(),
+        });
+        if (err) throw err;
         onSuccess();
       } else if (mode === "signup") {
         if (password.length < 6) {
-          throw new Error("Password must be at least 6 characters.");
+          throw new Error(hi ? "पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।" : "Password must be at least 6 characters.");
         }
         const { error: err } = await sb.auth.signUp({
           email: email.trim(),
@@ -61,7 +119,9 @@ export const AuthView: React.FC<{
         });
         if (err) throw err;
         setNotice(
-          "Account created. If confirmation email is enabled, verify your inbox before signing in. The Admin links your registered email automatically."
+          hi
+            ? "खाता बन गया है। यदि पुष्टि ईमेल चालू है, तो साइन इन से पहले अपने ईमेल में पुष्टि कर लीजिए। आपका पंजीकृत ईमेल Admin अपने आप जोड़ देगा।"
+            : "Account created. If confirmation email is enabled, verify your inbox before signing in. The Admin links your registered email automatically."
         );
       } else if (mode === "forgot") {
         const { error: err } = await sb.auth.resetPasswordForEmail(
@@ -70,7 +130,9 @@ export const AuthView: React.FC<{
         );
         if (err) throw err;
         setNotice(
-          "If this email exists in the system, a password reset link has been sent. Please check your spam folder as well."
+          hi
+            ? "यदि यह ईमेल तंत्र में है, तो पासवर्ड बदलने का लिंक भेज दिया गया है। कृपया स्पैम फ़ोल्डर भी देख लीजिए।"
+            : "If this email exists in the system, a password reset link has been sent. Please check your spam folder as well."
         );
       } else if (mode === "resend") {
         const { error: err } = await sb.auth.resend({
@@ -80,24 +142,28 @@ export const AuthView: React.FC<{
         });
         if (err) throw err;
         setNotice(
-          "Confirmation link sent again. Please check your inbox and spam folder."
+          hi
+            ? "पुष्टि लिंक फिर भेज दिया गया है। कृपया अपना ईमेल और स्पैम फ़ोल्डर देख लीजिए।"
+            : "Confirmation link sent again. Please check your inbox and spam folder."
         );
       } else if (mode === "reset") {
         if (newPassword.length < 6) {
-          throw new Error("New password must be at least 6 characters.");
+          throw new Error(hi ? "नया पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।" : "New password must be at least 6 characters.");
         }
         const { error: err } = await sb.auth.updateUser({
           password: newPassword,
         });
         if (err) throw err;
-        setNotice("Password updated successfully.");
+        setNotice(hi ? "पासवर्ड बदल दिया गया है।" : "Password updated successfully.");
         onSuccess();
       }
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : `Request failed. Please try again or contact ${ACADEMY_INFO.phone}.`
+          : hi
+            ? `अनुरोध पूरा नहीं हो सका। कृपया फिर प्रयास कीजिए या ${ACADEMY_INFO.phone} पर संपर्क कीजिए।`
+            : `Request failed. Please try again or contact ${ACADEMY_INFO.phone}.`
       );
     } finally {
       setLoading(false);
@@ -106,18 +172,30 @@ export const AuthView: React.FC<{
 
   const titleMap: Record<Mode, string> = {
     login: t("signInTitle"),
-    signup: "Create Staff Account",
-    forgot: "Reset your password",
-    resend: "Resend verification link",
-    reset: "Set a new password",
+    signup: hi ? "स्टाफ खाता बनाइए" : "Create Staff Account",
+    forgot: hi ? "पासवर्ड बदलिए" : "Reset your password",
+    resend: hi ? "पुष्टि लिंक फिर भेजिए" : "Resend verification link",
+    reset: hi ? "नया पासवर्ड रखिए" : "Set a new password",
+    mfa: hi ? "दो-चरणीय सुरक्षा कोड" : "Two-step security code",
   };
 
   const subMap: Record<Mode, string> = {
     login: t("signInSub"),
-    signup: "Use the exact email address registered by the Academy Admin.",
-    forgot: "We will email you a secure link to reset your password.",
-    resend: "Enter your signup email to receive a new confirmation link.",
-    reset: "Choose a strong new password for your account.",
+    signup: hi
+      ? "वही ईमेल पता डालिए जो अकादमी Admin ने पंजीकृत किया है।"
+      : "Use the exact email address registered by the Academy Admin.",
+    forgot: hi
+      ? "पासवर्ड बदलने का सुरक्षित लिंक आपके ईमेल पर भेजा जाएगा।"
+      : "We will email you a secure link to reset your password.",
+    resend: hi
+      ? "नया पुष्टि लिंक पाने के लिए अपना पंजीकृत ईमेल डालिए।"
+      : "Enter your signup email to receive a new confirmation link.",
+    reset: hi
+      ? "अपने खाते के लिए मज़बूत नया पासवर्ड चुनिए।"
+      : "Choose a strong new password for your account.",
+    mfa: hi
+      ? "Authenticator ऐप में दिख रहा 6 अंकों का कोड डालिए।"
+      : "Enter the 6-digit code shown in your authenticator app.",
   };
 
   return (
@@ -136,7 +214,7 @@ export const AuthView: React.FC<{
         <div className="relative flex items-center gap-3.5">
           <img
             src={ACADEMY_INFO.defaultLogo}
-            alt="Tathagata PSC Academy Logo"
+            alt={hi ? "तथागत PSC अकादमी का चिह्न" : "Tathagata PSC Academy Logo"}
             className="w-12 h-12 rounded-xl object-cover ring-2 ring-gold-500/50 bg-white shrink-0"
           />
           <div>
@@ -149,24 +227,28 @@ export const AuthView: React.FC<{
 
         <div className="relative my-8 lg:my-0 max-w-md">
           <h1 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-white leading-tight [text-wrap:balance]">
-            Structured administration for modern coaching &amp; library operations.
+            {hi
+              ? "कोचिंग और लाइब्रेरी का व्यवस्थित प्रबंधन।"
+              : "Structured administration for modern coaching & library operations."}
           </h1>
           <p className="mt-4 text-sm text-slate-300 leading-relaxed">
-            Manage admissions, batch attendance, fee receipts, library seating, exams, payroll, and institutional accounts from one fast workspace built for desktop and mobile.
+            {hi
+              ? "प्रवेश, बैच उपस्थिति, फीस रसीद, लाइब्रेरी सीट, परीक्षा, वेतन और हिसाब — सब एक ही तेज़ जगह से, कंप्यूटर और मोबाइल दोनों पर।"
+              : "Manage admissions, batch attendance, fee receipts, library seating, exams, payroll, and institutional accounts from one fast workspace built for desktop and mobile."}
           </p>
 
           <div className="mt-7 grid grid-cols-3 gap-4 pt-6 border-t border-white/10">
             <div>
               <div className="font-display text-lg font-bold text-gold-400 tabular-nums">49</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">Live tables</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">{hi ? "चालू तालिकाएँ" : "Live tables"}</div>
             </div>
             <div>
               <div className="font-display text-lg font-bold text-gold-400">EN / HI</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">Bilingual UI</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">{hi ? "दो भाषाएँ" : "Bilingual UI"}</div>
             </div>
             <div>
               <div className="font-display text-lg font-bold text-gold-400">RLS</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">Role secured</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">{hi ? "भूमिका सुरक्षित" : "Role secured"}</div>
             </div>
           </div>
         </div>
@@ -174,7 +256,7 @@ export const AuthView: React.FC<{
         <div className="relative hidden lg:flex flex-col gap-2 text-xs text-slate-400">
           <span className="flex items-center gap-2">
             <MapPin size={13} className="text-gold-400 shrink-0" />
-            {ACADEMY_INFO.addressEn}
+            {hi ? ACADEMY_INFO.addressHi : ACADEMY_INFO.addressEn}
           </span>
           <div className="flex items-center gap-5">
             <span className="flex items-center gap-2 tabular-nums">
@@ -203,7 +285,7 @@ export const AuthView: React.FC<{
         </div>
 
         <div className="w-full max-w-md mx-auto my-8">
-          {mode !== "login" && mode !== "reset" && (
+          {mode !== "login" && mode !== "reset" && mode !== "mfa" && (
             <button
               type="button"
               onClick={() => {
@@ -214,7 +296,7 @@ export const AuthView: React.FC<{
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-navy-900 dark:hover:text-white mb-4 cursor-pointer"
             >
               <ArrowLeft size={14} />
-              Back to sign in
+              {hi ? "साइन इन पर वापस जाइए" : "Back to sign in"}
             </button>
           )}
 
@@ -247,7 +329,7 @@ export const AuthView: React.FC<{
           )}
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-            {mode !== "reset" && (
+            {mode !== "reset" && mode !== "mfa" && (
               <Field label={t("email")} required>
                 <div className="relative">
                   <Mail
@@ -280,7 +362,7 @@ export const AuthView: React.FC<{
                     autoComplete={
                       mode === "login" ? "current-password" : "new-password"
                     }
-                    placeholder="Enter password"
+                    placeholder={hi ? "पासवर्ड डालिए" : "Enter password"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="pl-9 pr-10"
@@ -288,7 +370,7 @@ export const AuthView: React.FC<{
                   <button
                     type="button"
                     onClick={() => setShowPwd((v) => !v)}
-                    aria-label="Toggle password visibility"
+                    aria-label={hi ? "पासवर्ड दिखाइए या छिपाइए" : "Toggle password visibility"}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
                   >
                     {showPwd ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -298,7 +380,7 @@ export const AuthView: React.FC<{
             )}
 
             {mode === "reset" && (
-              <Field label="New Password" required>
+              <Field label={hi ? "नया पासवर्ड" : "New Password"} required>
                 <div className="relative">
                   <Lock
                     size={16}
@@ -307,7 +389,7 @@ export const AuthView: React.FC<{
                   <Input
                     type={showPwd ? "text" : "password"}
                     required
-                    placeholder="At least 6 characters"
+                    placeholder={hi ? "कम से कम 6 अक्षर" : "At least 6 characters"}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     className="pl-9 pr-10"
@@ -319,6 +401,33 @@ export const AuthView: React.FC<{
                   >
                     {showPwd ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
+                </div>
+              </Field>
+            )}
+
+            {mode === "mfa" && (
+              <Field
+                label={hi ? "6 अंकों का कोड" : "6-digit code"}
+                required
+              >
+                <div className="relative">
+                  <ShieldCheck
+                    size={16}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                  />
+                  <Input
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    maxLength={6}
+                    required
+                    placeholder="123456"
+                    value={mfaCode}
+                    onChange={(e) =>
+                      setMfaCode(e.target.value.replace(/\D/g, ""))
+                    }
+                    className="pl-9 font-mono tracking-[0.3em]"
+                  />
                 </div>
               </Field>
             )}
@@ -341,7 +450,9 @@ export const AuthView: React.FC<{
 
             <Button type="submit" size="lg" disabled={loading} className="w-full">
               {loading
-                ? "Please wait..."
+                ? hi
+                  ? "कृपया प्रतीक्षा कीजिए…"
+                  : "Please wait..."
                 : mode === "login"
                   ? t("signInBtn")
                   : mode === "signup"
@@ -349,10 +460,35 @@ export const AuthView: React.FC<{
                     : mode === "forgot"
                       ? t("sendResetLink")
                       : mode === "resend"
-                        ? "Resend Link"
-                        : "Update Password"}
+                        ? hi
+                          ? "लिंक फिर भेजिए"
+                          : "Resend Link"
+                        : hi
+                          ? "पासवर्ड बदलिए"
+                          : "Update Password"}
             </Button>
           </form>
+
+          {mode === "mfa" && (
+            <div className="mt-6 pt-5 border-t border-slate-200 dark:border-[#1F2F47] text-center">
+              <button
+                type="button"
+                onClick={async () => {
+                  await sb.auth.signOut();
+                  setMode("login");
+                  setMfaCode("");
+                  setMfaFactorId(null);
+                  setError(null);
+                  onSuccess();
+                }}
+                className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-navy-900 dark:hover:text-white cursor-pointer"
+              >
+                {hi
+                  ? "कोड नहीं है? लॉगआउट करके वापस जाइए"
+                  : "No code? Sign out and go back"}
+              </button>
+            </div>
+          )}
 
           {mode === "login" && (
             <div className="mt-6 pt-5 border-t border-slate-200 dark:border-[#1F2F47] flex flex-col gap-2.5 text-center">
@@ -385,9 +521,9 @@ export const AuthView: React.FC<{
         <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 max-w-md w-full mx-auto lg:max-w-none">
           <span className="flex items-center gap-1.5">
             <ShieldCheck size={13} className="text-emerald-600" />
-            Secured with Supabase Auth
+            {hi ? "सुरक्षित लॉगिन व्यवस्था" : "Secured with Supabase Auth"}
           </span>
-          <span className="tabular-nums">Helpline: {ACADEMY_INFO.phone}</span>
+          <span className="tabular-nums">{hi ? "सहायता" : "Helpline"}: {ACADEMY_INFO.phone}</span>
         </div>
       </main>
     </div>
