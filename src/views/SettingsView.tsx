@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Download,
   Upload,
@@ -8,9 +8,14 @@ import {
   CheckCircle2,
   Database,
   Cake,
+  MessageSquareText,
+  Link2Off,
+  RefreshCw,
+  TriangleAlert,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
+import { useI18n } from "../lib/i18n";
 import {
   compressImage,
   downloadFile,
@@ -23,6 +28,7 @@ import type { ActivityLog, Profile, Role } from "../lib/types";
 import {
   Button,
   Card,
+  EmptyState,
   Field,
   SectionHeader,
   SegmentedTabs,
@@ -40,42 +46,172 @@ const DEFAULT_BIRTHDAY_TEMPLATE =
 const SMS_CHAR_LIMIT = 70; // ek Unicode SMS = 70 akshar
 const BIRTHDAY_PREVIEW_NAME = "आरव कुमार";
 
+// Auto SMS ki koi server (app_settings) setting code me nahi hai;
+// purane system me ye setting usi phone/browser me rehti thi, isliye
+// yahan bhi localStorage me hai. Dhyaan rahe: React code me abhi
+// AndroidSms bridge se SMS bhejne wala hissa kahin nahi hai, isliye
+// ye tick sirf is phone ki pasand save karta hai — pending SMS
+// bhejna abhi bhi app/queue par nirbhar hai.
+const AUTO_SMS_KEY = "tpa_auto_sms";
+
+// Backup me code ki saari tables (restore ke FK kram me), lekin
+// sms_queue aur parent_links kabhi nahi — unme mobile number,
+// sandesh aur link ke hash hote hain. families code me seedha
+// from() se nahi aati, par students.family_id usi se juda hai,
+// isliye schema.sql se lekar shaamil ki gayi hai, warna restore
+// me family wale student ruk jayenge.
 const BACKUP_TABLES = [
+  "sessions",
   "batches",
+  "profiles",
+  "profile_batches",
+  "profile_rights",
+  "families",
   "students",
   "teachers",
   "staff",
-  "fees_payments",
   "attendance",
+  "teacher_attendance",
+  "staff_attendance",
+  "fees_payments",
+  "fee_installments",
+  "staff_payments",
+  "library_settings",
   "library_members",
   "library_payments",
   "books",
   "book_issues",
-  "sessions",
   "income_entries",
   "expenses",
+  "recurring_expenses",
   "notices",
   "enquiries",
+  "inventory_items",
+  "tests",
+  "timetable",
+  "online_payment_requests",
+  "app_settings",
+  "activity_log",
 ];
+const BACKUP_EXCLUDED_TABLES = ["sms_queue", "parent_links"];
+// Jin tables ki primary key "id" nahi hai, unka upsert conflict.
+const BACKUP_CONFLICT: Record<string, string> = {
+  app_settings: "key",
+  profile_batches: "profile_id,batch_id",
+  profile_rights: "profile_id,right_name",
+};
+const EXPORT_PAGE = 1000; // Supabase ek baar me itne hi record deta hai
+const RESTORE_CHUNK = 500;
+
+interface SmsRow {
+  id: string;
+  kind: string;
+  student_id?: string | null;
+  library_member_id?: string | null;
+  teacher_id?: string | null;
+  staff_id?: string | null;
+  mobile: string;
+  message: string;
+  month?: string | null;
+  status: string;
+  sent_at?: string | null;
+  sent_via?: string | null;
+  error?: string | null;
+  created_at: string;
+}
+
+interface ParentLinkRow {
+  id: string;
+  student_id?: string | null;
+  library_member_id?: string | null;
+  family_id?: string | null;
+  teacher_id?: string | null;
+  staff_id?: string | null;
+  label?: string | null;
+  month?: string | null;
+  expires_at: string;
+  revoked_at?: string | null;
+  view_count?: number | null;
+  last_viewed_at?: string | null;
+  created_at: string;
+}
+
+// SMS ke prakar ke naam, dono bhashaon me. Jo prakar yahan nahi
+// hai, woh jaisa database me hai waisa hi dikhega.
+const SMS_KIND_LABELS: Record<string, [string, string]> = {
+  admission: ["Admission", "प्रवेश"],
+  fees_paid: ["Fees paid", "फीस जमा"],
+  fees_partial: ["Fees partly paid", "फीस आंशिक जमा"],
+  fees_reminder: ["Fees reminder", "फीस स्मरण"],
+  library_admission: ["Library admission", "लाइब्रेरी प्रवेश"],
+  library_paid: ["Library fees paid", "लाइब्रेरी फीस जमा"],
+  library_partial: ["Library fees partly paid", "लाइब्रेरी फीस आंशिक जमा"],
+  library_reminder: ["Library fees reminder", "लाइब्रेरी फीस स्मरण"],
+  library_link: ["Library link", "लाइब्रेरी लिंक"],
+  salary_paid: ["Salary paid", "वेतन दिया गया"],
+  salary_partial: ["Salary partly paid", "वेतन आंशिक दिया गया"],
+  advance_paid: ["Advance paid", "अग्रिम दिया गया"],
+  birthday: ["Birthday wishes", "जन्मदिन शुभकामना"],
+  absent_alert: ["Absent alert", "अनुपस्थित सूचना"],
+  absent5: ["Absent for 5 days", "लगातार 5 दिन अनुपस्थित"],
+  exam_sheet: ["Exam sheet", "परीक्षा पत्रक"],
+  holiday: ["Holiday notice", "अवकाश सूचना"],
+  book_return: ["Book return", "पुस्तक वापसी"],
+  admit_card: ["Admit card", "प्रवेश-पत्र"],
+  installment_reminder: ["Instalment reminder", "किस्त स्मरण"],
+  behaviour_note: ["Behaviour note", "व्यवहार टिप्पणी"],
+  merit_list: ["Merit list", "मेधा सूची"],
+};
+
+const smsCountOf = (message: string) =>
+  Math.max(1, Math.ceil((message || "").length / SMS_CHAR_LIMIT));
 
 export const SettingsView: React.FC = () => {
-  const { profile, isAdmin, logoSrc, refreshCore, settings } = useAppData();
+  const { profile, isAdmin, isManager, logoSrc, refreshCore, settings, students, teachers, staff } =
+    useAppData();
+  const { lang } = useI18n();
+  const hi = lang === "hi";
   const { toast } = useToast();
 
-  const [tab, setTab] = useState("backup");
+  // Backup sirf Admin ko hai; Principal SMS screen se shuru karega.
+  const [tab, setTab] = useState(isAdmin ? "backup" : "sms");
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [busy, setBusy] = useState(false);
   const [importPreview, setImportPreview] = useState<{
     table: string;
     rows: Record<string, unknown>[];
+    counts: Array<{ table: string; count: number }>;
+    skipped: string[];
   } | null>(null);
+  // Restore ki dohri pushti: 0 = pehli, 1 = dusri ( antim ) pushti.
+  const [restoreStep, setRestoreStep] = useState(0);
+  const [restoreFailures, setRestoreFailures] = useState<string[]>([]);
   const [importTable, setImportTable] = useState("students");
   const [birthdayTemplate, setBirthdayTemplate] = useState(
     () => settings.birthday_sms_template || DEFAULT_BIRTHDAY_TEMPLATE
   );
   const [birthdaySaving, setBirthdaySaving] = useState(false);
   const birthdayLoadedRef = useRef(Boolean(settings.birthday_sms_template));
+
+  // ---- SMS screen ki sthiti ----
+  const [autoSms, setAutoSms] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AUTO_SMS_KEY) !== "off";
+    } catch {
+      return true;
+    }
+  });
+  const [smsLoaded, setSmsLoaded] = useState(false);
+  const [smsLoading, setSmsLoading] = useState(false);
+  const [smsError, setSmsError] = useState<string | null>(null);
+  const [pendingSms, setPendingSms] = useState<SmsRow[]>([]);
+  const [pendingTotal, setPendingTotal] = useState(0);
+  const [recentSms, setRecentSms] = useState<SmsRow[]>([]);
+  const [parentLinks, setParentLinks] = useState<ParentLinkRow[]>([]);
+  const [memberNames, setMemberNames] = useState<Record<string, string>>({});
+  const [revokeConfirmId, setRevokeConfirmId] = useState<string | null>(null);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
 
   // Settings der se load hon to save kiya template ek baar bhar dijiye;
   // uske baad likhte samay upar se overwrite nahi hoga.
@@ -89,18 +225,18 @@ export const SettingsView: React.FC = () => {
   const birthdayPreview = birthdayTemplate
     .split("{naam}")
     .join(BIRTHDAY_PREVIEW_NAME);
-  const birthdaySmsCount = Math.max(
-    1,
-    Math.ceil(birthdayPreview.length / SMS_CHAR_LIMIT)
-  );
+  const birthdaySmsCount = smsCountOf(birthdayPreview);
   const birthdayTooLong = birthdayPreview.length > SMS_CHAR_LIMIT;
 
   const saveBirthdayTemplate = async () => {
     const value = birthdayTemplate.trim();
     if (!value) {
-      return toast("Template khaali nahi ho sakta — kuch likhiye.", {
-        tone: "error",
-      });
+      return toast(
+        hi
+          ? "कृपया संदेश लिखिए — खाली संदेश सहेजा नहीं जा सकता।"
+          : "Please write a message — an empty template cannot be saved.",
+        { tone: "error" }
+      );
     }
     setBirthdaySaving(true);
     try {
@@ -112,123 +248,519 @@ export const SettingsView: React.FC = () => {
       if (error) throw error;
       birthdayLoadedRef.current = true;
       setBirthdayTemplate(value);
-      toast("🎂 Janmadin SMS template save ho gaya", { tone: "success" });
+      toast(
+        hi
+          ? "जन्मदिन संदेश सहेज दिया गया है।"
+          : "Birthday message template saved.",
+        { tone: "success" }
+      );
       await refreshCore(true);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Template save nahi hua", {
-        tone: "error",
-      });
+      toast(
+        (hi ? "संदेश सहेजा नहीं जा सका: " : "Could not save the template: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
     } finally {
       setBirthdaySaving(false);
     }
   };
 
-  const loadAdminData = async () => {
+  const loadAdminData = useCallback(async () => {
     const [pRes, lRes] = await Promise.all([
-      isAdmin ? sb.from("profiles").select("*").order("created_at", { ascending: false }) : Promise.resolve({ data: [] }),
+      isAdmin
+        ? sb.from("profiles").select("*").order("created_at", { ascending: false })
+        : Promise.resolve({ data: [] }),
       sb.from("activity_log").select("*").order("created_at", { ascending: false }).limit(50),
     ]);
     setProfiles((pRes.data as Profile[]) || []);
     setLogs((lRes.data as ActivityLog[]) || []);
-  };
+  }, [isAdmin]);
 
   useEffect(() => {
     loadAdminData();
-  }, [isAdmin]);
+  }, [loadAdminData]);
 
+  // ---- SMS screen ----
+  const loadSms = useCallback(async () => {
+    setSmsLoading(true);
+    setSmsError(null);
+    try {
+      const [pendingRes, countRes, recentRes, linksRes, membersRes] =
+        await Promise.all([
+          sb
+            .from("sms_queue")
+            .select("*")
+            .in("status", ["pending", "sending"])
+            .order("created_at", { ascending: true })
+            .limit(100),
+          sb
+            .from("sms_queue")
+            .select("id", { count: "exact", head: true })
+            .in("status", ["pending", "sending"]),
+          sb
+            .from("sms_queue")
+            .select("*")
+            .in("status", ["sent", "failed", "cancelled"])
+            .order("created_at", { ascending: false })
+            .limit(50),
+          sb
+            .from("parent_links")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(100),
+          sb.from("library_members").select("id,name"),
+        ]);
+      const firstError =
+        pendingRes.error || recentRes.error || linksRes.error;
+      if (firstError) throw firstError;
+      setPendingSms((pendingRes.data as SmsRow[]) || []);
+      setPendingTotal(countRes.count ?? (pendingRes.data || []).length);
+      setRecentSms((recentRes.data as SmsRow[]) || []);
+      setParentLinks((linksRes.data as ParentLinkRow[]) || []);
+      const names: Record<string, string> = {};
+      for (const m of (membersRes.data || []) as Array<{
+        id: string;
+        name: string;
+      }>) {
+        names[m.id] = m.name;
+      }
+      setMemberNames(names);
+      setSmsLoaded(true);
+    } catch (err) {
+      setSmsError(err instanceof Error ? err.message : String(err));
+      // Prayas ho chuka hai — galti par apne aap baar-baar nahi
+      // chalega; "फिर से देखिए" dabane par hi dobara hoga.
+      setSmsLoaded(true);
+    } finally {
+      setSmsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === "sms" && isManager && !smsLoaded && !smsLoading) {
+      loadSms();
+    }
+  }, [tab, isManager, smsLoaded, smsLoading, loadSms]);
+
+  const toggleAutoSms = (on: boolean) => {
+    setAutoSms(on);
+    try {
+      localStorage.setItem(AUTO_SMS_KEY, on ? "on" : "off");
+    } catch {
+      // storage band ho to bhi screen par sthiti dikhegi
+    }
+    toast(
+      hi
+        ? on
+          ? "इस फ़ोन पर स्वतः SMS चालू कर दिया गया है।"
+          : "इस फ़ोन पर स्वतः SMS बंद कर दिया गया है। बाकी SMS सूची में रहेंगे।"
+        : on
+          ? "Automatic SMS is now on for this phone."
+          : "Automatic SMS is now off for this phone. Pending messages will stay in the list.",
+      { tone: "success" }
+    );
+  };
+
+  const smsSubjectName = (row: SmsRow): string => {
+    if (row.student_id)
+      return students.find((s) => s.id === row.student_id)?.name || "";
+    if (row.library_member_id) return memberNames[row.library_member_id] || "";
+    if (row.teacher_id)
+      return teachers.find((t) => t.id === row.teacher_id)?.name || "";
+    if (row.staff_id)
+      return staff.find((s) => s.id === row.staff_id)?.name || "";
+    return "";
+  };
+
+  const linkSubject = (link: ParentLinkRow): string => {
+    if (link.student_id)
+      return (
+        students.find((s) => s.id === link.student_id)?.name ||
+        (hi ? "विद्यार्थी" : "Student")
+      );
+    if (link.library_member_id)
+      return (
+        memberNames[link.library_member_id] ||
+        (hi ? "लाइब्रेरी सदस्य" : "Library member")
+      );
+    if (link.teacher_id)
+      return (
+        teachers.find((t) => t.id === link.teacher_id)?.name ||
+        (hi ? "शिक्षक" : "Teacher")
+      );
+    if (link.staff_id)
+      return (
+        staff.find((s) => s.id === link.staff_id)?.name ||
+        (hi ? "स्टाफ" : "Staff")
+      );
+    if (link.family_id) return hi ? "परिवार" : "Family";
+    return hi ? "लिंक" : "Link";
+  };
+
+  const revokeLink = async (link: ParentLinkRow) => {
+    if (revokingId) return;
+    setRevokingId(link.id);
+    try {
+      const { data, error } = await sb
+        .from("parent_links")
+        .update({ revoked_at: new Date().toISOString() })
+        .eq("id", link.id)
+        .is("revoked_at", null)
+        .select("id");
+      if (error) throw error;
+      if (!data || data.length === 0) {
+        throw new Error(
+          hi
+            ? "यह लिंक बंद नहीं हो सका — संभव है कि यह पहले से बंद हो या आपको इसका अधिकार न हो।"
+            : "This link could not be closed — it may already be closed, or you may not have permission."
+        );
+      }
+      setParentLinks((prev) =>
+        prev.map((l) =>
+          l.id === link.id
+            ? { ...l, revoked_at: new Date().toISOString() }
+            : l
+        )
+      );
+      setRevokeConfirmId(null);
+      toast(
+        hi
+          ? `${linkSubject(link)} का लिंक बंद कर दिया गया है। अब यह लिंक नहीं खुलेगा।`
+          : `The link for ${linkSubject(link)} has been closed. It will no longer open.`,
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        (hi ? "लिंक बंद नहीं हो सका: " : "Could not close the link: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
+    } finally {
+      setRevokingId(null);
+    }
+  };
+
+  const smsStatusLabel = (status: string): string => {
+    const labels: Record<string, [string, string]> = {
+      pending: ["Pending", "बाकी है"],
+      sending: ["Sending", "भेजा जा रहा है"],
+      sent: ["Sent", "भेज दिया गया"],
+      failed: ["Failed", "नहीं गया"],
+      cancelled: ["Cancelled", "रद्द किया गया"],
+    };
+    const entry = labels[status];
+    return entry ? (hi ? entry[1] : entry[0]) : status;
+  };
+
+  const renderSmsRow = (row: SmsRow) => {
+    const count = smsCountOf(row.message);
+    const kind = SMS_KIND_LABELS[row.kind];
+    const name = smsSubjectName(row);
+    return (
+      <div key={row.id} className="py-3 first:pt-0 last:pb-0">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-sm font-medium text-slate-900 dark:text-white">
+            {name || row.mobile}
+          </span>
+          <StatusText
+            tone={
+              row.status === "sent"
+                ? "success"
+                : row.status === "failed"
+                  ? "danger"
+                  : row.status === "cancelled"
+                    ? "neutral"
+                    : "warning"
+            }
+          >
+            {smsStatusLabel(row.status)}
+          </StatusText>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            {kind ? (hi ? kind[1] : kind[0]) : row.kind}
+            {name ? ` · ${row.mobile}` : ""} ·{" "}
+            {formatDate(row.created_at, lang)}
+          </span>
+        </div>
+        <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed break-words">
+          {row.message}
+        </p>
+        <div
+          className={`text-[11px] tabular-nums mt-1 ${
+            count > 1
+              ? "text-rose-600 dark:text-rose-400 font-medium"
+              : "text-slate-500 dark:text-slate-400"
+          }`}
+        >
+          {(row.message || "").length}/{SMS_CHAR_LIMIT}{" "}
+          {hi ? "अक्षर" : "characters"} · {count} SMS
+          {count > 1
+            ? hi
+              ? ` — यह संदेश ${count} SMS में जाएगा।`
+              : ` — this message will be sent as ${count} SMS.`
+            : hi
+              ? " — एक SMS में जाएगा।"
+              : " — fits in one SMS."}
+          {row.error ? ` · ${row.error}` : ""}
+        </div>
+      </div>
+    );
+  };
+
+  const pendingSmsUnits = pendingSms.reduce(
+    (sum, row) => sum + smsCountOf(row.message),
+    0
+  );
+
+  // ---- Backup / Restore (sirf Admin) ----
   const exportFullJsonBackup = async () => {
+    if (!isAdmin) return;
     setBusy(true);
     try {
-      const backup: Record<string, unknown> = {
-        exported_at: new Date().toISOString(),
-        version: 1,
-        tables: {},
-      };
       const tablesObj: Record<string, unknown[]> = {};
-      await Promise.all(
-        BACKUP_TABLES.map(async (tbl) => {
-          const { data } = await sb.from(tbl).select("*");
-          tablesObj[tbl] = (data as unknown[]) || [];
-        })
-      );
-      backup.tables = tablesObj;
+      const counts: Record<string, number> = {};
+      for (const tbl of BACKUP_TABLES) {
+        const rows: unknown[] = [];
+        for (let from = 0; ; from += EXPORT_PAGE) {
+          const { data, error } = await sb
+            .from(tbl)
+            .select("*")
+            .range(from, from + EXPORT_PAGE - 1);
+          if (error) {
+            throw new Error(
+              hi
+                ? `${tbl} की प्रति नहीं बन सकी: ${error.message} — अधूरी प्रति नहीं दी गई है।`
+                : `Could not copy ${tbl}: ${error.message} — no incomplete backup was given.`
+            );
+          }
+          rows.push(...((data as unknown[]) || []));
+          if (!data || data.length < EXPORT_PAGE) break;
+        }
+        tablesObj[tbl] = rows;
+        counts[tbl] = rows.length;
+      }
+      const total = Object.values(counts).reduce((s, n) => s + n, 0);
       downloadFile(
         `tathagata-backup-${todayISO()}.json`,
-        JSON.stringify(backup, null, 2),
+        JSON.stringify(
+          {
+            exported_at: new Date().toISOString(),
+            version: 2,
+            excluded_tables: BACKUP_EXCLUDED_TABLES,
+            counts,
+            tables: tablesObj,
+          },
+          null,
+          2
+        ),
         "application/json"
       );
-      toast("Full JSON backup downloaded", { tone: "success" });
+      toast(
+        hi
+          ? `पूरी प्रति डाउनलोड हो गई है — ${BACKUP_TABLES.length} तालिकाएँ, कुल ${total} रिकॉर्ड। SMS सूची और अभिभावक लिंक इसमें नहीं हैं।`
+          : `Full backup downloaded — ${BACKUP_TABLES.length} tables, ${total} records in total. The SMS list and parent links are not included.`,
+        { tone: "success" }
+      );
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Export failed", { tone: "error" });
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "प्रति नहीं बन सकी। कृपया फिर प्रयास कीजिए।"
+            : "The backup could not be made. Please try again.",
+        { tone: "error" }
+      );
     } finally {
       setBusy(false);
     }
   };
 
   const exportTableCSV = async (table: string) => {
-    const { data, error } = await sb.from(table).select("*").is("deleted_at", null);
-    if (error) return toast(error.message, { tone: "error" });
-    const rows = (data as Record<string, unknown>[]) || [];
-    if (!rows.length) return toast(`No rows in ${table}`);
+    if (!isAdmin) return;
+    const rows: Record<string, unknown>[] = [];
+    for (let from = 0; ; from += EXPORT_PAGE) {
+      const { data, error } = await sb
+        .from(table)
+        .select("*")
+        .range(from, from + EXPORT_PAGE - 1);
+      if (error) return toast(error.message, { tone: "error" });
+      rows.push(...((data as Record<string, unknown>[]) || []));
+      if (!data || data.length < EXPORT_PAGE) break;
+    }
+    if (!rows.length)
+      return toast(
+        hi ? `${table} में कोई रिकॉर्ड नहीं है।` : `No records in ${table}.`
+      );
     downloadFile(`${table}-${todayISO()}.csv`, toCSV(rows));
-    toast(`Exported ${rows.length} rows from ${table}`, { tone: "success" });
+    toast(
+      hi
+        ? `${table} के ${rows.length} रिकॉर्ड डाउनलोड हो गए हैं।`
+        : `Downloaded ${rows.length} records from ${table}.`,
+      { tone: "success" }
+    );
   };
 
   const handleImportFile = async (file: File) => {
+    if (!isAdmin) return;
+    setRestoreStep(0);
+    setRestoreFailures([]);
     const text = await file.text();
     try {
-      if (file.name.endsWith(".json")) {
-        const parsed = JSON.parse(text) as { tables?: Record<string, Record<string, unknown>[]> };
-        if (!parsed.tables) throw new Error("Invalid backup JSON structure");
-        const count = Object.values(parsed.tables).reduce((s, arr) => s + (Array.isArray(arr) ? arr.length : 0), 0);
+      if (file.name.toLowerCase().endsWith(".json")) {
+        const parsed = JSON.parse(text) as {
+          tables?: Record<string, Record<string, unknown>[]>;
+        };
+        if (!parsed.tables || typeof parsed.tables !== "object")
+          throw new Error(
+            hi
+              ? "यह सही प्रति फ़ाइल नहीं है — इसमें तालिकाएँ नहीं मिलीं।"
+              : "This is not a valid backup file — no tables were found in it."
+          );
+        const counts: Array<{ table: string; count: number }> = [];
+        const skipped: string[] = [];
+        for (const [tbl, rows] of Object.entries(parsed.tables)) {
+          if (BACKUP_TABLES.includes(tbl) && Array.isArray(rows)) {
+            counts.push({ table: tbl, count: rows.length });
+          } else {
+            skipped.push(tbl);
+          }
+        }
+        if (counts.length === 0)
+          throw new Error(
+            hi
+              ? "इस फ़ाइल में पुनर्स्थापित करने योग्य कोई तालिका नहीं है।"
+              : "This file has no table that can be restored."
+          );
+        // Restore hamesha FK kram me hoga, file ke kram me nahi.
+        counts.sort(
+          (a, b) =>
+            BACKUP_TABLES.indexOf(a.table) - BACKUP_TABLES.indexOf(b.table)
+        );
         setImportPreview({
           table: "__full_json__",
-          rows: [{ summary: `${Object.keys(parsed.tables).length} tables, ${count} total records`, raw: parsed.tables }],
+          rows: [{ raw: parsed.tables }],
+          counts,
+          skipped,
         });
       } else {
-        const rows = parseCSV(text);
-        if (!rows.length) throw new Error("CSV file is empty or unreadable");
-        setImportPreview({ table: importTable, rows });
+        const rows = parseCSV(text).map((row) => {
+          const clean: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(row)) {
+            clean[k] = v === "" ? null : v;
+          }
+          return clean;
+        });
+        if (!rows.length)
+          throw new Error(
+            hi
+              ? "CSV फ़ाइल खाली है या पढ़ी नहीं जा सकी।"
+              : "The CSV file is empty or could not be read."
+          );
+        setImportPreview({
+          table: importTable,
+          rows,
+          counts: [{ table: importTable, count: rows.length }],
+          skipped: [],
+        });
       }
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not parse backup file", { tone: "error" });
+      setImportPreview(null);
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "फ़ाइल पढ़ी नहीं जा सकी।"
+            : "The file could not be read.",
+        { tone: "error" }
+      );
     }
   };
 
   const confirmImport = async () => {
-    if (!importPreview) return;
+    if (!importPreview || !isAdmin) return;
     setBusy(true);
+    setRestoreFailures([]);
+    const failures: string[] = [];
+    let restored = 0;
     try {
-      if (importPreview.table === "__full_json__") {
-        const raw = importPreview.rows[0].raw as Record<string, Record<string, unknown>[]>;
-        let inserted = 0;
-        for (const tbl of BACKUP_TABLES) {
-          const rows = raw[tbl];
-          if (Array.isArray(rows) && rows.length > 0) {
-            const { error } = await sb.from(tbl).upsert(rows, { onConflict: "id" });
-            if (!error) inserted += rows.length;
+      const jobs: Array<{
+        table: string;
+        rows: Record<string, unknown>[];
+      }> =
+        importPreview.table === "__full_json__"
+          ? importPreview.counts.map(({ table }) => ({
+              table,
+              rows:
+                (importPreview.rows[0].raw as Record<
+                  string,
+                  Record<string, unknown>[]
+                >)[table] || [],
+            }))
+          : [{ table: importPreview.table, rows: importPreview.rows }];
+
+      for (const job of jobs) {
+        for (let i = 0; i < job.rows.length; i += RESTORE_CHUNK) {
+          const chunk = job.rows.slice(i, i + RESTORE_CHUNK);
+          const { error } = await sb.from(job.table).upsert(chunk, {
+            onConflict: BACKUP_CONFLICT[job.table] || "id",
+          });
+          if (error) {
+            failures.push(`${job.table}: ${error.message}`);
+            break; // is table ke aage ke hisse bhi rukenge, agli table chalegi
           }
+          restored += chunk.length;
         }
-        toast(`Restored up to ${inserted} records`, { tone: "success" });
-      } else {
-        const { error } = await sb.from(importPreview.table).upsert(importPreview.rows);
-        if (error) throw error;
-        toast(`Imported ${importPreview.rows.length} rows into ${importPreview.table}`, { tone: "success" });
       }
-      setImportPreview(null);
+
+      setRestoreFailures(failures);
+      if (failures.length === 0) {
+        toast(
+          hi
+            ? `पुनर्स्थापना पूरी हो गई है — कुल ${restored} रिकॉर्ड रख दिए गए हैं।`
+            : `Restore complete — ${restored} records were put back.`,
+          { tone: "success" }
+        );
+        setImportPreview(null);
+        setRestoreStep(0);
+      } else {
+        toast(
+          hi
+            ? `${restored} रिकॉर्ड रख दिए गए हैं, पर ${failures.length} तालिका में समस्या आई है। नीचे विवरण देखिए।`
+            : `${restored} records were put back, but ${failures.length} table(s) had a problem. Please see the details below.`,
+          { tone: "error" }
+        );
+        setRestoreStep(0);
+      }
       await refreshCore(true);
+      await loadAdminData();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Import failed", { tone: "error" });
+      toast(
+        (hi ? "पुनर्स्थापना नहीं हो सकी: " : "Restore failed: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
     } finally {
       setBusy(false);
     }
   };
 
   const updateUserRole = async (p: Profile, role: Role, active: boolean) => {
-    if (p.id === profile?.id) return toast("You cannot modify your own role here", { tone: "error" });
-    const { error } = await sb.from("profiles").update({ role, active }).eq("id", p.id);
+    if (p.id === profile?.id)
+      return toast(
+        hi
+          ? "आप यहाँ अपनी ही भूमिका नहीं बदल सकते।"
+          : "You cannot change your own role here.",
+        { tone: "error" }
+      );
+    const { error } = await sb
+      .from("profiles")
+      .update({ role, active })
+      .eq("id", p.id);
     if (error) return toast(error.message, { tone: "error" });
-    toast(`Updated ${p.name}`, { tone: "success" });
+    toast(
+      hi ? `${p.name} की जानकारी बदल दी गई है।` : `Updated ${p.name}.`,
+      { tone: "success" }
+    );
     await loadAdminData();
   };
 
@@ -237,14 +769,41 @@ export const SettingsView: React.FC = () => {
       const { dataUrl } = await compressImage(file, 360, 0.85);
       const { error } = await sb
         .from("app_settings")
-        .upsert({ key: "logo_data_url", value: dataUrl, updated_at: new Date().toISOString() });
+        .upsert({
+          key: "logo_data_url",
+          value: dataUrl,
+          updated_at: new Date().toISOString(),
+        });
       if (error) throw error;
-      toast("Academy logo updated", { tone: "success" });
+      toast(
+        hi ? "अकादमी का लोगो बदल दिया गया है।" : "Academy logo updated.",
+        { tone: "success" }
+      );
       await refreshCore(true);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Logo upload failed", { tone: "error" });
+      toast(
+        (hi ? "लोगो नहीं बदला जा सका: " : "Logo upload failed: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
     }
   };
+
+  const roleLabel = (role: Role): string => {
+    if (!hi) return role.charAt(0).toUpperCase() + role.slice(1);
+    const labels: Record<string, string> = {
+      admin: "एडमिन",
+      principal: "प्रिंसिपल",
+      teacher: "शिक्षक",
+      staff: "स्टाफ",
+      student: "विद्यार्थी",
+    };
+    return labels[role] || role;
+  };
+
+  const importTotal = importPreview
+    ? importPreview.counts.reduce((s, c) => s + c.count, 0)
+    : 0;
 
   return (
     <div className="space-y-4">
@@ -252,30 +811,105 @@ export const SettingsView: React.FC = () => {
         active={tab}
         onChange={setTab}
         tabs={[
-          { id: "backup", label: "Backup & Restore" },
-          ...(isAdmin ? [{ id: "rights", label: "Users & Rights", count: profiles.length }] : []),
-          ...(isAdmin ? [{ id: "brand", label: "Academy Logo" }] : []),
-          ...(isAdmin ? [{ id: "birthday", label: "🎂 Birthday SMS" }] : []),
-          { id: "history", label: "Activity Log", count: logs.length },
+          ...(isAdmin
+            ? [
+                {
+                  id: "backup",
+                  label: hi ? "प्रति और पुनर्स्थापना" : "Backup & Restore",
+                },
+              ]
+            : []),
+          ...(isManager
+            ? [
+                {
+                  id: "sms",
+                  label: hi ? "SMS और अभिभावक लिंक" : "SMS & Parent Links",
+                  count: pendingTotal || undefined,
+                },
+              ]
+            : []),
+          ...(isAdmin
+            ? [
+                {
+                  id: "rights",
+                  label: hi ? "उपयोगकर्ता और अधिकार" : "Users & Rights",
+                  count: profiles.length,
+                },
+              ]
+            : []),
+          ...(isAdmin
+            ? [
+                {
+                  id: "brand",
+                  label: hi ? "अकादमी लोगो" : "Academy Logo",
+                },
+              ]
+            : []),
+          ...(isAdmin
+            ? [
+                {
+                  id: "birthday",
+                  label: hi ? "जन्मदिन संदेश" : "Birthday SMS",
+                },
+              ]
+            : []),
+          {
+            id: "history",
+            label: hi ? "गतिविधि विवरण" : "Activity Log",
+            count: logs.length,
+          },
         ]}
       />
 
-      {tab === "backup" && (
+      {tab === "backup" && isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <Card>
             <SectionHeader
-              title="Export Backup"
-              subtitle="Download a full snapshot or individual CSV tables"
+              title={hi ? "पूरी प्रति डाउनलोड कीजिए" : "Download Full Backup"}
+              subtitle={
+                hi
+                  ? `सभी ${BACKUP_TABLES.length} तालिकाओं की एक JSON फ़ाइल। SMS सूची और अभिभावक लिंक इसमें नहीं आते। यह सुविधा केवल एडमिन के लिए है।`
+                  : `One JSON file with all ${BACKUP_TABLES.length} tables. The SMS list and parent links are not included. This is for the Admin only.`
+              }
             />
             <div className="space-y-4">
-              <Button disabled={busy} onClick={exportFullJsonBackup} className="w-full sm:w-auto">
-                <Download size={15} /> {busy ? "Exporting..." : "Download Full JSON Backup"}
+              <Button
+                disabled={busy}
+                onClick={exportFullJsonBackup}
+                className="w-full sm:w-auto"
+              >
+                <Download size={15} />{" "}
+                {busy
+                  ? hi
+                    ? "प्रति बन रही है…"
+                    : "Preparing backup…"
+                  : hi
+                    ? "पूरी JSON प्रति डाउनलोड कीजिए"
+                    : "Download Full JSON Backup"}
               </Button>
               <div className="pt-3 border-t border-slate-100 dark:border-[#1A2940]">
-                <div className="text-xs font-medium text-slate-500 mb-2.5">Export single table (CSV)</div>
+                <div className="text-xs font-medium text-slate-500 mb-2.5">
+                  {hi
+                    ? "एक तालिका की CSV प्रति"
+                    : "Export a single table (CSV)"}
+                </div>
                 <div className="flex flex-wrap gap-2">
-                  {["students", "batches", "fees_payments", "attendance", "teachers", "staff", "library_members", "expenses"].map((tbl) => (
-                    <Button key={tbl} size="sm" variant="secondary" onClick={() => exportTableCSV(tbl)}>
+                  {[
+                    "students",
+                    "batches",
+                    "fees_payments",
+                    "attendance",
+                    "teachers",
+                    "staff",
+                    "library_members",
+                    "expenses",
+                  ].map((tbl) => (
+                    <Button
+                      key={tbl}
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => exportTableCSV(tbl)}
+                    >
                       {tbl}
                     </Button>
                   ))}
@@ -286,24 +920,46 @@ export const SettingsView: React.FC = () => {
 
           <Card>
             <SectionHeader
-              title="Upload / Restore Backup"
-              subtitle="Import a JSON backup or CSV from your previous site"
+              title={hi ? "प्रति से पुनर्स्थापना कीजिए" : "Restore from Backup"}
+              subtitle={
+                hi
+                  ? "JSON प्रति या CSV फ़ाइल चुनिए। पहले विवरण दिखेगा, फिर दो बार पुष्टि करने पर ही रिकॉर्ड रखे जाएँगे।"
+                  : "Choose a JSON backup or CSV file. You will see the details first, and records are put back only after you confirm twice."
+              }
             />
             <div className="space-y-3.5">
-              <Field label="Target Table (for CSV uploads)">
-                <Select value={importTable} onChange={(e) => setImportTable(e.target.value)}>
+              <Field
+                label={
+                  hi
+                    ? "CSV फ़ाइल किस तालिका में रखी जाए"
+                    : "Target table (for CSV uploads)"
+                }
+              >
+                <Select
+                  value={importTable}
+                  onChange={(e) => setImportTable(e.target.value)}
+                >
                   {BACKUP_TABLES.map((tbl) => (
-                    <option key={tbl} value={tbl}>{tbl}</option>
+                    <option key={tbl} value={tbl}>
+                      {tbl}
+                    </option>
                   ))}
                 </Select>
               </Field>
               <label className="flex flex-col items-center justify-center p-6 rounded-xl border-2 border-dashed border-slate-200 dark:border-[#243651] hover:border-gold-500 transition-colors cursor-pointer text-center">
-                <Upload size={22} className="text-navy-700 dark:text-gold-400 mb-2" />
+                <Upload
+                  size={22}
+                  className="text-navy-700 dark:text-gold-400 mb-2"
+                />
                 <span className="text-sm font-medium text-slate-800 dark:text-slate-100">
-                  Choose .json or .csv backup file
+                  {hi
+                    ? ".json या .csv प्रति फ़ाइल चुनिए"
+                    : "Choose a .json or .csv backup file"}
                 </span>
                 <span className="text-xs text-slate-500 mt-0.5">
-                  Preview records before applying changes
+                  {hi
+                    ? "रखने से पहले रिकॉर्ड का विवरण दिखेगा"
+                    : "You will see the record details before anything is applied"}
                 </span>
                 <input
                   type="file"
@@ -312,26 +968,106 @@ export const SettingsView: React.FC = () => {
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     if (f) handleImportFile(f);
+                    e.target.value = "";
                   }}
                 />
               </label>
+
+              {restoreFailures.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 space-y-1.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-rose-800 dark:text-rose-200">
+                    <TriangleAlert size={14} />
+                    {hi
+                      ? "इन तालिकाओं में समस्या आई है:"
+                      : "These tables had a problem:"}
+                  </div>
+                  {restoreFailures.map((f) => (
+                    <div
+                      key={f}
+                      className="text-xs text-rose-700 dark:text-rose-300 break-words"
+                    >
+                      {f}
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {importPreview && (
                 <div className="p-3.5 rounded-xl bg-gold-50 dark:bg-gold-500/10 border border-gold-200 dark:border-gold-500/30 space-y-2.5">
                   <div className="flex items-center gap-2 text-xs font-semibold text-navy-900 dark:text-gold-300">
                     <Database size={14} />
-                    {importPreview.table === "__full_json__"
-                      ? String(importPreview.rows[0].summary)
-                      : `${importPreview.rows.length} rows ready for ${importPreview.table}`}
+                    {hi
+                      ? `${importPreview.counts.length} तालिकाएँ, कुल ${importTotal} रिकॉर्ड रखे जाएँगे`
+                      : `${importPreview.counts.length} table(s), ${importTotal} records in total will be put back`}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Button size="sm" disabled={busy} onClick={confirmImport}>
-                      <CheckCircle2 size={13} /> {busy ? "Restoring..." : "Confirm Upload"}
-                    </Button>
-                    <Button size="sm" variant="secondary" onClick={() => setImportPreview(null)}>
-                      Cancel
-                    </Button>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed break-words">
+                    {importPreview.counts
+                      .map((c) => `${c.table}: ${c.count}`)
+                      .join(" · ")}
                   </div>
+                  {importPreview.skipped.length > 0 && (
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                      {hi
+                        ? `ये तालिकाएँ नहीं रखी जाएँगी: ${importPreview.skipped.join(", ")}`
+                        : `These tables will not be restored: ${importPreview.skipped.join(", ")}`}
+                    </div>
+                  )}
+
+                  {restoreStep === 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        disabled={busy || importTotal === 0}
+                        onClick={() => setRestoreStep(1)}
+                      >
+                        <CheckCircle2 size={13} />{" "}
+                        {hi ? "पुनर्स्थापना कीजिए" : "Restore"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => setImportPreview(null)}
+                      >
+                        {hi ? "रद्द कीजिए" : "Cancel"}
+                      </Button>
+                    </div>
+                  )}
+
+                  {restoreStep === 1 && (
+                    <div className="space-y-2.5">
+                      <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                        {hi
+                          ? "कृपया ध्यान दीजिए: फ़ाइल के रिकॉर्ड वर्तमान रिकॉर्ड पर रख दिए जाएँगे — जिन रिकॉर्ड की पहचान मिलेगी, उनकी जानकारी फ़ाइल वाली हो जाएगी। कोई रिकॉर्ड हटाया नहीं जाएगा। क्या आप निश्चित हैं?"
+                          : "Please note: records from the file will be written over the current records — matching records will take the file's details. Nothing will be deleted. Are you sure?"}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={busy}
+                          onClick={confirmImport}
+                        >
+                          <TriangleAlert size={13} />{" "}
+                          {busy
+                            ? hi
+                              ? "पुनर्स्थापना हो रही है…"
+                              : "Restoring…"
+                            : hi
+                              ? "हाँ, निश्चित हूँ — पुनर्स्थापना कीजिए"
+                              : "Yes, I am sure — restore now"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() => setRestoreStep(0)}
+                        >
+                          {hi ? "वापस जाइए" : "Go back"}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -339,28 +1075,283 @@ export const SettingsView: React.FC = () => {
         </div>
       )}
 
+      {tab === "sms" && isManager && (
+        <div className="space-y-4">
+          <Card>
+            <SectionHeader
+              title={hi ? "स्वतः SMS" : "Automatic SMS"}
+              subtitle={
+                hi
+                  ? "यह व्यवस्था इसी फ़ोन/ब्राउज़र में रहती है। बंद करने पर इस फ़ोन से अपने आप SMS नहीं जाएगा — बाकी SMS नीचे सूची में रहेंगे।"
+                  : "This setting stays on this phone/browser. When it is off, this phone will not send SMS automatically — pending messages will stay in the list below."
+              }
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={smsLoading}
+                  onClick={loadSms}
+                >
+                  <RefreshCw size={13} />{" "}
+                  {smsLoading
+                    ? hi
+                      ? "देख रहे हैं…"
+                      : "Refreshing…"
+                    : hi
+                      ? "फिर से देखिए"
+                      : "Refresh"}
+                </Button>
+              }
+            />
+            <label className="flex items-center gap-3 cursor-pointer min-h-[44px]">
+              <input
+                type="checkbox"
+                checked={autoSms}
+                onChange={(e) => toggleAutoSms(e.target.checked)}
+                className="w-5 h-5 accent-emerald-700 shrink-0"
+              />
+              <span className="text-sm font-medium text-slate-800 dark:text-slate-100">
+                {hi
+                  ? "इस फ़ोन के SIM से स्वतः SMS भेजिए"
+                  : "Send SMS automatically from this phone's SIM"}
+              </span>
+              <StatusText tone={autoSms ? "success" : "neutral"}>
+                {autoSms
+                  ? hi
+                    ? "चालू है"
+                    : "On"
+                  : hi
+                    ? "बंद है"
+                    : "Off"}
+              </StatusText>
+            </label>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
+              {hi
+                ? `एक SMS में ${SMS_CHAR_LIMIT} अक्षर आते हैं। इससे लंबा संदेश दो या अधिक SMS में जाता है, इसलिए हर संदेश के नीचे अक्षर और SMS की संख्या लिखी है।`
+                : `One SMS holds ${SMS_CHAR_LIMIT} characters. A longer message goes as two or more SMS, so the character and SMS count is shown under every message.`}
+            </p>
+          </Card>
+
+          {smsError && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-200 text-sm">
+              <span className="break-words">
+                {(hi
+                  ? "SMS सूची नहीं खुल सकी: "
+                  : "The SMS list could not be opened: ") + smsError}
+              </span>
+              <Button size="sm" variant="secondary" onClick={loadSms}>
+                <RefreshCw size={13} />{" "}
+                {hi ? "फिर से देखिए" : "Try again"}
+              </Button>
+            </div>
+          )}
+
+          <Card>
+            <SectionHeader
+              title={hi ? "बाकी SMS" : "Pending SMS"}
+              subtitle={
+                smsLoaded
+                  ? hi
+                    ? `कुल ${pendingTotal} संदेश बाकी हैं${pendingSms.length < pendingTotal ? ` — नीचे पहले ${pendingSms.length} दिख रहे हैं` : ""}। इनमें कुल ${pendingSmsUnits} SMS लगेंगे।`
+                    : `${pendingTotal} message(s) are pending${pendingSms.length < pendingTotal ? ` — the first ${pendingSms.length} are shown below` : ""}. They will take ${pendingSmsUnits} SMS in total.`
+                  : undefined
+              }
+            />
+            {smsLoading && !smsLoaded ? (
+              <p className="text-xs text-slate-500">
+                {hi ? "सूची खुल रही है…" : "Loading the list…"}
+              </p>
+            ) : pendingSms.length === 0 ? (
+              <EmptyState
+                icon={<MessageSquareText size={20} />}
+                title={hi ? "कोई SMS बाकी नहीं है" : "No SMS is pending"}
+                description={
+                  hi
+                    ? "जब कोई संदेश भेजना बाकी होगा, वह यहाँ दिखेगा।"
+                    : "When a message is waiting to be sent, it will appear here."
+                }
+              />
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                {pendingSms.map(renderSmsRow)}
+              </div>
+            )}
+          </Card>
+
+          <Card>
+            <SectionHeader
+              title={hi ? "हाल के SMS" : "Recent SMS"}
+              subtitle={
+                hi
+                  ? "भेजे गए, न गए और रद्द किए गए — हाल के 50 संदेश।"
+                  : "The latest 50 messages — sent, failed and cancelled."
+              }
+            />
+            {recentSms.length === 0 ? (
+              <EmptyState
+                icon={<MessageSquareText size={20} />}
+                title={hi ? "अभी कोई SMS नहीं गया है" : "No SMS yet"}
+              />
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                {recentSms.map(renderSmsRow)}
+              </div>
+            )}
+          </Card>
+
+          <Card>
+            <SectionHeader
+              title={hi ? "अभिभावक लिंक" : "Parent Links"}
+              subtitle={
+                hi
+                  ? "हाल के 100 लिंक। लिंक बंद करने पर वह फिर नहीं खुलेगा — नया लिंक भेजना होगा।"
+                  : "The latest 100 links. Once a link is closed it will not open again — a new link will have to be sent."
+              }
+            />
+            {parentLinks.length === 0 ? (
+              <EmptyState
+                icon={<Link2Off size={20} />}
+                title={hi ? "अभी कोई लिंक नहीं बना है" : "No links yet"}
+              />
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                {parentLinks.map((link) => {
+                  const expired =
+                    !link.revoked_at &&
+                    new Date(link.expires_at).getTime() < Date.now();
+                  return (
+                    <div
+                      key={link.id}
+                      className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="text-sm font-medium text-slate-900 dark:text-white">
+                            {linkSubject(link)}
+                          </span>
+                          <StatusText
+                            tone={
+                              link.revoked_at
+                                ? "danger"
+                                : expired
+                                  ? "neutral"
+                                  : "success"
+                            }
+                          >
+                            {link.revoked_at
+                              ? hi
+                                ? "बंद किया गया"
+                                : "Closed"
+                              : expired
+                                ? hi
+                                  ? "समय पूरा हो गया"
+                                  : "Expired"
+                                : hi
+                                  ? "चालू है"
+                                  : "Active"}
+                          </StatusText>
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {[
+                            link.label || "",
+                            hi
+                              ? `बना: ${formatDate(link.created_at, lang)}`
+                              : `Created: ${formatDate(link.created_at, lang)}`,
+                            hi
+                              ? `समाप्ति: ${formatDate(link.expires_at, lang)}`
+                              : `Expires: ${formatDate(link.expires_at, lang)}`,
+                            hi
+                              ? `${link.view_count || 0} बार खुला`
+                              : `Opened ${link.view_count || 0} time(s)`,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      </div>
+                      {!link.revoked_at && !expired && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          {revokeConfirmId === link.id ? (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                disabled={revokingId === link.id}
+                                onClick={() => revokeLink(link)}
+                              >
+                                {revokingId === link.id
+                                  ? hi
+                                    ? "बंद हो रहा है…"
+                                    : "Closing…"
+                                  : hi
+                                    ? "हाँ, बंद कीजिए"
+                                    : "Yes, close it"}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={revokingId === link.id}
+                                onClick={() => setRevokeConfirmId(null)}
+                              >
+                                {hi ? "रद्द कीजिए" : "Cancel"}
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => setRevokeConfirmId(link.id)}
+                            >
+                              <Link2Off size={13} />{" "}
+                              {hi ? "लिंक बंद कीजिए" : "Close link"}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
       {tab === "rights" && isAdmin && (
         <Card>
-          <SectionHeader title="Users & Access Control" subtitle="Manage roles and active login status" />
+          <SectionHeader
+            title={hi ? "उपयोगकर्ता और अधिकार" : "Users & Access Control"}
+            subtitle={
+              hi
+                ? "भूमिका और लॉगिन चालू/बंद करना यहाँ से होता है।"
+                : "Manage roles and active login status."
+            }
+          />
           <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
             {profiles.map((p) => (
-              <div key={p.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div
+                key={p.id}
+                className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+              >
                 <div>
-                  <div className="text-sm font-medium text-slate-900 dark:text-white">{p.name}</div>
+                  <div className="text-sm font-medium text-slate-900 dark:text-white">
+                    {p.name}
+                  </div>
                   <div className="text-xs text-slate-500">{p.email || p.id}</div>
                 </div>
                 <div className="flex items-center gap-2">
                   <Select
                     disabled={p.id === profile?.id}
                     value={p.role}
-                    onChange={(e) => updateUserRole(p, e.target.value as Role, p.active)}
+                    onChange={(e) =>
+                      updateUserRole(p, e.target.value as Role, p.active)
+                    }
                     className="w-36"
                   >
-                    <option value="admin">Admin</option>
-                    <option value="principal">Principal</option>
-                    <option value="teacher">Teacher</option>
-                    <option value="staff">Staff</option>
-                    <option value="student">Student</option>
+                    <option value="admin">{roleLabel("admin")}</option>
+                    <option value="principal">{roleLabel("principal")}</option>
+                    <option value="teacher">{roleLabel("teacher")}</option>
+                    <option value="staff">{roleLabel("staff")}</option>
+                    <option value="student">{roleLabel("student")}</option>
                   </Select>
                   <Button
                     size="sm"
@@ -368,7 +1359,14 @@ export const SettingsView: React.FC = () => {
                     disabled={p.id === profile?.id}
                     onClick={() => updateUserRole(p, p.role, !p.active)}
                   >
-                    <Shield size={13} /> {p.active ? "Disable" : "Enable"}
+                    <Shield size={13} />{" "}
+                    {p.active
+                      ? hi
+                        ? "बंद कीजिए"
+                        : "Disable"
+                      : hi
+                        ? "चालू कीजिए"
+                        : "Enable"}
                   </Button>
                 </div>
               </div>
@@ -379,11 +1377,23 @@ export const SettingsView: React.FC = () => {
 
       {tab === "brand" && isAdmin && (
         <Card className="max-w-md">
-          <SectionHeader title="Academy Logo" subtitle="Displayed across sidebar, login, receipts, and ID cards" />
+          <SectionHeader
+            title={hi ? "अकादमी लोगो" : "Academy Logo"}
+            subtitle={
+              hi
+                ? "यह लोगो मेनू, लॉगिन, रसीद और पहचान-पत्र पर दिखता है।"
+                : "Displayed across sidebar, login, receipts, and ID cards."
+            }
+          />
           <div className="flex items-center gap-4 mb-4">
-            <img src={logoSrc} alt="Current logo" className="w-16 h-16 rounded-xl object-cover border border-slate-200" />
+            <img
+              src={logoSrc}
+              alt={hi ? "वर्तमान लोगो" : "Current logo"}
+              className="w-16 h-16 rounded-xl object-cover border border-slate-200"
+            />
             <label className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-lg bg-navy-900 text-white text-xs font-medium cursor-pointer">
-              <ImageIcon size={14} /> Upload New Logo
+              <ImageIcon size={14} />{" "}
+              {hi ? "नया लोगो चुनिए" : "Upload New Logo"}
               <input
                 type="file"
                 accept="image/*"
@@ -401,13 +1411,21 @@ export const SettingsView: React.FC = () => {
       {tab === "birthday" && isAdmin && (
         <Card className="max-w-xl">
           <SectionHeader
-            title="🎂 Birthday SMS Template"
-            subtitle="Dashboard par aaj ke janmadin par '🎂 शुभकामना भेजिए' button dabane par hi yahi sandesh SMS queue me jayega — automatic SMS nahi jata."
+            title={hi ? "जन्मदिन संदेश" : "Birthday SMS Template"}
+            subtitle={
+              hi
+                ? "डैशबोर्ड पर आज के जन्मदिन पर शुभकामना भेजने का बटन दबाने पर ही यह संदेश SMS सूची में जाएगा — अपने आप नहीं जाता।"
+                : "This message goes to the SMS list only when the birthday wishes button is pressed on the dashboard — it is not sent automatically."
+            }
           />
           <div className="space-y-3.5">
             <Field
-              label="Template"
-              hint="{naam} ki jagah poora naam, jaise likha hai, waisa hi aayega."
+              label={hi ? "संदेश" : "Template"}
+              hint={
+                hi
+                  ? "{naam} की जगह पूरा नाम, जैसा लिखा है, वैसा ही आएगा।"
+                  : "The full name, exactly as written, will appear in place of {naam}."
+              }
             >
               <Textarea
                 value={birthdayTemplate}
@@ -418,13 +1436,16 @@ export const SettingsView: React.FC = () => {
             </Field>
             {!birthdayTemplate.includes("{naam}") && (
               <div className="text-xs text-rose-600 dark:text-rose-400 font-medium">
-                चेतावनी: Template me {"{naam}"} nahi hai — sandesh me naam
-                nahi aayega.
+                {hi
+                  ? "चेतावनी: संदेश में {naam} नहीं है — संदेश में नाम नहीं आएगा।"
+                  : "Warning: the template has no {naam} — the name will not appear in the message."}
               </div>
             )}
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-[#243651] space-y-1.5">
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                उदाहरण ({BIRTHDAY_PREVIEW_NAME} ke naam ke saath)
+                {hi
+                  ? `उदाहरण (${BIRTHDAY_PREVIEW_NAME} के नाम के साथ)`
+                  : `Example (with the name ${BIRTHDAY_PREVIEW_NAME})`}
               </div>
               <div className="text-sm text-slate-800 dark:text-slate-100 break-words">
                 {birthdayPreview || "—"}
@@ -436,29 +1457,42 @@ export const SettingsView: React.FC = () => {
                     : "text-slate-500 dark:text-slate-400"
                 }`}
               >
-                {birthdayPreview.length}/{SMS_CHAR_LIMIT} अक्षर ·{" "}
-                {birthdaySmsCount} SMS
+                {birthdayPreview.length}/{SMS_CHAR_LIMIT}{" "}
+                {hi ? "अक्षर" : "characters"} · {birthdaySmsCount} SMS
                 {birthdayTooLong
-                  ? ` — चेतावनी: ${SMS_CHAR_LIMIT} अक्षर se adhik hai, ${birthdaySmsCount} SMS lagenge. Naam lamba ho to sandesh aur lamba hoga.`
-                  : " — ek SMS me jayega. Naam lamba ho to akshar badh sakte hain."}
+                  ? hi
+                    ? ` — चेतावनी: ${SMS_CHAR_LIMIT} अक्षर से अधिक है, ${birthdaySmsCount} SMS लगेंगे। नाम लंबा हो तो संदेश और लंबा होगा।`
+                    : ` — warning: longer than ${SMS_CHAR_LIMIT} characters, so ${birthdaySmsCount} SMS will be used. A longer name will make it longer still.`
+                  : hi
+                    ? " — एक SMS में जाएगा। नाम लंबा हो तो अक्षर बढ़ सकते हैं।"
+                    : " — fits in one SMS. A longer name may add characters."}
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button disabled={birthdaySaving} onClick={saveBirthdayTemplate}>
                 <Cake size={14} />{" "}
-                {birthdaySaving ? "Save ho raha hai…" : "Template Save Kijiye"}
+                {birthdaySaving
+                  ? hi
+                    ? "सहेजा जा रहा है…"
+                    : "Saving…"
+                  : hi
+                    ? "संदेश सहेजिए"
+                    : "Save Template"}
               </Button>
               <Button
                 variant="secondary"
                 disabled={birthdaySaving}
                 onClick={() => setBirthdayTemplate(DEFAULT_BIRTHDAY_TEMPLATE)}
               >
-                Default par laayein
+                {hi ? "मूल संदेश पर लाइए" : "Restore Default"}
               </Button>
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Default: {DEFAULT_BIRTHDAY_TEMPLATE} — "Default par laayein" ke
-              baad Save dabana hoga.
+              {hi ? "मूल संदेश: " : "Default: "}
+              {DEFAULT_BIRTHDAY_TEMPLATE}
+              {hi
+                ? " — मूल संदेश पर लाने के बाद सहेजना होगा।"
+                : " — after restoring the default, please save."}
             </div>
           </div>
         </Card>
@@ -466,13 +1500,23 @@ export const SettingsView: React.FC = () => {
 
       {tab === "history" && (
         <Card>
-          <SectionHeader title="Activity Audit Log" />
+          <SectionHeader
+            title={hi ? "गतिविधि विवरण" : "Activity Audit Log"}
+          />
           <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
             {logs.map((l) => (
-              <div key={l.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+              <div
+                key={l.id}
+                className="py-2.5 flex items-center justify-between gap-3 text-xs"
+              >
                 <div>
-                  <div className="font-medium text-slate-800 dark:text-slate-100">{l.description || `${l.action} ${l.table_name}`}</div>
-                  <div className="text-slate-500 mt-0.5">{l.actor_name || "System"} · {formatDate(l.created_at)}</div>
+                  <div className="font-medium text-slate-800 dark:text-slate-100">
+                    {l.description || `${l.action} ${l.table_name}`}
+                  </div>
+                  <div className="text-slate-500 mt-0.5">
+                    {l.actor_name || (hi ? "व्यवस्था" : "System")} ·{" "}
+                    {formatDate(l.created_at, lang)}
+                  </div>
                 </div>
                 <StatusText tone="neutral">{l.action}</StatusText>
               </div>
@@ -480,7 +1524,7 @@ export const SettingsView: React.FC = () => {
             {logs.length === 0 && (
               <div className="py-8 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
                 <History size={20} className="text-slate-400" />
-                No audit entries yet
+                {hi ? "अभी कोई गतिविधि दर्ज नहीं है" : "No audit entries yet"}
               </div>
             )}
           </div>

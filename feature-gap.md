@@ -83,3 +83,9 @@
 - Dastavej letterhead: pravesh-patra, praman-patra, ID card Devanagari.
 - Janmadin button (haath se) + Settings template joda.
 Baki: hisab gahrai, SMS screen, backup/restore xlsx, adhikar barikiyan, reports, antaral/batch badalna, ank/parinaam.
+
+## Teesra hissa (19 Dec 2026 raat)
+- Hisab gehrai: session, mahine-vaar aay/kharch/bachat, varshik table, salary sheet; kul/vetan sirf Admin.
+- SMS screen Settings me: pending/recent, akshar ginti, parent link band karna.
+- Backup/restore sirf Admin, dohri pushti, sms_queue/parent_links bahar.
+Baki: adhikar barikiyan, reports, antaral/batch badalna, ank/parinaam, Android SMS sender.
