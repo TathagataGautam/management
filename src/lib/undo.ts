@@ -157,7 +157,15 @@ export async function undoActivity(log: ActivityLog): Promise<UndoResult> {
 
   const { error: markError } = await sb
     .from("activity_log")
-    .update({ undone: true })
+    .update({
+      undone: true,
+      after_data: Object.fromEntries(
+        Object.keys(check.patch).map((k) => [
+          k,
+          (current as Record<string, unknown>)[k] ?? null,
+        ])
+      ),
+    })
     .eq("id", log.id);
   if (markError) {
     // Record wapas rakh diya gaya hai, par log par nishan nahi laga.
@@ -168,5 +176,138 @@ export async function undoActivity(log: ActivityLog): Promise<UndoResult> {
     );
   }
 
+  return { currentBeforeUndo: current as Record<string, unknown> };
+}
+
+// ------------------------------------------------------------------
+// Redo — undo kiye hue badlav ko phir se lagana.
+// Undo ke samay jo sthiti lagayi gayi thi woh log ke after_data me
+// rakhi jati hai; redo usi ko ulta karta hai: asal badlav wali
+// sthiti (undo se pehle wali) phir lagti hai aur log ka undone
+// nishan hat jata hai. Purane undone log, jinme after_data nahi
+// hai, redo nahi honge — saaf bata diya jayega.
+// ------------------------------------------------------------------
+
+export interface RedoCheck {
+  ok: boolean;
+  reason?: "not-undone" | "no-after-data" | UndoBlockReason;
+  patch?: Record<string, unknown>;
+}
+
+export function checkRedo(log: ActivityLog): RedoCheck {
+  if (!log.undone) return { ok: false, reason: "not-undone" };
+  if (!log.record_id) return { ok: false, reason: "no-record" };
+  if (!log.table_name || !UNDOABLE_TABLES.has(log.table_name))
+    return { ok: false, reason: "table-not-allowed" };
+  if (!isPlainObject(log.after_data))
+    return { ok: false, reason: "no-after-data" };
+  const after = log.after_data;
+  if (
+    after.id !== undefined &&
+    after.id !== null &&
+    String(after.id) !== String(log.record_id)
+  )
+    return { ok: false, reason: "before-id-mismatch" };
+  const patch: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(after)) {
+    if (STRIP_KEYS.has(key) || !KEY_RE.test(key)) continue;
+    if (value === undefined || typeof value === "function") continue;
+    patch[key] = value;
+  }
+  if (Object.keys(patch).length === 0)
+    return { ok: false, reason: "empty-before-data" };
+  return { ok: true, patch };
+}
+
+export const redoBlockLabel = (
+  reason: RedoCheck["reason"],
+  hi: boolean
+): string => {
+  if (reason === "not-undone")
+    return hi ? "यह बदलाव वापस लिया ही नहीं गया है" : "This change was not undone";
+  if (reason === "no-after-data" || reason === "empty-before-data")
+    return hi
+      ? "इस पुराने बदलाव की आगे की जानकारी सहेजी नहीं गई थी, इसलिए फिर से नहीं लगाया जा सकता"
+      : "The later data of this older change was not saved, so it cannot be redone";
+  return undoBlockLabel(reason as UndoBlockReason, hi);
+};
+
+/** Undo kiye hue log ko redo kijiye; galti par Error. */
+export async function redoActivity(log: ActivityLog): Promise<UndoResult> {
+  const check = checkRedo(log);
+  if (!check.ok || !check.patch || !log.table_name || !log.record_id) {
+    throw new Error(redoBlockLabel(check.reason, false));
+  }
+  const { data: current, error: readError } = await sb
+    .from(log.table_name)
+    .select("*")
+    .eq("id", log.record_id)
+    .maybeSingle();
+  if (readError) throw readError;
+  if (!current)
+    throw new Error("The record no longer exists, so this cannot be redone.");
+  const { error: updateError } = await sb
+    .from(log.table_name)
+    .update(check.patch)
+    .eq("id", log.record_id);
+  if (updateError) throw updateError;
+  const { error: markError } = await sb
+    .from("activity_log")
+    .update({ undone: false })
+    .eq("id", log.id);
+  if (markError) {
+    throw new Error(
+      `The change was re-applied, but clearing the undone mark failed: ${markError.message}`
+    );
+  }
+  return { currentBeforeUndo: current as Record<string, unknown> };
+}
+
+// Create ka undo: naya record kachre me (deleted_at) jayega, asal
+// delete nahi hoga — trash se wapas aa sakega. Sirf whitelist table.
+export function checkUndoCreate(log: ActivityLog): boolean {
+  return (
+    !log.undone &&
+    log.action === "create" &&
+    !!log.record_id &&
+    !!log.table_name &&
+    UNDOABLE_TABLES.has(log.table_name)
+  );
+}
+
+export async function undoCreate(log: ActivityLog): Promise<UndoResult> {
+  if (!checkUndoCreate(log) || !log.table_name || !log.record_id)
+    throw new Error("This creation cannot be undone from here.");
+  const { data: current, error: readError } = await sb
+    .from(log.table_name)
+    .select("*")
+    .eq("id", log.record_id)
+    .maybeSingle();
+  if (readError) throw readError;
+  if (!current)
+    throw new Error("The record no longer exists, so this cannot be undone.");
+  if (!("deleted_at" in (current as Record<string, unknown>)))
+    throw new Error(
+      "This kind of record has no trash, so its creation cannot be undone from here."
+    );
+  const { error: updateError } = await sb
+    .from(log.table_name)
+    .update({ deleted_at: new Date().toISOString() })
+    .eq("id", log.record_id);
+  if (updateError) throw updateError;
+  const { error: markError } = await sb
+    .from("activity_log")
+    .update({
+      undone: true,
+      after_data: {
+        deleted_at:
+          (current as Record<string, unknown>).deleted_at ?? null,
+      },
+    })
+    .eq("id", log.id);
+  if (markError)
+    throw new Error(
+      `The record was moved to trash, but marking the log as undone failed: ${markError.message}`
+    );
   return { currentBeforeUndo: current as Record<string, unknown> };
 }

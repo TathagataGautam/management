@@ -113,3 +113,11 @@ Baki saaf suchi:
 5. Parent portal me behaviour notes dikhana; logged-in student portal UPI submit.
 6. Data-star RLS: Principal/tick teacher fee rows padh sakta hai—band karna Tathagata nirnay.
 7. Kuch purani kamiyan: redo/trash screen, photo crop/upload jaanch, salary slip/heads gehrai, alumni/advance kuch hisse, new session/bulk admission/date-sheet gehrai, Admin 2FA, xlsx backup, poori Hindi har screen jaanch.
+
+## Undo/Redo + naam likhkar delete/inactive + parent link (19 Dec 2026 raat)
+- Undo/redo: Settings itihas me wapas liye badlav par "फिर से लगाइए" (Redo); undo ke samay after_data me badle column ki purani sthiti rakhi jati hai. Create ka undo record ko kachre me bhejta hai. Kachra screen (Settings itihas) se student/teacher/staff/library member wapas.
+- Student/teacher/staff/library save, gap, batch change, inactive/delete par beforeData log — undo chalega.
+- Delete/Inactive se pehle poora naam likhna padega: student (antaral + delete), library member, teacher, staff. Naam jaise likha waisa milan, bade-chhote akshar ka fark nahi. Active aasan.
+- Parent link: student suchi (desktop/mobile) aur profile se "Link भेजिए"; SMS ek count (70 akshar), ek din ek baar, abhibhavak mobile par. Link par poora student dashboard: fees, upasthiti kul/aaj-kal, test, medha, shikshak ki baat, samay-saarini, tithi-patrak, library, soochna, UPI. Link band karna Settings SMS screen se (pehle se tha).
+- Naya schema: schema_parent_link_sms.sql (sms_queue kind parent_link) — chalana baki; na chala ho to site purane kind se bhejti hai.
+Baki: Android SIM SMS sender + phone live test, gap dinon ki fees/attendance ginati, Admin UPI bharna, kuch purani gehrai (photo crop, salary heads, alumni, new session/bulk, 2FA, xlsx, poori Hindi jaanch).

@@ -1,8 +1,13 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Plus, BookOpen, Users, Settings2, CheckCircle2, RotateCcw, Send } from "lucide-react";
+import { Plus, BookOpen, Users, Settings2, CheckCircle2, RotateCcw, Send, Edit3, Power, Trash2 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
+import { logActivity } from "../lib/activity";
+import {
+  NameConfirmSheet,
+  type NameConfirmRequest,
+} from "../components/NameConfirm";
 import { formatDate, formatINR, makeReceiptNo, monthISO, todayISO } from "../lib/utils";
 import type { Book, BookIssue, LibraryMember, LibraryPayment, LibrarySettings } from "../lib/types";
 import {
@@ -88,6 +93,8 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
   });
   const [saving, setSaving] = useState(false);
   const [sendingLinkId, setSendingLinkId] = useState<string | null>(null);
+  const [nameConfirm, setNameConfirm] = useState<NameConfirmRequest | null>(null);
+  const [nameConfirmBusy, setNameConfirmBusy] = useState(false);
 
   const loadAll = async () => {
     setLoading(true);
@@ -146,6 +153,26 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         const { error } = await sb.from("library_members").insert(payload);
         if (error) throw error;
       }
+      await logActivity({
+        actor: profile,
+        action: editMember.id ? "update" : "create",
+        tableName: "library_members",
+        recordId: editMember.id || null,
+        description: `${editMember.id ? "Updated" : "Added"} library member: ${payload.name}`,
+        beforeData: editMember.id
+          ? (() => {
+              const before = members.find((x) => x.id === editMember.id);
+              return before
+                ? Object.fromEntries(
+                    Object.keys(payload).map((k) => [
+                      k,
+                      (before as unknown as Record<string, unknown>)[k] ?? null,
+                    ])
+                  )
+                : undefined;
+            })()
+          : undefined,
+      });
       toast("Member saved", { tone: "success" });
       setEditMember(null);
       await loadAll();
@@ -154,6 +181,88 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
     } finally {
       setSaving(false);
     }
+  };
+
+  // Inactive/Delete naam likhkar; Active aasan (purana niyam)
+  const memberAction = (m: LibraryMember, kind: "inactive" | "delete") => {
+    setNameConfirm({
+      name: m.name,
+      actionLabel:
+        kind === "inactive"
+          ? hi
+            ? "निष्क्रिय कीजिए"
+            : "Make Inactive"
+          : hi
+            ? "हटाइए (कचरे में)"
+            : "Delete (to trash)",
+      description:
+        kind === "inactive"
+          ? hi
+            ? "सदस्य निष्क्रिय हो जाएँगे और सीट खाली मानी जाएगी। पहले पूरा नाम लिखिए।"
+            : "The member will become inactive and the seat will be free. Type the full name first."
+          : hi
+            ? "सदस्य कचरे में जाएँगे। बाद में Settings के इतिहास से वापस लाए जा सकते हैं। पहले पूरा नाम लिखिए।"
+            : "The member will move to trash. They can be restored later from Settings history. Type the full name first.",
+      onConfirm: async () => {
+        setNameConfirmBusy(true);
+        try {
+          const patch =
+            kind === "inactive"
+              ? { active: false }
+              : { deleted_at: new Date().toISOString() };
+          const { error } = await sb
+            .from("library_members")
+            .update(patch)
+            .eq("id", m.id);
+          if (error) throw error;
+          await logActivity({
+            actor: profile,
+            action: kind === "inactive" ? "update" : "delete",
+            tableName: "library_members",
+            recordId: m.id,
+            description: `${kind === "inactive" ? "Made inactive" : "Deleted"} library member: ${m.name}`,
+            beforeData:
+              kind === "inactive" ? { active: true } : { deleted_at: null },
+          });
+          setNameConfirm(null);
+          await loadAll();
+          toast(
+            kind === "inactive"
+              ? hi
+                ? `${m.name} निष्क्रिय हो गए हैं।`
+                : `${m.name} is now inactive.`
+              : hi
+                ? `${m.name} कचरे में चले गए हैं।`
+                : `${m.name} moved to trash.`,
+            { tone: "success" }
+          );
+        } catch (err) {
+          toast(err instanceof Error ? err.message : "Failed", { tone: "error" });
+        } finally {
+          setNameConfirmBusy(false);
+        }
+      },
+    });
+  };
+
+  const reactivateMember = async (m: LibraryMember) => {
+    const { error } = await sb
+      .from("library_members")
+      .update({ active: true })
+      .eq("id", m.id);
+    if (error) return toast(error.message, { tone: "error" });
+    await logActivity({
+      actor: profile,
+      action: "update",
+      tableName: "library_members",
+      recordId: m.id,
+      description: `Reactivated library member: ${m.name}`,
+      beforeData: { active: false },
+    });
+    await loadAll();
+    toast(hi ? `${m.name} फिर सक्रिय हो गए हैं।` : `${m.name} is active again.`, {
+      tone: "success",
+    });
   };
 
   const collectLibFee = async (e: React.FormEvent) => {
@@ -458,11 +567,11 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           {tab === "members" && (
             <Card>
               <SectionHeader title="Library Members" subtitle={`${payments.filter((p) => (p.month || "").slice(0, 7) === monthISO(0)).length} fees paid this month`} />
-              {activeMembers.length === 0 ? (
+              {members.length === 0 ? (
                 <EmptyState icon={<Users size={20} />} title="No members yet" />
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
-                  {activeMembers.map((m) => (
+                  {members.map((m) => (
                     <div key={m.id} className="py-3 flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
@@ -471,6 +580,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                         <div className="text-xs text-slate-500 tabular-nums">
                           {m.seat_no ? `Seat ${m.seat_no}` : "No seat"} · {formatINR(m.fee_amount ?? settings?.fee_amount ?? 500)}/mo
                           {m.mobile ? ` · ${m.mobile}` : ""}
+                          {!m.active ? (hi ? " · निष्क्रिय" : " · Inactive") : ""}
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
@@ -484,16 +594,39 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                             <Send size={13} /> {hi ? "Link भेजिए" : "Send Link"}
                           </Button>
                         )}
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => {
-                            setPayMember(m);
-                            setPayAmount(String(m.fee_amount ?? settings?.fee_amount ?? 500));
-                          }}
-                        >
-                          Collect Fee
-                        </Button>
+                        {m.active && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setPayMember(m);
+                              setPayAmount(String(m.fee_amount ?? settings?.fee_amount ?? 500));
+                            }}
+                          >
+                            Collect Fee
+                          </Button>
+                        )}
+                        {isManager && (
+                          <>
+                            <Button size="sm" variant="secondary" onClick={() => setEditMember(m)}>
+                              <Edit3 size={13} /> {hi ? "बदलें" : "Edit"}
+                            </Button>
+                            {m.active ? (
+                              <Button size="sm" variant="secondary" onClick={() => memberAction(m, "inactive")}>
+                                <Power size={13} /> {hi ? "निष्क्रिय" : "Inactive"}
+                              </Button>
+                            ) : (
+                              <Button size="sm" variant="secondary" onClick={() => reactivateMember(m)}>
+                                <Power size={13} /> {hi ? "सक्रिय कीजिए" : "Activate"}
+                              </Button>
+                            )}
+                          </>
+                        )}
+                        {isAdmin && (
+                          <Button size="sm" variant="secondary" onClick={() => memberAction(m, "delete")}>
+                            <Trash2 size={13} /> {hi ? "हटाइए" : "Delete"}
+                          </Button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -731,6 +864,12 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           </Field>
         </form>
       </Sheet>
+      <NameConfirmSheet
+        request={nameConfirm}
+        hi={hi}
+        busy={nameConfirmBusy}
+        onClose={() => setNameConfirm(null)}
+      />
     </div>
   );
 };

@@ -210,13 +210,58 @@ interface PortalStudent {
   batch?: string | null;
   class_name?: string | null;
   admission_no?: string | null;
-  monthly_fee?: number;
   month?: string;
   month_due?: number;
   month_paid?: number;
   payments?: PortalStudentPayment[];
   attendance?: { month?: string; present?: number; absent?: number; leave?: number };
   active?: boolean;
+  admission_date?: string | null;
+  monthly_fee?: number;
+  attendance_all?: {
+    present?: number;
+    absent?: number;
+    leave?: number;
+    today?: string | null;
+    yesterday?: string | null;
+  };
+  tests?: Array<{
+    title?: string;
+    test_date?: string;
+    total?: number;
+    max?: number;
+    percentage?: number;
+    absent?: boolean;
+    marks?: Record<string, unknown> | Array<Record<string, unknown>>;
+    subjects?: Array<Record<string, unknown>>;
+  }>;
+  notices?: Array<{ title?: string; body?: string; event_date?: string | null }>;
+  timetable?: Array<{
+    day_of_week?: number | string;
+    start_time?: string;
+    end_time?: string;
+    subject?: string;
+    teacher?: string | null;
+    note?: string | null;
+  }>;
+  behaviour_notes?: Array<{ note_date?: string; kind?: string; note?: string }>;
+  exam_sheets?: Array<{ title?: string; note?: string | null; rows?: unknown }>;
+  merit?: {
+    title?: string;
+    test_date?: string;
+    max?: number;
+    rows?: Array<{ rank?: number; name?: string; total?: number; me?: boolean }>;
+    absent?: string[];
+  } | null;
+  library?: {
+    name?: string;
+    seat_no?: number | null;
+    fee_amount?: number;
+    month?: string;
+    month_paid?: number;
+    books?: LibraryBook[];
+    payments?: LibraryPaymentRow[];
+  } | null;
 }
 
 // portal_payment_info RPC ka aakaar (schema_family_upi_advance.sql)
@@ -286,6 +331,174 @@ const StudentDashboard: React.FC<{ s: PortalStudent }> = ({ s }) => {
           {Number(s.attendance.absent || 0)} दिन
           {Number(s.attendance.leave || 0) ? ` · छुट्टी ${s.attendance.leave} दिन` : ""}
         </p>
+      )}
+      {s.attendance_all && (
+        <div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-white mb-1">
+            उपस्थिति (कुल)
+          </div>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            आज: {attLabel(s.attendance_all.today)} · कल:{" "}
+            {attLabel(s.attendance_all.yesterday)}
+            <br />
+            कुल हाज़िर {Number(s.attendance_all.present || 0)} · अनुपस्थित{" "}
+            {Number(s.attendance_all.absent || 0)} · छुट्टी{" "}
+            {Number(s.attendance_all.leave || 0)}
+            {(() => {
+              const total =
+                Number(s.attendance_all.present || 0) +
+                Number(s.attendance_all.absent || 0) +
+                Number(s.attendance_all.leave || 0);
+              return total
+                ? ` · ${Math.round((Number(s.attendance_all.present || 0) / total) * 100)}%`
+                : "";
+            })()}
+          </p>
+        </div>
+      )}
+      {(s.tests || []).length > 0 && (
+        <div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-white mb-1">
+            टेस्ट परिणाम
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+            {(s.tests || []).slice(0, 10).map((t, i) => (
+              <div key={i} className="py-2 flex items-center justify-between gap-3">
+                <span className="text-sm text-slate-900 dark:text-white">
+                  {t.title}
+                  <span className="block text-[11px] text-slate-500">
+                    {formatDate(t.test_date, "hi")}
+                  </span>
+                </span>
+                <span className="text-xs text-slate-500 tabular-nums text-right">
+                  {t.absent
+                    ? "अनुपस्थित"
+                    : `${Number(t.total || 0)}${t.max ? `/${Number(t.max)}` : ""}${
+                        t.percentage != null ? ` · ${Number(t.percentage)}%` : ""
+                      }`}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {s.merit && (s.merit.rows || []).length > 0 && (
+        <div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-white mb-1">
+            मेधा सूची{s.merit.title ? ` — ${s.merit.title}` : ""}
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+            {(s.merit.rows || []).slice(0, 10).map((r, i) => (
+              <div
+                key={i}
+                className={`py-1.5 flex items-center justify-between gap-3 text-sm ${
+                  r.me
+                    ? "font-semibold text-emerald-800 dark:text-emerald-300"
+                    : "text-slate-700 dark:text-slate-200"
+                }`}
+              >
+                <span>
+                  {r.rank}. {r.name}
+                  {r.me ? " (आपका बच्चा)" : ""}
+                </span>
+                <span className="tabular-nums">{Number(r.total || 0)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {(s.behaviour_notes || []).length > 0 && (
+        <div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-white mb-1">
+            शिक्षक की बात
+          </div>
+          <div className="space-y-2">
+            {(s.behaviour_notes || []).slice(0, 10).map((n, i) => (
+              <div key={i} className="text-sm">
+                <span className="text-slate-900 dark:text-white">{n.note}</span>
+                <span className="block text-[11px] text-slate-500">
+                  {formatDate(n.note_date, "hi")}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {(s.timetable || []).length > 0 && (
+        <div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-white mb-1">
+            समय-सारणी
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+            {(s.timetable || []).map((tt, i) => (
+              <div key={i} className="py-1.5 flex items-center justify-between gap-3 text-sm">
+                <span className="text-slate-900 dark:text-white">
+                  {
+                    ["रविवार", "सोमवार", "मंगलवार", "बुधवार", "गुरुवार", "शुक्रवार", "शनिवार"][
+                      Number(tt.day_of_week) % 7
+                    ]
+                  }{" "}
+                  · {tt.subject}
+                  {tt.teacher ? ` · ${tt.teacher}` : ""}
+                </span>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  {tt.start_time}
+                  {tt.end_time ? `–${tt.end_time}` : ""}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {(s.exam_sheets || []).length > 0 && (
+        <div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-white mb-1">
+            परीक्षा तिथि-पत्रक
+          </div>
+          {(s.exam_sheets || []).map((e, i) => (
+            <p key={i} className="text-xs text-slate-500">
+              {e.title}
+              {e.note ? ` — ${e.note}` : ""}
+            </p>
+          ))}
+        </div>
+      )}
+      {s.library && (
+        <div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-white mb-1">
+            लाइब्रेरी
+          </div>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            {s.library.seat_no ? `सीट ${s.library.seat_no} · ` : ""}
+            इस महीने जमा {formatINR(s.library.month_paid)} /{" "}
+            {formatINR(s.library.fee_amount)}
+            {(s.library.books || []).length
+              ? ` · ली हुई किताबें: ${(s.library.books || [])
+                  .map(
+                    (b) =>
+                      `${b.title || ""} (वापस ${formatDate(b.due_date, "hi")})`
+                  )
+                  .join(", ")}`
+              : ""}
+          </p>
+        </div>
+      )}
+      {(s.notices || []).length > 0 && (
+        <div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-white mb-1">
+            सूचना
+          </div>
+          <div className="space-y-2">
+            {(s.notices || []).slice(0, 5).map((n, i) => (
+              <div key={i} className="text-sm">
+                <div className="font-medium text-slate-900 dark:text-white">
+                  {n.title}
+                </div>
+                <div className="text-xs text-slate-500">{n.body}</div>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
       {(s.payments || []).length > 0 && (
         <div>

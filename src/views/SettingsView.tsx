@@ -13,6 +13,8 @@ import {
   RefreshCw,
   TriangleAlert,
   Undo2,
+  Redo2,
+  Trash2,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -26,7 +28,16 @@ import {
   toCSV,
 } from "../lib/utils";
 import type { ActivityLog, Profile, Role } from "../lib/types";
-import { checkUndo, undoActivity, undoBlockLabel } from "../lib/undo";
+import {
+  checkRedo,
+  checkUndo,
+  checkUndoCreate,
+  redoActivity,
+  redoBlockLabel,
+  undoActivity,
+  undoBlockLabel,
+  undoCreate,
+} from "../lib/undo";
 import { logActivity } from "../lib/activity";
 import { invalidateCache } from "../lib/cache";
 import {
@@ -181,6 +192,7 @@ const SMS_KIND_LABELS: Record<string, [string, string]> = {
   library_partial: ["Library fees partly paid", "लाइब्रेरी फीस आंशिक जमा"],
   library_reminder: ["Library fees reminder", "लाइब्रेरी फीस स्मरण"],
   library_link: ["Library link", "लाइब्रेरी लिंक"],
+  parent_link: ["Parent link", "अभिभावक लिंक"],
   salary_paid: ["Salary paid", "वेतन दिया गया"],
   salary_partial: ["Salary partly paid", "वेतन आंशिक दिया गया"],
   advance_paid: ["Advance paid", "अग्रिम दिया गया"],
@@ -263,6 +275,13 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
   const [logAction, setLogAction] = useState("all");
   const [undoConfirmId, setUndoConfirmId] = useState<string | null>(null);
   const [undoingId, setUndoingId] = useState<string | null>(null);
+  const [redoConfirmId, setRedoConfirmId] = useState<string | null>(null);
+  // Kachra (trash): soft-delete hue record, Admin wapas la sakta hai
+  const [trashRows, setTrashRows] = useState<
+    Array<{ table: string; id: string; name: string; deleted_at?: string | null }>
+  >([]);
+  const [trashLoaded, setTrashLoaded] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [importPreview, setImportPreview] = useState<{
     table: string;
@@ -1093,7 +1112,10 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     if (undoingId) return;
     setUndoingId(log.id);
     try {
-      const { currentBeforeUndo } = await undoActivity(log);
+      const { currentBeforeUndo } =
+        checkUndo(log).ok || !checkUndoCreate(log)
+          ? await undoActivity(log)
+          : await undoCreate(log);
       await logActivity({
         actor: profile,
         action: "restore",
@@ -1122,6 +1144,113 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
       );
     } finally {
       setUndoingId(null);
+    }
+  };
+
+  const handleRedo = async (log: ActivityLog) => {
+    if (undoingId) return;
+    setUndoingId(log.id);
+    try {
+      const { currentBeforeUndo } = await redoActivity(log);
+      await logActivity({
+        actor: profile,
+        action: "restore",
+        tableName: log.table_name || "",
+        recordId: log.record_id,
+        description: `Redo: ${log.description || `${log.action} ${log.table_name}`}`,
+        beforeData: currentBeforeUndo,
+      });
+      setLogs((prev) =>
+        prev.map((l) => (l.id === log.id ? { ...l, undone: false } : l))
+      );
+      setRedoConfirmId(null);
+      invalidateCache("dash:");
+      await refreshCore(true);
+      toast(
+        hi
+          ? "बदलाव फिर से लगा दिया गया है।"
+          : "The change has been applied again.",
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        (hi ? "फिर से नहीं लगाया जा सका: " : "Could not redo: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
+    } finally {
+      setUndoingId(null);
+    }
+  };
+
+  const TRASH_TABLES: Array<[string, string, string]> = [
+    ["students", "विद्यार्थी", "Student"],
+    ["teachers", "शिक्षक", "Teacher"],
+    ["staff", "स्टाफ", "Staff"],
+    ["library_members", "लाइब्रेरी सदस्य", "Library member"],
+  ];
+  const loadTrash = async () => {
+    if (!isAdmin) return;
+    try {
+      const rows: typeof trashRows = [];
+      for (const [table] of TRASH_TABLES) {
+        const { data } = await sb
+          .from(table)
+          .select("id,name,deleted_at")
+          .not("deleted_at", "is", null)
+          .order("deleted_at", { ascending: false })
+          .limit(50);
+        for (const r of (data || []) as Array<Record<string, unknown>>) {
+          rows.push({
+            table,
+            id: String(r.id),
+            name: String(r.name || ""),
+            deleted_at: (r.deleted_at as string) || null,
+          });
+        }
+      }
+      setTrashRows(rows);
+    } finally {
+      setTrashLoaded(true);
+    }
+  };
+  useEffect(() => {
+    if (tab === "history" && isAdmin && !trashLoaded) void loadTrash();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, isAdmin, trashLoaded]);
+
+  const restoreTrash = async (row: (typeof trashRows)[number]) => {
+    if (restoringId) return;
+    setRestoringId(row.id);
+    try {
+      const { error } = await sb
+        .from(row.table)
+        .update({ deleted_at: null })
+        .eq("id", row.id);
+      if (error) throw error;
+      await logActivity({
+        actor: profile,
+        action: "restore",
+        tableName: row.table,
+        recordId: row.id,
+        description: `Restored from trash: ${row.name}`,
+        beforeData: { deleted_at: row.deleted_at || null },
+      });
+      setTrashRows((prev) => prev.filter((r) => r.id !== row.id));
+      invalidateCache("dash:");
+      await refreshCore(true);
+      toast(
+        hi ? `${row.name} वापस आ गए हैं।` : `${row.name} has been restored.`,
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        (hi ? "वापस नहीं लाया जा सका: " : "Could not restore: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
+    } finally {
+      setRestoringId(null);
     }
   };
 
@@ -1951,8 +2080,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
             title={hi ? "गतिविधि विवरण" : "Activity Audit Log"}
             subtitle={
               hi
-                ? "किसने, कब, क्या बदला। जहाँ पहले की जानकारी सहेजी गई है, वहाँ एडमिन उस बदलाव को वापस ले सकता है।"
-                : "Who changed what, and when. Where the earlier data was saved, the Admin can undo that change."
+                ? "किसने, कब, क्या बदला। जहाँ पहले की जानकारी सहेजी गई है, वहाँ एडमिन उस बदलाव को वापस ले सकता है और वापस लिए बदलाव को फिर से लगा सकता है।"
+                : "Who changed what, and when. Where the earlier data was saved, the Admin can undo that change and redo an undone change."
             }
             action={
               <Button size="sm" variant="secondary" onClick={exportLogsCSV}>
@@ -1997,7 +2126,10 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
           <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
             {filteredLogs.map((l) => {
               const check = checkUndo(l);
+              const canUndo = check.ok || checkUndoCreate(l);
+              const redoCheck = checkRedo(l);
               const confirming = undoConfirmId === l.id;
+              const confirmingRedo = redoConfirmId === l.id;
               return (
                 <div
                   key={l.id}
@@ -2016,7 +2148,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                       )}
                       {l.table_name ? ` · ${l.table_name}` : ""}
                     </div>
-                    {isAdmin && !check.ok && !l.undone && (
+                    {isAdmin && !canUndo && !l.undone && (
                       <div className="text-[11px] text-slate-400 mt-0.5">
                         {undoBlockLabel(check.reason, hi)}
                       </div>
@@ -2052,6 +2184,42 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                         </Button>
                       </div>
                     )}
+                    {confirmingRedo && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] text-rose-700 dark:text-rose-300">
+                          {hi
+                            ? "वापस लिया बदलाव फिर से लग जाएगा। पक्का?"
+                            : "The undone change will be applied again. Sure?"}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={undoingId === l.id}
+                          onClick={() => handleRedo(l)}
+                        >
+                          {undoingId === l.id
+                            ? hi
+                              ? "फिर से लगाया जा रहा है…"
+                              : "Redoing…"
+                            : hi
+                              ? "हाँ, फिर से लगाइए"
+                              : "Yes, redo"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={undoingId === l.id}
+                          onClick={() => setRedoConfirmId(null)}
+                        >
+                          {hi ? "रद्द करें" : "Cancel"}
+                        </Button>
+                      </div>
+                    )}
+                    {isAdmin && l.undone && !redoCheck.ok && (
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {redoBlockLabel(redoCheck.reason, hi)}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {l.undone ? (
@@ -2061,13 +2229,22 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                     ) : (
                       <StatusText tone="neutral">{l.action}</StatusText>
                     )}
-                    {isAdmin && check.ok && !confirming && (
+                    {isAdmin && canUndo && !confirming && (
                       <Button
                         size="sm"
                         variant="secondary"
                         onClick={() => setUndoConfirmId(l.id)}
                       >
                         <Undo2 size={13} /> {hi ? "वापस लें" : "Undo"}
+                      </Button>
+                    )}
+                    {isAdmin && l.undone && redoCheck.ok && !confirmingRedo && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setRedoConfirmId(l.id)}
+                      >
+                        <Redo2 size={13} /> {hi ? "फिर से लगाइए" : "Redo"}
                       </Button>
                     )}
                   </div>
@@ -2087,6 +2264,63 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               </div>
             )}
           </div>
+          {isAdmin && (
+            <div className="mt-5 pt-4 border-t border-slate-100 dark:border-[#1A2940]">
+              <div className="text-sm font-semibold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                <Trash2 size={15} /> {hi ? "कचरा — हटाए गए रिकॉर्ड" : "Trash — Deleted Records"}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {hi
+                  ? "हटाया गया रिकॉर्ड यहाँ से वापस लाया जा सकता है। वापस लाना आसान रखा गया है।"
+                  : "A deleted record can be brought back from here. Restoring is kept easy."}
+              </p>
+              {!trashLoaded ? (
+                <p className="text-xs text-slate-500 mt-2">{hi ? "लोड हो रहा है…" : "Loading…"}</p>
+              ) : trashRows.length === 0 ? (
+                <p className="text-xs text-slate-500 mt-2">
+                  {hi ? "कचरे में कुछ नहीं है।" : "The trash is empty."}
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-[#1A2940] mt-1">
+                  {trashRows.map((row) => (
+                    <div
+                      key={`${row.table}-${row.id}`}
+                      className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                          {row.name}
+                        </div>
+                        <div className="text-slate-500 tabular-nums">
+                          {hi
+                            ? TRASH_TABLES.find(([t]) => t === row.table)?.[1]
+                            : TRASH_TABLES.find(([t]) => t === row.table)?.[2]}
+                          {row.deleted_at
+                            ? ` · ${formatDate(row.deleted_at, lang)}`
+                            : ""}
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={restoringId === row.id}
+                        onClick={() => restoreTrash(row)}
+                      >
+                        <Undo2 size={13} />{" "}
+                        {restoringId === row.id
+                          ? hi
+                            ? "वापस लाया जा रहा है…"
+                            : "Restoring…"
+                          : hi
+                            ? "वापस लाइए"
+                            : "Restore"}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {logsHasMore && (
             <div className="mt-3">
               <Button

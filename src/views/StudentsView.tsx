@@ -15,6 +15,7 @@ import {
   Clock,
   History,
   ArrowRight,
+  Send,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -44,6 +45,11 @@ import {
   type StudentDocType,
 } from "../components/Documents";
 import { BehaviourNotes } from "../components/BehaviourNotes";
+import {
+  NameConfirmSheet,
+  nameMatches,
+  type NameConfirmRequest,
+} from "../components/NameConfirm";
 import {
   Button,
   Card,
@@ -119,6 +125,11 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const [editBatch, setEditBatch] = useState<Partial<Batch> | null>(null);
   const [docStudent, setDocStudent] = useState<{ s: Student; type: StudentDocType } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [sendingLinkId, setSendingLinkId] = useState<string | null>(null);
+  const [nameConfirm, setNameConfirm] = useState<NameConfirmRequest | null>(
+    null
+  );
+  const [nameConfirmBusy, setNameConfirmBusy] = useState(false);
 
   // Student profile sheet (opens on tapping the name)
   const [profileStudent, setProfileStudent] = useState<Student | null>(null);
@@ -147,7 +158,14 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     toDate: string;
     feeMode: GapFeeMode;
     reason: string;
-  }>({ fromDate: todayISO(), toDate: todayISO(), feeMode: "days", reason: "" });
+    confirmName: string;
+  }>({
+    fromDate: todayISO(),
+    toDate: todayISO(),
+    feeMode: "days",
+    reason: "",
+    confirmName: "",
+  });
   // Rejoin ke samay khula gap (profile ke bahar se khule to load hota hai);
   // undefined = abhi load ho raha hai, null = koi khula gap nahi
   const [rejoinOpenGap, setRejoinOpenGap] = useState<
@@ -369,6 +387,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         active: editStudent.active ?? true,
       };
       if (editStudent.id) {
+        const before = students.find((x) => x.id === editStudent.id);
         const { error } = await sb.from("students").update(payload).eq("id", editStudent.id);
         if (error) throw error;
         await logActivity({
@@ -377,6 +396,14 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           tableName: "students",
           recordId: editStudent.id,
           description: `Updated student: ${payload.name}`,
+          beforeData: before
+            ? Object.fromEntries(
+                Object.keys(payload).map((k) => [
+                  k,
+                  (before as unknown as Record<string, unknown>)[k] ?? null,
+                ])
+              )
+            : undefined,
         });
         toast("Student updated", { tone: "success" });
       } else {
@@ -409,6 +436,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       toDate: todayISO(),
       feeMode: "days",
       reason: "",
+      confirmName: "",
     });
     setRejoinOpenGap(undefined);
     setGapSheet({ student: s, mode: "start" });
@@ -420,6 +448,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       toDate: todayISO(),
       feeMode: "days",
       reason: "",
+      confirmName: "",
     });
     setRejoinOpenGap(undefined);
     setGapSheet({ student: s, mode: "rejoin" });
@@ -449,6 +478,14 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     // Khula gap load hone se pehle submit na ho (Enter key se bhi nahi)
     if (gapSheet.mode === "rejoin" && rejoinOpenGap === undefined) return;
     const s = gapSheet.student;
+    if (gapSheet.mode === "start" && !nameMatches(gapForm.confirmName, s.name)) {
+      return toast(
+        hi
+          ? "नाम मेल नहीं खाया — कुछ नहीं बदला। पूरा नाम लिखिए।"
+          : "The name did not match — nothing was changed. Type the full name.",
+        { tone: "error" }
+      );
+    }
     setSaving(true);
     try {
       if (gapSheet.mode === "start") {
@@ -514,9 +551,10 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         await logActivity({
           actor: profile,
           action: "update",
-          tableName: "student_gaps",
-          recordId: gapId,
-          description: `Gap started: ${s.name} from ${fromDate}${gapForm.reason.trim() ? ` (${gapForm.reason.trim()})` : ""}`,
+          tableName: "students",
+          recordId: s.id,
+          description: `Gap started (inactive): ${s.name} from ${fromDate}${gapForm.reason.trim() ? ` (${gapForm.reason.trim()})` : ""}`,
+          beforeData: { active: true },
         });
         toast(
           gapId
@@ -575,11 +613,12 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         await logActivity({
           actor: profile,
           action: "update",
-          tableName: "student_gaps",
-          recordId: openGap?.id || null,
+          tableName: "students",
+          recordId: s.id,
           description: openGap
             ? `Rejoined: ${s.name} on ${toDate}, fee mode ${gapForm.feeMode}`
             : `Reactivated (no open gap): ${s.name}`,
+          beforeData: { active: false },
         });
         toast(
           hi
@@ -668,9 +707,10 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       await logActivity({
         actor: profile,
         action: "update",
-        tableName: "student_batch_changes",
-        recordId: changeId,
+        tableName: "students",
+        recordId: s.id,
         description: `Batch changed: ${s.name} ${fromBatch?.name || "—"} -> ${toBatch.name} from ${changeDate}, fee from ${feeFromMonth}`,
+        beforeData: { batch_id: s.batch_id || null },
       });
       toast(
         changeId
@@ -692,19 +732,157 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     }
   };
 
-  const softDeleteStudent = async (s: Student) => {
-    const { error } = await sb
-      .from("students")
-      .update({ deleted_at: new Date().toISOString() })
-      .eq("id", s.id);
-    if (error) return toast(error.message, { tone: "error" });
-    await refreshCore(true);
-    toast(`${s.name} moved to trash`, {
-      onUndo: async () => {
-        await sb.from("students").update({ deleted_at: null }).eq("id", s.id);
-        await refreshCore(true);
+  const softDeleteStudent = (s: Student) => {
+    setNameConfirm({
+      name: s.name,
+      actionLabel: hi ? "हटाइए (कचरे में)" : "Delete (to trash)",
+      description: hi
+        ? "विद्यार्थी कचरे में जाएँगे और सूची से हट जाएँगे। बाद में Settings के इतिहास से वापस लाए जा सकते हैं। पहले पूरा नाम लिखिए।"
+        : "The student will move to trash and leave the list. They can be restored later from Settings history. Type the full name first.",
+      onConfirm: async () => {
+        setNameConfirmBusy(true);
+        try {
+          const { error } = await sb
+            .from("students")
+            .update({ deleted_at: new Date().toISOString() })
+            .eq("id", s.id);
+          if (error) throw error;
+          await logActivity({
+            actor: profile,
+            action: "delete",
+            tableName: "students",
+            recordId: s.id,
+            description: `Deleted student: ${s.name}`,
+            beforeData: { deleted_at: null },
+          });
+          setNameConfirm(null);
+          if (profileStudent?.id === s.id) setProfileStudent(null);
+          await refreshCore(true);
+          toast(
+            hi ? `${s.name} कचरे में चले गए हैं।` : `${s.name} moved to trash`,
+            {
+              onUndo: async () => {
+                await sb
+                  .from("students")
+                  .update({ deleted_at: null })
+                  .eq("id", s.id);
+                await refreshCore(true);
+              },
+            }
+          );
+        } catch (err) {
+          toast(err instanceof Error ? err.message : "Failed", {
+            tone: "error",
+          });
+        } finally {
+          setNameConfirmBusy(false);
+        }
       },
     });
+  };
+
+  // Abhibhavak ko student dashboard ka link SMS se bhejna.
+  // create_parent_link RPC token banata hai; link khulne par
+  // PortalView me poora student dashboard dikhta hai. SMS ek hi
+  // count me (70 akshar), ek din me ek baar (dedupe).
+  const sendParentLink = async (s: Student) => {
+    if (sendingLinkId) return;
+    const raw = s.father_mobile || s.mother_mobile || s.mobile || "";
+    let mobile = String(raw).replace(/\D/g, "");
+    if (mobile.length === 12 && mobile.startsWith("91")) mobile = mobile.slice(2);
+    if (mobile.length === 11 && mobile.startsWith("0")) mobile = mobile.slice(1);
+    if (mobile.length !== 10) {
+      return toast(
+        hi
+          ? `${s.name} के अभिभावक का मोबाइल नंबर नहीं है — पहले नंबर डालिए।`
+          : `${s.name} has no parent mobile number — add the number first.`,
+        { tone: "error" }
+      );
+    }
+    const dedupeKey = `parent-link:${s.id}:${todayISO()}`;
+    setSendingLinkId(s.id);
+    try {
+      const { data: existing } = await sb
+        .from("sms_queue")
+        .select("id")
+        .eq("dedupe_key", dedupeKey)
+        .maybeSingle();
+      if (existing) {
+        toast(hi ? "आज link पहले से भेजा गया है।" : "Link already sent today.");
+        return;
+      }
+      const { data: link, error: linkErr } = await sb.rpc(
+        "create_parent_link",
+        {
+          p_student: s.id,
+          p_member: null,
+          p_family: null,
+          p_days: 180,
+          p_label: "parent_link",
+        }
+      );
+      if (linkErr || !link?.token)
+        throw linkErr || new Error(hi ? "Link नहीं बना" : "Link was not created");
+      const url = `${window.location.host}/?${link.token}`;
+      const first = s.name.trim().split(/\s+/)[0] || s.name;
+      const variants = [
+        `${first} की जानकारी देखें।`,
+        `${first} जानकारी।`,
+        "जानकारी देखें।",
+      ];
+      let message = "";
+      for (const v of variants) {
+        const base = `${v} ${url}`;
+        if (base.length + " -तथागत".length <= 70) {
+          message = base + " -तथागत";
+          break;
+        }
+        if (base.length <= 70) {
+          message = base;
+          break;
+        }
+      }
+      if (!message) message = url.slice(0, 70);
+      const row = {
+        student_id: s.id,
+        parent_link_id: link.id || null,
+        mobile,
+        message,
+        dedupe_key: dedupeKey,
+        status: "pending",
+        created_by: profile?.id || null,
+      };
+      let { error } = await sb
+        .from("sms_queue")
+        .insert({ ...row, kind: "parent_link" });
+      if (error && error.code === "23514") {
+        // schema_parent_link_sms.sql abhi nahi chala — purana kind
+        ({ error } = await sb
+          .from("sms_queue")
+          .insert({ ...row, kind: "fees_reminder" }));
+      }
+      if (error) {
+        if (error.code === "23505") {
+          toast(hi ? "आज link पहले से भेजा गया है।" : "Link already sent today.");
+          return;
+        }
+        throw error;
+      }
+      toast(
+        hi
+          ? "अभिभावक link का संदेश बन गया — ऐप से जाएगा या संदेश सूची से भेजिए। Link बंद करना हो तो Settings → SMS और अभिभावक लिंक से होगा।"
+          : "Parent link message queued — it will go from the app or the SMS list. To close the link, use Settings → SMS & Parent Links.",
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        (hi ? "Link नहीं गया: " : "Link not sent: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
+    } finally {
+      setSendingLinkId(null);
+    }
   };
 
   const saveBatch = async (e: React.FormEvent) => {
@@ -959,6 +1137,15 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                                 <>
                                   <button
                                     type="button"
+                                    title={hi ? "अभिभावक को link भेजिए" : "Send parent link"}
+                                    disabled={sendingLinkId === s.id}
+                                    onClick={() => sendParentLink(s)}
+                                    className="p-2 rounded-lg text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Send size={15} />
+                                  </button>
+                                  <button
+                                    type="button"
                                     title="Edit"
                                     onClick={() => setEditStudent(s)}
                                     className="p-2 rounded-lg text-navy-700 dark:text-gold-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
@@ -1082,6 +1269,14 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                           <>
                             <button
                               type="button"
+                              disabled={sendingLinkId === s.id}
+                              onClick={() => sendParentLink(s)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer disabled:opacity-50"
+                            >
+                              <Send size={12} /> {hi ? "Link भेजिए" : "Send Link"}
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setEditStudent(s)}
                               className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
                             >
@@ -1112,6 +1307,15 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               {hi ? "बैच बदलिए" : "Change Batch"}
                             </button>
                           </>
+                        )}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => softDeleteStudent(s)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-rose-700 dark:text-rose-400 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
+                          >
+                            <Trash2 size={12} /> {hi ? "हटाइए" : "Delete"}
+                          </button>
                         )}
                       </div>
                     </div>
@@ -1530,6 +1734,24 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                       <Layers size={14} />{" "}
                       {hi ? "बैच बदलिए" : "Change Batch"}
                     </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={sendingLinkId === s.id}
+                      onClick={() => sendParentLink(s)}
+                    >
+                      <Send size={14} />{" "}
+                      {hi ? "अभिभावक को link भेजिए" : "Send Parent Link"}
+                    </Button>
+                    {isAdmin && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => softDeleteStudent(s)}
+                      >
+                        <Trash2 size={14} /> {hi ? "हटाइए" : "Delete"}
+                      </Button>
+                    )}
                   </div>
                 )}
 
@@ -1804,7 +2026,9 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
               form="gap-form"
               disabled={
                 saving ||
-                (gapSheet?.mode === "rejoin" && rejoinOpenGap === undefined)
+                (gapSheet?.mode === "rejoin" && rejoinOpenGap === undefined) ||
+                (gapSheet?.mode === "start" &&
+                  !nameMatches(gapForm.confirmName, gapSheet.student.name))
               }
             >
               {saving
@@ -1854,6 +2078,29 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                     onChange={(e) =>
                       setGapForm({ ...gapForm, reason: e.target.value })
                     }
+                  />
+                </Field>
+                <Field
+                  label={
+                    hi
+                      ? `पूरा नाम लिखिए: ${gapSheet.student.name}`
+                      : `Type the full name: ${gapSheet.student.name}`
+                  }
+                  required
+                  hint={
+                    hi
+                      ? "निष्क्रिय करने से पहले नाम लिखना ज़रूरी है।"
+                      : "Typing the name is required before making inactive."
+                  }
+                >
+                  <Input
+                    required
+                    value={gapForm.confirmName}
+                    onChange={(e) =>
+                      setGapForm({ ...gapForm, confirmName: e.target.value })
+                    }
+                    placeholder={gapSheet.student.name}
+                    autoComplete="off"
                   />
                 </Field>
               </>
@@ -2084,6 +2331,12 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         logoSrc={logoSrc}
         initialType={docStudent?.type ?? "letter"}
         onClose={() => setDocStudent(null)}
+      />
+      <NameConfirmSheet
+        request={nameConfirm}
+        hi={hi}
+        busy={nameConfirmBusy}
+        onClose={() => setNameConfirm(null)}
       />
     </div>
   );

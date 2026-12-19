@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { Plus, Users, Briefcase, Wallet, Printer } from "lucide-react";
+import { Plus, Users, Briefcase, Wallet, Printer, Power, Trash2 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
+import { useI18n } from "../lib/i18n";
+import { logActivity } from "../lib/activity";
+import {
+  NameConfirmSheet,
+  type NameConfirmRequest,
+} from "../components/NameConfirm";
 import { ACADEMY_INFO, formatDate, formatINR, makeReceiptNo, monthISO, todayISO } from "../lib/utils";
 import type { StaffMember, Teacher } from "../lib/types";
 import {
@@ -19,8 +25,13 @@ import {
 } from "../components/ui/Primitives";
 
 export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
-  const { teachers, staff, profile, isAdmin, logoSrc, refreshCore } = useAppData();
+  const { teachers, staff, profile, isAdmin, isManager, logoSrc, refreshCore } =
+    useAppData();
+  const { lang } = useI18n();
+  const hi = lang === "hi";
   const { toast } = useToast();
+  const [nameConfirm, setNameConfirm] = useState<NameConfirmRequest | null>(null);
+  const [nameConfirmBusy, setNameConfirmBusy] = useState(false);
 
   const [tab, setTab] = useState(
     initialSub === "staff" ? "staff" : initialSub === "payroll" ? "payroll" : "teachers"
@@ -70,6 +81,26 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
         ? await sb.from("teachers").update(payload).eq("id", editTeacher.id)
         : await sb.from("teachers").insert(payload);
       if (error) throw error;
+      await logActivity({
+        actor: profile,
+        action: editTeacher.id ? "update" : "create",
+        tableName: "teachers",
+        recordId: editTeacher.id || null,
+        description: `${editTeacher.id ? "Updated" : "Added"} teacher: ${payload.name}`,
+        beforeData: editTeacher.id
+          ? (() => {
+              const before = teachers.find((x) => x.id === editTeacher.id);
+              return before
+                ? Object.fromEntries(
+                    Object.keys(payload).map((k) => [
+                      k,
+                      (before as unknown as Record<string, unknown>)[k] ?? null,
+                    ])
+                  )
+                : undefined;
+            })()
+          : undefined,
+      });
       toast("Faculty saved", { tone: "success" });
       setEditTeacher(null);
       await refreshCore(true);
@@ -97,6 +128,26 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
         ? await sb.from("staff").update(payload).eq("id", editStaff.id)
         : await sb.from("staff").insert(payload);
       if (error) throw error;
+      await logActivity({
+        actor: profile,
+        action: editStaff.id ? "update" : "create",
+        tableName: "staff",
+        recordId: editStaff.id || null,
+        description: `${editStaff.id ? "Updated" : "Added"} staff: ${payload.name}`,
+        beforeData: editStaff.id
+          ? (() => {
+              const before = staff.find((x) => x.id === editStaff.id);
+              return before
+                ? Object.fromEntries(
+                    Object.keys(payload).map((k) => [
+                      k,
+                      (before as unknown as Record<string, unknown>)[k] ?? null,
+                    ])
+                  )
+                : undefined;
+            })()
+          : undefined,
+      });
       toast("Staff member saved", { tone: "success" });
       setEditStaff(null);
       await refreshCore(true);
@@ -105,6 +156,93 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
     } finally {
       setSaving(false);
     }
+  };
+
+  // Inactive/Delete naam likhkar; Active aasan (purana niyam)
+  const personAction = (
+    table: "teachers" | "staff",
+    person: Teacher | StaffMember,
+    kind: "inactive" | "delete"
+  ) => {
+    setNameConfirm({
+      name: person.name,
+      actionLabel:
+        kind === "inactive"
+          ? hi
+            ? "निष्क्रिय कीजिए"
+            : "Make Inactive"
+          : hi
+            ? "हटाइए (कचरे में)"
+            : "Delete (to trash)",
+      description:
+        kind === "inactive"
+          ? hi
+            ? "ये निष्क्रिय हो जाएँगे। पहले पूरा नाम लिखिए।"
+            : "This person will become inactive. Type the full name first."
+          : hi
+            ? "ये कचरे में जाएँगे। बाद में Settings के इतिहास से वापस लाए जा सकते हैं। पहले पूरा नाम लिखिए।"
+            : "This person will move to trash. They can be restored later from Settings history. Type the full name first.",
+      onConfirm: async () => {
+        setNameConfirmBusy(true);
+        try {
+          const patch =
+            kind === "inactive"
+              ? { active: false }
+              : { deleted_at: new Date().toISOString() };
+          const { error } = await sb.from(table).update(patch).eq("id", person.id);
+          if (error) throw error;
+          await logActivity({
+            actor: profile,
+            action: kind === "inactive" ? "update" : "delete",
+            tableName: table,
+            recordId: person.id,
+            description: `${kind === "inactive" ? "Made inactive" : "Deleted"} ${table === "teachers" ? "teacher" : "staff"}: ${person.name}`,
+            beforeData:
+              kind === "inactive" ? { active: true } : { deleted_at: null },
+          });
+          setNameConfirm(null);
+          await refreshCore(true);
+          toast(
+            kind === "inactive"
+              ? hi
+                ? `${person.name} निष्क्रिय हो गए हैं।`
+                : `${person.name} is now inactive.`
+              : hi
+                ? `${person.name} कचरे में चले गए हैं।`
+                : `${person.name} moved to trash.`,
+            { tone: "success" }
+          );
+        } catch (err) {
+          toast(err instanceof Error ? err.message : "Failed", { tone: "error" });
+        } finally {
+          setNameConfirmBusy(false);
+        }
+      },
+    });
+  };
+
+  const reactivatePerson = async (
+    table: "teachers" | "staff",
+    person: Teacher | StaffMember
+  ) => {
+    const { error } = await sb
+      .from(table)
+      .update({ active: true })
+      .eq("id", person.id);
+    if (error) return toast(error.message, { tone: "error" });
+    await logActivity({
+      actor: profile,
+      action: "update",
+      tableName: table,
+      recordId: person.id,
+      description: `Reactivated ${table === "teachers" ? "teacher" : "staff"}: ${person.name}`,
+      beforeData: { active: false },
+    });
+    await refreshCore(true);
+    toast(
+      hi ? `${person.name} फिर सक्रिय हो गए हैं।` : `${person.name} is active again.`,
+      { tone: "success" }
+    );
   };
 
   const savePayroll = async (e: React.FormEvent) => {
@@ -191,6 +329,21 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                   <div className="flex items-center gap-2">
                     <StatusText tone={tr.active ? "success" : "danger"}>{tr.active ? "Active" : "Inactive"}</StatusText>
                     <Button size="sm" variant="secondary" onClick={() => setEditTeacher(tr)}>Edit</Button>
+                    {isManager &&
+                      (tr.active ? (
+                        <Button size="sm" variant="secondary" onClick={() => personAction("teachers", tr, "inactive")}>
+                          <Power size={13} /> {hi ? "निष्क्रिय" : "Inactive"}
+                        </Button>
+                      ) : (
+                        <Button size="sm" variant="secondary" onClick={() => reactivatePerson("teachers", tr)}>
+                          <Power size={13} /> {hi ? "सक्रिय कीजिए" : "Activate"}
+                        </Button>
+                      ))}
+                    {isAdmin && (
+                      <Button size="sm" variant="secondary" onClick={() => personAction("teachers", tr, "delete")}>
+                        <Trash2 size={13} /> {hi ? "हटाइए" : "Delete"}
+                      </Button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -217,6 +370,21 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                   <div className="flex items-center gap-2">
                     <StatusText tone={st.active ? "success" : "danger"}>{st.active ? "Active" : "Inactive"}</StatusText>
                     <Button size="sm" variant="secondary" onClick={() => setEditStaff(st)}>Edit</Button>
+                    {isManager &&
+                      (st.active ? (
+                        <Button size="sm" variant="secondary" onClick={() => personAction("staff", st, "inactive")}>
+                          <Power size={13} /> {hi ? "निष्क्रिय" : "Inactive"}
+                        </Button>
+                      ) : (
+                        <Button size="sm" variant="secondary" onClick={() => reactivatePerson("staff", st)}>
+                          <Power size={13} /> {hi ? "सक्रिय कीजिए" : "Activate"}
+                        </Button>
+                      ))}
+                    {isAdmin && (
+                      <Button size="sm" variant="secondary" onClick={() => personAction("staff", st, "delete")}>
+                        <Trash2 size={13} /> {hi ? "हटाइए" : "Delete"}
+                      </Button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -376,6 +544,12 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
           </div>
         )}
       </Sheet>
+      <NameConfirmSheet
+        request={nameConfirm}
+        hi={hi}
+        busy={nameConfirmBusy}
+        onClose={() => setNameConfirm(null)}
+      />
     </div>
   );
 };
