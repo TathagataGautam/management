@@ -1,0 +1,578 @@
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  GraduationCap,
+  CalendarCheck,
+  Wallet,
+  Users,
+  Plus,
+  Library,
+  ArrowRight,
+  Clock,
+  Cake,
+  BookX,
+  AlertTriangle,
+  Smartphone,
+} from "lucide-react";
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  AreaChart,
+  Area,
+} from "recharts";
+import { sb } from "../lib/supabase";
+import { swrFetch } from "../lib/cache";
+import { useAppData } from "../lib/appContext";
+import { useI18n } from "../lib/i18n";
+import {
+  formatINR,
+  formatMonthLabel,
+  monthISO,
+  todayISO,
+} from "../lib/utils";
+import type { ActivityLog, AppRoute } from "../lib/types";
+import {
+  Button,
+  Card,
+  EmptyState,
+  SectionHeader,
+  StatCard,
+  TableSkeleton,
+} from "../components/ui/Primitives";
+
+interface DashData {
+  todayAtt: Array<{ student_id: string; status: string }>;
+  monthFees: Array<{ student_id: string; amount_paid: number; month: string }>;
+  recentFees: Array<{ month: string; amount_paid: number }>;
+  weekAtt: Array<{ date: string; status: string }>;
+  overdueBooks: number;
+  pendingOnline: number;
+  openEnquiries: number;
+  recentLogs: ActivityLog[];
+}
+
+export const DashboardView: React.FC<{
+  onNavigate: (route: AppRoute) => void;
+}> = ({ onNavigate }) => {
+  const { students, batches, teachers, staff, profile, isManager } = useAppData();
+  const { lang, t } = useI18n();
+  const [data, setData] = useState<DashData | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const curMonth = monthISO(0);
+  const today = todayISO();
+  const sixMonthsAgo = `${monthISO(-5)}-01`;
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const res = await swrFetch<DashData>(
+          `dash:${profile?.id}:${curMonth}:${today}`,
+          async () => {
+            const sevenDaysAgo = new Date();
+            sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
+            const sevenStr = sevenDaysAgo.toLocaleDateString("en-CA");
+
+            const [attRes, feeRes, weekRes, bookRes, onlineRes, enqRes, logRes] =
+              await Promise.all([
+                sb
+                  .from("attendance")
+                  .select("student_id,status")
+                  .eq("date", today)
+                  .is("deleted_at", null),
+                sb
+                  .from("fees_payments")
+                  .select("student_id,amount_paid,month")
+                  .gte("month", sixMonthsAgo.slice(0, 7))
+                  .is("deleted_at", null),
+                sb
+                  .from("attendance")
+                  .select("date,status")
+                  .gte("date", sevenStr)
+                  .is("deleted_at", null),
+                sb
+                  .from("book_issues")
+                  .select("id", { count: "exact", head: true })
+                  .eq("status", "issued")
+                  .lt("due_date", today)
+                  .is("deleted_at", null),
+                sb
+                  .from("online_payment_requests")
+                  .select("id", { count: "exact", head: true })
+                  .eq("status", "pending")
+                  .is("deleted_at", null),
+                sb
+                  .from("enquiries")
+                  .select("id", { count: "exact", head: true })
+                  .in("status", ["new", "contacted", "visited"])
+                  .is("deleted_at", null),
+                sb
+                  .from("activity_log")
+                  .select("id,actor_name,action,table_name,description,created_at")
+                  .order("created_at", { ascending: false })
+                  .limit(6),
+              ]);
+
+            const allFees = (feeRes.data || []) as Array<{
+              student_id: string;
+              amount_paid: number;
+              month: string;
+            }>;
+
+            return {
+              todayAtt: (attRes.data || []) as Array<{ student_id: string; status: string }>,
+              monthFees: allFees.filter((f) => (f.month || "").slice(0, 7) === curMonth),
+              recentFees: allFees,
+              weekAtt: (weekRes.data || []) as Array<{ date: string; status: string }>,
+              overdueBooks: bookRes.count || 0,
+              pendingOnline: onlineRes.count || 0,
+              openEnquiries: enqRes.count || 0,
+              recentLogs: (logRes.data || []) as ActivityLog[],
+            };
+          },
+          { maxAgeMs: 60_000 }
+        );
+        if (active) setData(res);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      active = false;
+    };
+  }, [profile?.id, curMonth, today, sixMonthsAgo]);
+
+  const activeStudents = useMemo(() => students.filter((s) => s.active), [students]);
+  const activeTeachers = useMemo(() => teachers.filter((t) => t.active), [teachers]);
+  const activeStaff = useMemo(() => staff.filter((s) => s.active), [staff]);
+  const activeBatches = useMemo(() => batches.filter((b) => b.active), [batches]);
+
+  const presentToday = data?.todayAtt.filter((a) => a.status === "present").length || 0;
+  const absentToday = data?.todayAtt.filter((a) => a.status === "absent").length || 0;
+  const attTotal = data?.todayAtt.length || 0;
+  const attPct = attTotal > 0 ? Math.round((presentToday / attTotal) * 100) : 0;
+
+  const collectedMonth = (data?.monthFees || []).reduce(
+    (s, f) => s + Number(f.amount_paid || 0),
+    0
+  );
+
+  const expectedMonth = useMemo(() => {
+    const batchFeeMap = new Map<string, number>();
+    activeBatches.forEach((b) =>
+      batchFeeMap.set(b.id, Number(b.monthly_fee ?? b.fee_amount ?? 0))
+    );
+    return activeStudents.reduce((sum, s) => {
+      const base = Number(s.fee_amount ?? (s.batch_id ? batchFeeMap.get(s.batch_id) : 0) ?? 0);
+      const disc = Number(s.discount || 0);
+      return sum + Math.max(0, base - disc);
+    }, 0);
+  }, [activeStudents, activeBatches]);
+
+  const pendingMonth = Math.max(0, expectedMonth - collectedMonth);
+
+  const feeChartData = useMemo(() => {
+    const months = [-5, -4, -3, -2, -1, 0].map((o) => monthISO(o));
+    const map = new Map<string, number>();
+    months.forEach((m) => map.set(m, 0));
+    (data?.recentFees || []).forEach((f) => {
+      const ym = (f.month || "").slice(0, 7);
+      if (map.has(ym)) map.set(ym, (map.get(ym) || 0) + Number(f.amount_paid || 0));
+    });
+    return months.map((m) => ({
+      month: formatMonthLabel(m, lang).replace(/\s\d{4}$/, ""),
+      amount: Math.round(map.get(m) || 0),
+    }));
+  }, [data?.recentFees, lang]);
+
+  const attChartData = useMemo(() => {
+    const days: string[] = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      days.push(d.toLocaleDateString("en-CA"));
+    }
+    const grouped = new Map<string, { p: number; total: number }>();
+    days.forEach((d) => grouped.set(d, { p: 0, total: 0 }));
+    (data?.weekAtt || []).forEach((a) => {
+      const g = grouped.get(a.date);
+      if (g) {
+        g.total++;
+        if (a.status === "present") g.p++;
+      }
+    });
+    return days.map((d) => {
+      const g = grouped.get(d)!;
+      const pct = g.total > 0 ? Math.round((g.p / g.total) * 100) : 0;
+      const dt = new Date(`${d}T00:00:00`);
+      return {
+        day: dt.toLocaleDateString(lang === "hi" ? "hi-IN" : "en-IN", {
+          weekday: "short",
+        }),
+        pct,
+        present: g.p,
+      };
+    });
+  }, [data?.weekAtt, lang]);
+
+  const batchProgress = useMemo(() => {
+    const paidByStudent = new Map<string, number>();
+    (data?.monthFees || []).forEach((f) => {
+      paidByStudent.set(
+        f.student_id,
+        (paidByStudent.get(f.student_id) || 0) + Number(f.amount_paid || 0)
+      );
+    });
+    return activeBatches
+      .map((b) => {
+        const list = activeStudents.filter((s) => s.batch_id === b.id);
+        const batchFee = Number(b.monthly_fee ?? b.fee_amount ?? 0);
+        const target = list.reduce(
+          (sum, s) => sum + Math.max(0, Number(s.fee_amount ?? batchFee) - Number(s.discount || 0)),
+          0
+        );
+        const paid = list.reduce((sum, s) => sum + (paidByStudent.get(s.id) || 0), 0);
+        const pct = target > 0 ? Math.min(100, Math.round((paid / target) * 100)) : 0;
+        return { id: b.id, name: b.name, count: list.length, target, paid, pct };
+      })
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+  }, [activeBatches, activeStudents, data?.monthFees]);
+
+  const birthdays = useMemo(() => {
+    const now = new Date();
+    const todayMD = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const tmr = new Date(now);
+    tmr.setDate(tmr.getDate() + 1);
+    const tmrMD = `${String(tmr.getMonth() + 1).padStart(2, "0")}-${String(tmr.getDate()).padStart(2, "0")}`;
+    return activeStudents
+      .filter((s) => {
+        if (!s.dob || s.dob.length < 10) return false;
+        const md = s.dob.slice(5, 10);
+        return md === todayMD || md === tmrMD;
+      })
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        when: s.dob!.slice(5, 10) === todayMD ? (lang === "hi" ? "आज" : "Today") : (lang === "hi" ? "कल" : "Tomorrow"),
+      }));
+  }, [activeStudents, lang]);
+
+  return (
+    <div className="space-y-5">
+      {/* Greeting & Quick Actions Row */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+            {lang === "hi"
+              ? `नमस्ते, ${profile?.name || ""}`
+              : `Welcome back, ${profile?.name || "Team"}`}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+            {new Date().toLocaleDateString(lang === "hi" ? "hi-IN" : "en-IN", {
+              weekday: "long",
+              day: "numeric",
+              month: "long",
+              year: "numeric",
+            })}
+            {" · "}
+            {activeBatches.length} {lang === "hi" ? "सक्रिय बैच" : "active batches"}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+          <Button size="sm" onClick={() => onNavigate({ id: "fees" })}>
+            <Wallet size={14} />
+            {t("collectFee")}
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => onNavigate({ id: "attendance" })}
+          >
+            <CalendarCheck size={14} />
+            {t("markAttendance")}
+          </Button>
+          {isManager && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onNavigate({ id: "students", sub: "new" })}
+            >
+              <Plus size={14} />
+              {t("newStudent")}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* 4-Column Executive KPI Row */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <StatCard
+          label={t("kpiStudents")}
+          value={activeStudents.length}
+          meta={`${activeBatches.length} ${lang === "hi" ? "बैच" : "batches"}`}
+          icon={<GraduationCap size={18} />}
+          tone="navy"
+          onClick={() => onNavigate({ id: "students" })}
+        />
+        <StatCard
+          label={t("kpiAttendance")}
+          value={attTotal > 0 ? `${attPct}%` : "—"}
+          meta={
+            attTotal > 0
+              ? `${presentToday} ${t("present")} · ${absentToday} ${t("absent")}`
+              : lang === "hi"
+                ? "अभी दर्ज नहीं"
+                : "Not marked yet"
+          }
+          icon={<CalendarCheck size={18} />}
+          tone="emerald"
+          onClick={() => onNavigate({ id: "attendance" })}
+        />
+        <StatCard
+          label={t("kpiFeesCollected")}
+          value={formatINR(collectedMonth)}
+          meta={`${formatINR(pendingMonth)} ${t("pendingDues")}`}
+          icon={<Wallet size={18} />}
+          tone="gold"
+          onClick={() => onNavigate({ id: "fees" })}
+        />
+        <StatCard
+          label={t("kpiStaff")}
+          value={activeTeachers.length + activeStaff.length}
+          meta={`${activeTeachers.length} ${lang === "hi" ? "शिक्षक" : "faculty"} · ${activeStaff.length} ${lang === "hi" ? "स्टाफ" : "staff"}`}
+          icon={<Users size={18} />}
+          tone="amber"
+          onClick={isManager ? () => onNavigate({ id: "staff" }) : undefined}
+        />
+      </div>
+
+      {/* Charts Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <Card className="lg:col-span-7">
+          <SectionHeader
+            title={t("chartFeesTitle")}
+            subtitle={t("chartFeesSub")}
+            action={
+              <button
+                type="button"
+                onClick={() => onNavigate({ id: "fees", sub: "defaulters" })}
+                className="text-xs font-medium text-navy-700 dark:text-gold-400 hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                View dues <ArrowRight size={13} />
+              </button>
+            }
+          />
+          {loading ? (
+            <TableSkeleton rows={5} />
+          ) : (
+            <div className="h-[240px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={feeChartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#94A3B8" strokeOpacity={0.2} />
+                  <XAxis dataKey="month" tick={{ fontSize: 11, fill: "#64748B" }} axisLine={false} tickLine={false} />
+                  <YAxis
+                    tick={{ fontSize: 11, fill: "#64748B" }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(v) => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v))}
+                  />
+                  <Tooltip
+                    formatter={(val: unknown) => [formatINR(Number(val || 0)), "Collected"]}
+                    contentStyle={{
+                      borderRadius: 10,
+                      border: "1px solid #E2E8F0",
+                      fontSize: 12,
+                    }}
+                  />
+                  <Bar dataKey="amount" fill="#0F2C59" radius={[6, 6, 0, 0]} maxBarSize={40} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Card>
+
+        <Card className="lg:col-span-5">
+          <SectionHeader
+            title={t("chartAttTitle")}
+            subtitle={t("chartAttSub")}
+          />
+          {loading ? (
+            <TableSkeleton rows={5} />
+          ) : (
+            <div className="h-[240px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={attChartData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="attGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#C59B27" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="#C59B27" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#94A3B8" strokeOpacity={0.2} />
+                  <XAxis dataKey="day" tick={{ fontSize: 11, fill: "#64748B" }} axisLine={false} tickLine={false} />
+                  <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: "#64748B" }} axisLine={false} tickLine={false} tickFormatter={(v) => `${v}%`} />
+                  <Tooltip
+                    formatter={(val: unknown) => [`${Number(val || 0)}%`, "Present"]}
+                    contentStyle={{
+                      borderRadius: 10,
+                      border: "1px solid #E2E8F0",
+                      fontSize: 12,
+                    }}
+                  />
+                  <Area type="monotone" dataKey="pct" stroke="#C59B27" strokeWidth={2.2} fill="url(#attGrad)" />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {/* Bottom Operational Split */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Batch Collection Progress */}
+        <Card className="lg:col-span-5">
+          <SectionHeader
+            title={t("batchCollection")}
+            subtitle={formatMonthLabel(curMonth, lang)}
+          />
+          {batchProgress.length === 0 ? (
+            <EmptyState
+              icon={<GraduationCap size={20} />}
+              title={t("noData")}
+              description="Add batches and students to monitor monthly fee progress."
+            />
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+              {batchProgress.map((b) => (
+                <div key={b.id} className="py-3 first:pt-0 last:pb-0">
+                  <div className="flex items-center justify-between text-sm mb-1.5">
+                    <span className="font-medium text-slate-800 dark:text-slate-100 truncate pr-2">
+                      {b.name}
+                    </span>
+                    <span className="text-xs font-mono text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
+                      {formatINR(b.paid)} / {formatINR(b.target)} ({b.pct}%)
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-navy-800 dark:bg-gold-500 transition-all duration-300"
+                      style={{ width: `${b.pct}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        {/* Attention Queue */}
+        <Card className="lg:col-span-4">
+          <SectionHeader title={t("attentionNeeded")} />
+          <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+            {[
+              {
+                label: "Pending online fee approvals",
+                count: data?.pendingOnline || 0,
+                icon: Smartphone,
+                tone: "text-amber-600",
+                go: { id: "fees" as const, sub: "online" },
+              },
+              {
+                label: "Overdue library books",
+                count: data?.overdueBooks || 0,
+                icon: BookX,
+                tone: "text-rose-600",
+                go: { id: "library" as const, sub: "issues" },
+              },
+              {
+                label: "Open admission enquiries",
+                count: data?.openEnquiries || 0,
+                icon: AlertTriangle,
+                tone: "text-navy-700 dark:text-gold-400",
+                go: { id: "operations" as const, sub: "enquiries" },
+              },
+              {
+                label: "Upcoming birthdays (today/tomorrow)",
+                count: birthdays.length,
+                icon: Cake,
+                tone: "text-emerald-600",
+                go: { id: "students" as const },
+              },
+            ].map((row) => {
+              const Icon = row.icon;
+              return (
+                <button
+                  key={row.label}
+                  type="button"
+                  onClick={() => onNavigate(row.go)}
+                  className="w-full py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3 text-left hover:opacity-80 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-200 min-w-0">
+                    <Icon size={16} className={`shrink-0 ${row.tone}`} />
+                    <span className="truncate">{row.label}</span>
+                  </span>
+                  <span className="font-mono text-sm font-semibold text-slate-900 dark:text-white tabular-nums shrink-0">
+                    {row.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {birthdays.length > 0 && (
+            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-[#1A2940] text-xs text-slate-500">
+              {birthdays.map((b) => `${b.name} (${b.when})`).join(" · ")}
+            </div>
+          )}
+          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-[#1A2940]">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="w-full"
+              onClick={() => onNavigate({ id: "library" })}
+            >
+              <Library size={14} />
+              {t("openLibrary")}
+            </Button>
+          </div>
+        </Card>
+
+        {/* Recent Activity Feed */}
+        <Card className="lg:col-span-3">
+          <SectionHeader title={t("recentActivity")} />
+          {!data || data.recentLogs.length === 0 ? (
+            <EmptyState
+              icon={<Clock size={18} />}
+              title="No recent activity"
+            />
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+              {data.recentLogs.map((log) => (
+                <div key={log.id} className="py-2.5 first:pt-0 last:pb-0">
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-100 line-clamp-2">
+                    {log.description || `${log.action} ${log.table_name}`}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                    {log.actor_name || "System"} ·{" "}
+                    {new Date(log.created_at).toLocaleDateString(
+                      lang === "hi" ? "hi-IN" : "en-IN",
+                      { day: "2-digit", month: "short" }
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+};
+export default DashboardView;

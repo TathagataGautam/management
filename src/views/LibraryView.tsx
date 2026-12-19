@@ -1,0 +1,588 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { Plus, BookOpen, Users, Settings2, CheckCircle2, RotateCcw } from "lucide-react";
+import { sb } from "../lib/supabase";
+import { useAppData } from "../lib/appContext";
+import { formatDate, formatINR, makeReceiptNo, monthISO, todayISO } from "../lib/utils";
+import type { Book, BookIssue, LibraryMember, LibraryPayment, LibrarySettings } from "../lib/types";
+import {
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  SectionHeader,
+  SegmentedTabs,
+  Select,
+  Sheet,
+  StatusText,
+  TableSkeleton,
+  useToast,
+} from "../components/ui/Primitives";
+
+export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
+  const { profile, isAdmin, isManager } = useAppData();
+  const { toast } = useToast();
+
+  const [tab, setTab] = useState(initialSub === "issues" ? "books" : "seats");
+  const [settings, setSettings] = useState<LibrarySettings | null>(null);
+  const [members, setMembers] = useState<LibraryMember[]>([]);
+  const [payments, setPayments] = useState<LibraryPayment[]>([]);
+  const [books, setBooks] = useState<Book[]>([]);
+  const [issues, setIssues] = useState<BookIssue[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [editMember, setEditMember] = useState<Partial<LibraryMember> | null>(null);
+  const [payMember, setPayMember] = useState<LibraryMember | null>(null);
+  const [payAmount, setPayAmount] = useState("500");
+  const [payMethod, setPayMethod] = useState<"cash" | "upi" | "bank" | "other">("cash");
+  const [editBook, setEditBook] = useState<Partial<Book> | null>(null);
+  const [issueSheet, setIssueSheet] = useState(false);
+  const [issueBookId, setIssueBookId] = useState("");
+  const [issueMemberId, setIssueMemberId] = useState("");
+  const [issueDue, setIssueDue] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 14);
+    return d.toLocaleDateString("en-CA");
+  });
+  const [saving, setSaving] = useState(false);
+
+  const loadAll = async () => {
+    setLoading(true);
+    try {
+      const [sRes, mRes, pRes, bRes, iRes] = await Promise.all([
+        sb.from("library_settings").select("*").eq("id", 1).maybeSingle(),
+        sb.from("library_members").select("*").is("deleted_at", null).order("seat_no", { ascending: true }),
+        sb.from("library_payments").select("*").is("deleted_at", null).order("created_at", { ascending: false }).limit(200),
+        sb.from("books").select("*").is("deleted_at", null).order("title"),
+        sb.from("book_issues").select("*").is("deleted_at", null).order("issue_date", { ascending: false }),
+      ]);
+      setSettings((sRes.data as LibrarySettings) || { id: 1, total_seats: 30, fee_amount: 500, timing: "6 AM - 1 AM" });
+      setMembers((mRes.data as LibraryMember[]) || []);
+      setPayments((pRes.data as LibraryPayment[]) || []);
+      setBooks((bRes.data as Book[]) || []);
+      setIssues((iRes.data as BookIssue[]) || []);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+  }, []);
+
+  const activeMembers = useMemo(() => members.filter((m) => m.active), [members]);
+  const seatMap = useMemo(() => {
+    const map = new Map<number, LibraryMember>();
+    activeMembers.forEach((m) => {
+      if (m.seat_no) map.set(m.seat_no, m);
+    });
+    return map;
+  }, [activeMembers]);
+
+  const totalSeats = Number(settings?.total_seats || 30);
+  const openIssues = useMemo(() => issues.filter((i) => i.status === "issued"), [issues]);
+  const today = todayISO();
+
+  const saveMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editMember?.name?.trim()) return;
+    setSaving(true);
+    try {
+      const payload = {
+        name: editMember.name.trim(),
+        mobile: editMember.mobile?.trim() || null,
+        seat_no: editMember.seat_no ? Number(editMember.seat_no) : null,
+        fee_amount: editMember.fee_amount ? Number(editMember.fee_amount) : Number(settings?.fee_amount || 500),
+        start_date: editMember.start_date || todayISO(),
+        active: editMember.active ?? true,
+      };
+      if (editMember.id) {
+        const { error } = await sb.from("library_members").update(payload).eq("id", editMember.id);
+        if (error) throw error;
+      } else {
+        const { error } = await sb.from("library_members").insert(payload);
+        if (error) throw error;
+      }
+      toast("Member saved", { tone: "success" });
+      setEditMember(null);
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to save member", { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const collectLibFee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payMember) return;
+    setSaving(true);
+    try {
+      const { error } = await sb.from("library_payments").insert({
+        member_id: payMember.id,
+        month: monthISO(0),
+        amount: Number(payAmount || 0),
+        paid_on: todayISO(),
+        method: payMethod,
+        receipt_no: makeReceiptNo("LIB"),
+        collected_by: profile?.id || null,
+      });
+      if (error) throw error;
+      toast("Library fee collected", { tone: "success" });
+      setPayMember(null);
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to collect fee", { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveBook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editBook?.title?.trim()) return;
+    setSaving(true);
+    try {
+      const copies = Number(editBook.copies || 1);
+      const payload = {
+        title: editBook.title.trim(),
+        author: editBook.author?.trim() || null,
+        category: editBook.category?.trim() || null,
+        copies,
+        available: editBook.id ? Number(editBook.available ?? copies) : copies,
+        active: true,
+      };
+      if (editBook.id) {
+        const { error } = await sb.from("books").update(payload).eq("id", editBook.id);
+        if (error) throw error;
+      } else {
+        const { error } = await sb.from("books").insert(payload);
+        if (error) throw error;
+      }
+      toast("Book saved", { tone: "success" });
+      setEditBook(null);
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to save book", { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const issueBook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!issueBookId || !issueMemberId) return;
+    setSaving(true);
+    try {
+      const { error } = await sb.from("book_issues").insert({
+        book_id: issueBookId,
+        member_id: issueMemberId,
+        issue_date: todayISO(),
+        due_date: issueDue,
+        status: "issued",
+        issued_by: profile?.id || null,
+      });
+      if (error) throw error;
+      const b = books.find((x) => x.id === issueBookId);
+      if (b && b.available > 0) {
+        await sb.from("books").update({ available: b.available - 1 }).eq("id", b.id);
+      }
+      toast("Book issued", { tone: "success" });
+      setIssueSheet(false);
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not issue book", { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const returnBook = async (issue: BookIssue) => {
+    try {
+      const { error } = await sb
+        .from("book_issues")
+        .update({ status: "returned", return_date: todayISO() })
+        .eq("id", issue.id);
+      if (error) throw error;
+      const b = books.find((x) => x.id === issue.book_id);
+      if (b) {
+        await sb.from("books").update({ available: Math.min(b.copies, b.available + 1) }).eq("id", b.id);
+      }
+      toast("Book marked returned", { tone: "success" });
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not return book", { tone: "error" });
+    }
+  };
+
+  const saveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings) return;
+    setSaving(true);
+    try {
+      const { error } = await sb
+        .from("library_settings")
+        .upsert({
+          id: 1,
+          total_seats: Number(settings.total_seats || 30),
+          fee_amount: Number(settings.fee_amount || 500),
+          timing: settings.timing || "6 AM - 1 AM",
+        });
+      if (error) throw error;
+      toast("Library settings saved", { tone: "success" });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to save settings", { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <SegmentedTabs
+          active={tab}
+          onChange={setTab}
+          tabs={[
+            { id: "seats", label: "Seat Map", count: activeMembers.length },
+            { id: "members", label: "Members", count: activeMembers.length },
+            { id: "books", label: "Books & Issues", count: openIssues.length },
+            ...(isAdmin ? [{ id: "settings", label: "Settings" }] : []),
+          ]}
+        />
+        <div className="flex items-center gap-2">
+          {isManager && (
+            <Button
+              size="sm"
+              onClick={() =>
+                setEditMember({
+                  active: true,
+                  start_date: todayISO(),
+                  fee_amount: Number(settings?.fee_amount || 500),
+                })
+              }
+            >
+              <Plus size={14} /> Add Member
+            </Button>
+          )}
+          <Button size="sm" variant="secondary" onClick={() => setIssueSheet(true)}>
+            <BookOpen size={14} /> Issue Book
+          </Button>
+        </div>
+      </div>
+
+      {loading ? (
+        <Card>
+          <TableSkeleton rows={6} />
+        </Card>
+      ) : (
+        <>
+          {tab === "seats" && (
+            <Card>
+              <SectionHeader
+                title="Library Seat Map"
+                subtitle={`${activeMembers.filter((m) => m.seat_no).length} occupied / ${totalSeats} total seats · ${settings?.timing || "6 AM - 1 AM"}`}
+              />
+              <div className="grid grid-cols-5 sm:grid-cols-8 md:grid-cols-10 gap-2">
+                {Array.from({ length: totalSeats }).map((_, idx) => {
+                  const seatNo = idx + 1;
+                  const occupant = seatMap.get(seatNo);
+                  return (
+                    <button
+                      key={seatNo}
+                      type="button"
+                      onClick={() =>
+                        occupant
+                          ? setPayMember(occupant)
+                          : setEditMember({
+                              seat_no: seatNo,
+                              active: true,
+                              start_date: todayISO(),
+                              fee_amount: Number(settings?.fee_amount || 500),
+                            })
+                      }
+                      className={`p-2 min-h-[54px] rounded-xl border text-center transition-colors cursor-pointer ${
+                        occupant
+                          ? "bg-navy-900 text-white border-navy-900 dark:bg-gold-500/20 dark:text-gold-300 dark:border-gold-500/40"
+                          : "bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-900"
+                      }`}
+                    >
+                      <div className="font-mono text-xs font-bold tabular-nums">{seatNo}</div>
+                      <div className="text-[10px] truncate opacity-85 mt-0.5">
+                        {occupant ? occupant.name.split(" ")[0] : "Free"}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </Card>
+          )}
+
+          {tab === "members" && (
+            <Card>
+              <SectionHeader title="Library Members" subtitle={`${payments.filter((p) => (p.month || "").slice(0, 7) === monthISO(0)).length} fees paid this month`} />
+              {activeMembers.length === 0 ? (
+                <EmptyState icon={<Users size={20} />} title="No members yet" />
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                  {activeMembers.map((m) => (
+                    <div key={m.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                          {m.name}
+                        </div>
+                        <div className="text-xs text-slate-500 tabular-nums">
+                          {m.seat_no ? `Seat ${m.seat_no}` : "No seat"} · {formatINR(m.fee_amount ?? settings?.fee_amount ?? 500)}/mo
+                          {m.mobile ? ` · ${m.mobile}` : ""}
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setPayMember(m);
+                          setPayAmount(String(m.fee_amount ?? settings?.fee_amount ?? 500));
+                        }}
+                      >
+                        Collect Fee
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          )}
+
+          {tab === "books" && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <Card className="lg:col-span-6">
+                <SectionHeader
+                  title="Issued & Overdue Books"
+                  subtitle={`${openIssues.filter((i) => i.due_date < today).length} overdue`}
+                />
+                {openIssues.length === 0 ? (
+                  <EmptyState icon={<CheckCircle2 size={20} />} title="No books currently out" />
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                    {openIssues.map((i) => {
+                      const overdue = i.due_date < today;
+                      const bTitle = books.find((b) => b.id === i.book_id)?.title || "Book";
+                      const mName = members.find((m) => m.id === i.member_id)?.name || "Member";
+                      return (
+                        <div key={i.id} className="py-3 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-medium text-slate-900 dark:text-white truncate">{bTitle}</span>
+                              {overdue && <StatusText tone="danger">Overdue</StatusText>}
+                            </div>
+                            <div className="text-xs text-slate-500 tabular-nums">
+                              {mName} · Due {formatDate(i.due_date)}
+                            </div>
+                          </div>
+                          <Button size="sm" variant="secondary" onClick={() => returnBook(i)}>
+                            <RotateCcw size={13} /> Return
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Card>
+
+              <Card className="lg:col-span-6">
+                <SectionHeader
+                  title="Book Catalog"
+                  action={
+                    <Button size="sm" variant="secondary" onClick={() => setEditBook({ copies: 1, available: 1 })}>
+                      <Plus size={13} /> Add Book
+                    </Button>
+                  }
+                />
+                {books.length === 0 ? (
+                  <EmptyState icon={<BookOpen size={20} />} title="Catalog is empty" />
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                    {books.map((b) => (
+                      <div key={b.id} className="py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-slate-900 dark:text-white truncate">{b.title}</div>
+                          <div className="text-xs text-slate-500">{[b.author, b.category].filter(Boolean).join(" · ") || "General"}</div>
+                        </div>
+                        <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300 shrink-0">
+                          {b.available}/{b.copies} avail.
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            </div>
+          )}
+
+          {tab === "settings" && isAdmin && settings && (
+            <Card className="max-w-md">
+              <SectionHeader title="Library Configuration" />
+              <form onSubmit={saveSettings} className="space-y-4">
+                <Field label="Total Seats">
+                  <Input
+                    type="number"
+                    min="1"
+                    value={settings.total_seats ?? 30}
+                    onChange={(e) => setSettings({ ...settings, total_seats: Number(e.target.value) })}
+                  />
+                </Field>
+                <Field label="Default Monthly Fee (₹)">
+                  <Input
+                    type="number"
+                    value={settings.fee_amount ?? 500}
+                    onChange={(e) => setSettings({ ...settings, fee_amount: Number(e.target.value) })}
+                  />
+                </Field>
+                <Field label="Operating Hours">
+                  <Input
+                    value={settings.timing ?? ""}
+                    onChange={(e) => setSettings({ ...settings, timing: e.target.value })}
+                  />
+                </Field>
+                <Button type="submit" disabled={saving}>
+                  <Settings2 size={14} /> {saving ? "Saving..." : "Save Settings"}
+                </Button>
+              </form>
+            </Card>
+          )}
+        </>
+      )}
+
+      {/* Member Sheet */}
+      <Sheet
+        open={!!editMember}
+        onClose={() => setEditMember(null)}
+        title={editMember?.id ? "Edit Member" : "Add Library Member"}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEditMember(null)}>Cancel</Button>
+            <Button type="submit" form="lib-member-form" disabled={saving}>Save</Button>
+          </>
+        }
+      >
+        {editMember && (
+          <form id="lib-member-form" onSubmit={saveMember} className="space-y-3.5">
+            <Field label="Member Name" required>
+              <Input required value={editMember.name || ""} onChange={(e) => setEditMember({ ...editMember, name: e.target.value })} />
+            </Field>
+            <Field label="Mobile">
+              <Input type="tel" value={editMember.mobile || ""} onChange={(e) => setEditMember({ ...editMember, mobile: e.target.value })} />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Seat Number">
+                <Input type="number" value={editMember.seat_no ?? ""} onChange={(e) => setEditMember({ ...editMember, seat_no: Number(e.target.value) || null })} />
+              </Field>
+              <Field label="Monthly Fee (₹)">
+                <Input type="number" value={editMember.fee_amount ?? 500} onChange={(e) => setEditMember({ ...editMember, fee_amount: Number(e.target.value) })} />
+              </Field>
+            </div>
+          </form>
+        )}
+      </Sheet>
+
+      {/* Collect Fee Sheet */}
+      <Sheet
+        open={!!payMember}
+        onClose={() => setPayMember(null)}
+        title="Collect Library Fee"
+        subtitle={payMember?.name}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setPayMember(null)}>Cancel</Button>
+            <Button type="submit" form="lib-pay-form" disabled={saving}>Save Payment</Button>
+          </>
+        }
+      >
+        <form id="lib-pay-form" onSubmit={collectLibFee} className="space-y-3.5">
+          <Field label="Amount (₹)" required>
+            <Input type="number" required value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="font-mono" />
+          </Field>
+          <Field label="Method">
+            <Select value={payMethod} onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}>
+              <option value="cash">Cash</option>
+              <option value="upi">UPI</option>
+              <option value="bank">Bank</option>
+            </Select>
+          </Field>
+        </form>
+      </Sheet>
+
+      {/* Add Book Sheet */}
+      <Sheet
+        open={!!editBook}
+        onClose={() => setEditBook(null)}
+        title="Add Book"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEditBook(null)}>Cancel</Button>
+            <Button type="submit" form="book-form" disabled={saving}>Save</Button>
+          </>
+        }
+      >
+        {editBook && (
+          <form id="book-form" onSubmit={saveBook} className="space-y-3.5">
+            <Field label="Title" required>
+              <Input required value={editBook.title || ""} onChange={(e) => setEditBook({ ...editBook, title: e.target.value })} />
+            </Field>
+            <Field label="Author">
+              <Input value={editBook.author || ""} onChange={(e) => setEditBook({ ...editBook, author: e.target.value })} />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Category">
+                <Input value={editBook.category || ""} onChange={(e) => setEditBook({ ...editBook, category: e.target.value })} />
+              </Field>
+              <Field label="Total Copies">
+                <Input type="number" min="1" value={editBook.copies ?? 1} onChange={(e) => setEditBook({ ...editBook, copies: Number(e.target.value) })} />
+              </Field>
+            </div>
+          </form>
+        )}
+      </Sheet>
+
+      {/* Issue Book Sheet */}
+      <Sheet
+        open={issueSheet}
+        onClose={() => setIssueSheet(false)}
+        title="Issue Book"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setIssueSheet(false)}>Cancel</Button>
+            <Button type="submit" form="issue-form" disabled={saving}>Issue Book</Button>
+          </>
+        }
+      >
+        <form id="issue-form" onSubmit={issueBook} className="space-y-3.5">
+          <Field label="Book" required>
+            <Select required value={issueBookId} onChange={(e) => setIssueBookId(e.target.value)}>
+              <option value="">Select available book</option>
+              {books.filter((b) => b.available > 0).map((b) => (
+                <option key={b.id} value={b.id}>{b.title} ({b.available} left)</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Member" required>
+            <Select required value={issueMemberId} onChange={(e) => setIssueMemberId(e.target.value)}>
+              <option value="">Select member</option>
+              {activeMembers.map((m) => (
+                <option key={m.id} value={m.id}>{m.name}</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Due Date" required>
+            <Input type="date" required value={issueDue} onChange={(e) => setIssueDue(e.target.value)} />
+          </Field>
+        </form>
+      </Sheet>
+    </div>
+  );
+};
+export default LibraryView;

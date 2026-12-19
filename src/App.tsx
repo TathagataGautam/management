@@ -1,0 +1,241 @@
+import React, { Suspense, lazy, useEffect, useState, useCallback } from "react";
+import { sb } from "./lib/supabase";
+import { I18nProvider } from "./lib/i18n";
+import { ThemeProvider } from "./lib/theme";
+import { ToastProvider, Card, TableSkeleton } from "./components/ui/Primitives";
+import { AppDataProvider } from "./lib/appContext";
+import { AppShell } from "./components/AppShell";
+import { AuthView } from "./components/AuthView";
+import type { AppRoute, Profile } from "./lib/types";
+import { ACADEMY_INFO } from "./lib/utils";
+
+// Lazy-loaded view chunks for blazing-fast startup on mobile & GitHub Pages
+const DashboardView = lazy(() => import("./views/DashboardView"));
+const StudentsView = lazy(() => import("./views/StudentsView"));
+const AttendanceView = lazy(() => import("./views/AttendanceView"));
+const FeesView = lazy(() => import("./views/FeesView"));
+const LibraryView = lazy(() => import("./views/LibraryView"));
+const AcademicsView = lazy(() => import("./views/AcademicsView"));
+const StaffView = lazy(() => import("./views/StaffView"));
+const AccountsView = lazy(() => import("./views/AccountsView"));
+const OperationsView = lazy(() => import("./views/OperationsView"));
+const SettingsView = lazy(() => import("./views/SettingsView"));
+const PortalView = lazy(() => import("./views/PortalView"));
+
+const VALID_IDS: AppRoute["id"][] = [
+  "dashboard",
+  "students",
+  "attendance",
+  "fees",
+  "library",
+  "academics",
+  "staff",
+  "accounts",
+  "operations",
+  "settings",
+];
+
+function parseHashRoute(): AppRoute {
+  const raw = window.location.hash.replace(/^#\/?/, "");
+  const [id, sub] = raw.split("/");
+  if (VALID_IDS.includes(id as AppRoute["id"])) {
+    return { id: id as AppRoute["id"], sub };
+  }
+  return { id: "dashboard" };
+}
+
+function detectPortalToken(): string | null {
+  const search = window.location.search.replace(/^\?/, "");
+  if (!search) return null;
+  if (!search.includes("=")) return search;
+  const params = new URLSearchParams(search);
+  return params.get("token") || params.get("p") || null;
+}
+
+const ViewLoader: React.FC = () => (
+  <Card>
+    <TableSkeleton rows={6} />
+  </Card>
+);
+
+const AuthenticatedApp: React.FC<{
+  profile: Profile;
+  onSignOut: () => void;
+}> = ({ profile, onSignOut }) => {
+  const [route, setRoute] = useState<AppRoute>(() => parseHashRoute());
+
+  const navigate = useCallback((next: AppRoute) => {
+    setRoute(next);
+    window.location.hash = next.sub ? `#/${next.id}/${next.sub}` : `#/${next.id}`;
+    window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => setRoute(parseHashRoute());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  const renderView = () => {
+    switch (route.id) {
+      case "students":
+        return <StudentsView initialSub={route.sub} />;
+      case "attendance":
+        return <AttendanceView />;
+      case "fees":
+        return <FeesView initialSub={route.sub} />;
+      case "library":
+        return <LibraryView initialSub={route.sub} />;
+      case "academics":
+        return <AcademicsView />;
+      case "staff":
+        return <StaffView initialSub={route.sub} />;
+      case "accounts":
+        return <AccountsView />;
+      case "operations":
+        return <OperationsView initialSub={route.sub} />;
+      case "settings":
+        return <SettingsView />;
+      default:
+        return <DashboardView onNavigate={navigate} />;
+    }
+  };
+
+  return (
+    <AppDataProvider profile={profile}>
+      <AppShell route={route} onNavigate={navigate} onSignOut={onSignOut}>
+        <Suspense fallback={<ViewLoader />}>{renderView()}</Suspense>
+      </AppShell>
+    </AppDataProvider>
+  );
+};
+
+export function App() {
+  const portalToken = detectPortalToken();
+  const [booting, setBooting] = useState(!portalToken);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [pendingNotice, setPendingNotice] = useState<string | null>(null);
+  const [recoveryMode, setRecoveryMode] = useState(false);
+
+  const loadProfile = useCallback(async () => {
+    const {
+      data: { session },
+    } = await sb.auth.getSession();
+    if (!session?.user) {
+      setProfile(null);
+      setPendingNotice(null);
+      setBooting(false);
+      return;
+    }
+
+    let { data: prof } = await sb
+      .from("profiles")
+      .select("*")
+      .eq("id", session.user.id)
+      .maybeSingle();
+
+    if (!prof || !prof.active) {
+      try {
+        await sb.rpc("claim_signup");
+        const retry = await sb
+          .from("profiles")
+          .select("*")
+          .eq("id", session.user.id)
+          .maybeSingle();
+        prof = retry.data;
+      } catch {
+        // ignore if RPC missing or pending approval
+      }
+    }
+
+    if (!prof || !prof.active) {
+      setProfile(null);
+      setPendingNotice(
+        `Your account (${session.user.email}) is awaiting Admin activation. Please contact ${ACADEMY_INFO.phone}.`
+      );
+      setBooting(false);
+      return;
+    }
+
+    setProfile(prof as Profile);
+    setPendingNotice(null);
+    setBooting(false);
+  }, []);
+
+  useEffect(() => {
+    if (portalToken) return;
+    loadProfile();
+    const {
+      data: { subscription },
+    } = sb.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY") {
+        setRecoveryMode(true);
+        setBooting(false);
+        return;
+      }
+      if (event === "SIGNED_IN" || event === "SIGNED_OUT" || event === "TOKEN_REFRESHED") {
+        loadProfile();
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, [loadProfile, portalToken]);
+
+  const handleSignOut = async () => {
+    await sb.auth.signOut();
+    setProfile(null);
+    window.location.hash = "";
+  };
+
+  if (portalToken) {
+    return (
+      <ThemeProvider>
+        <I18nProvider>
+          <Suspense fallback={<div className="p-6"><ViewLoader /></div>}>
+            <PortalView token={portalToken} />
+          </Suspense>
+        </I18nProvider>
+      </ThemeProvider>
+    );
+  }
+
+  return (
+    <ThemeProvider>
+      <I18nProvider>
+        <ToastProvider>
+          {booting ? (
+            <div className="min-h-dvh bg-navy-900 flex flex-col items-center justify-center gap-4 text-white">
+              <img
+                src={ACADEMY_INFO.defaultLogo}
+                alt={ACADEMY_INFO.nameEn}
+                className="w-16 h-16 rounded-2xl object-cover ring-2 ring-gold-500/60 bg-white"
+              />
+              <div className="font-display text-lg font-bold tracking-tight">
+                {ACADEMY_INFO.nameEn}
+              </div>
+              <div className="w-40 h-1 rounded-full bg-white/15 overflow-hidden">
+                <div className="h-full w-1/2 bg-gold-500 rounded-full animate-pulse" />
+              </div>
+            </div>
+          ) : recoveryMode ? (
+            <AuthView
+              initialMode="reset"
+              onSuccess={() => {
+                setRecoveryMode(false);
+                loadProfile();
+              }}
+            />
+          ) : !profile ? (
+            <AuthView
+              pendingNotice={pendingNotice}
+              onSuccess={() => loadProfile()}
+            />
+          ) : (
+            <AuthenticatedApp profile={profile} onSignOut={handleSignOut} />
+          )}
+        </ToastProvider>
+      </I18nProvider>
+    </ThemeProvider>
+  );
+}
+
+export default App;
