@@ -897,14 +897,14 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
     const amount = `₹${Math.round(num(p.amount)).toLocaleString("en-IN")}`;
     const withName =
       p.type === "advance"
-        ? `नमस्ते ${first}, आपको ${amount} अग्रिम दिया गया है। तथागत अकादमी`
-        : `नमस्ते ${first}, ${formatMonthLabel(p.month, "hi")} का वेतन ${amount} दिया गया है। तथागत अकादमी`;
+        ? `नमस्ते ${first}, आपको ${amount} अग्रिम दिया गया है। तथागत PSC Academy`
+        : `नमस्ते ${first}, ${formatMonthLabel(p.month, "hi")} का वेतन ${amount} दिया गया है। तथागत PSC Academy`;
     const message =
       withName.length <= 70
         ? withName
         : p.type === "advance"
-          ? `नमस्ते, आपको ${amount} अग्रिम दिया गया है। तथागत अकादमी ${ACADEMY_INFO.phoneRaw}`
-          : `नमस्ते, आपका वेतन ${amount} दिया गया है। तथागत अकादमी ${ACADEMY_INFO.phoneRaw}`;
+          ? `नमस्ते, आपको ${amount} अग्रिम दिया गया है। तथागत PSC Academy ${ACADEMY_INFO.phoneRaw}`
+          : `नमस्ते, आपका वेतन ${amount} दिया गया है। तथागत PSC Academy ${ACADEMY_INFO.phoneRaw}`;
     setSmsBusy(true);
     try {
       const { error } = await sb.from("sms_queue").insert({

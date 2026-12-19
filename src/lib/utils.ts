@@ -1,6 +1,6 @@
 export const ACADEMY_INFO = {
   nameEn: "Tathagata PSC Academy",
-  nameHi: "तथागत PSC अकादमी",
+  nameHi: "तथागत PSC Academy",
   shortName: "TPA Manage",
   addressEn:
     "Ward No. 04, Durga Mandap, Jail Road, Ramanujganj, District Balrampur (Chhattisgarh)",

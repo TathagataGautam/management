@@ -398,7 +398,7 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
   const enqWhatsappText = (e: Enquiry) => {
     const batch = batches.find((b) => b.id === e.batch_id)?.name;
     return hi
-      ? `नमस्ते ${e.name} जी, तथागत PSC अकादमी से बात कर रहे हैं। आपने ${batch ? `${batch} के लिए ` : ""}प्रवेश की जानकारी मांगी थी। क्या आप आज बात कर सकेंगे?`
+      ? `नमस्ते ${e.name} जी, तथागत PSC Academy से बात कर रहे हैं। आपने ${batch ? `${batch} के लिए ` : ""}प्रवेश की जानकारी मांगी थी। क्या आप आज बात कर सकेंगे?`
       : `Hello ${e.name}, this is Tathagata PSC Academy, following up on your admission enquiry${batch ? ` for ${batch}` : ""}. Could we speak today?`;
   };
 
@@ -691,7 +691,7 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
                     </span>
                     <a className={iconBtn} title={L.share} target="_blank" rel="noreferrer"
                       href={`https://wa.me/?text=${encodeURIComponent(
-                        `${n.title}${n.body ? `\n${n.body}` : ""}\n${formatDate(n.event_date, lang)} — ${hi ? "तथागत PSC अकादमी" : "Tathagata PSC Academy"}`)}`}>
+                        `${n.title}${n.body ? `\n${n.body}` : ""}\n${formatDate(n.event_date, lang)} — ${hi ? "तथागत PSC Academy" : "Tathagata PSC Academy"}`)}`}>
                       <MessageCircle size={15} className="text-emerald-600" />
                     </a>
                     {isManager && (

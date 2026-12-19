@@ -234,7 +234,12 @@ export const AttendanceView: React.FC = () => {
         continue;
       }
       const firstName = s.name.trim().split(/\s+/)[0] || s.name;
-      const message = `${firstName} आज अनुपस्थित रहे। कृपया कारण बताएँ: 8959483233। -तथागत अकादमी`;
+      const fullMessage = `${firstName} आज अनुपस्थित रहे। कृपया कारण बताएँ: 8959483233। -तथागत PSC Academy`;
+      // Ek hi SMS rahe: lamba naam ho to chhota hastakshar.
+      const message =
+        fullMessage.length <= 70
+          ? fullMessage
+          : `${firstName} आज अनुपस्थित रहे। कृपया कारण बताएँ: 8959483233। -तथागत`;
       const { error } = await sb.from("sms_queue").insert({
         kind: "absent_alert",
         student_id: s.id,

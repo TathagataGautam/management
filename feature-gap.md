@@ -140,3 +140,8 @@ Baki saaf: APK banana + phone par SMS/photo jaanch, Supabase me schema_photo_alu
 - Niyukti patra teacher/staff suchi se: letterhead, chuni bhasha me poora patra, naram sharten, vetan sirf Admin ko dikhana/chhupana, WhatsApp/share/print.
 - Upyog margdarshika Settings me naya tab, download bhi.
 Baki saaf: APK banana + phone par SMS/photo jaanch, Admin 2FA lagana.
+
+## Naam sudhar (19-20 Dec 2026 raat)
+- Academy ka Hindi naam har jagah "तथागत PSC Academy" (pehle "तथागत PSC अकादमी" / chhota "तथागत अकादमी"): letterhead dastavej, header, login, parent portal, raseed, WhatsApp/SMS hastakshar, janmadin default template. English me "Tathagata PSC Academy" vaise hi. Aam shabd "अकादमी" (jaise "अकादमी में बताएँ") vaise hi rakha.
+- SMS ek hi rahe isliye fees smaran fallback chhota kiya; anupasthiti SMS me lamba naam ho to chhota hastakshar "-तथागत".
+- Dhyaan: Settings me pehle se save janmadin template ho to wahan naam haath se badalna hoga.

@@ -4,7 +4,7 @@ export type Lang = "en" | "hi";
 
 const DICT: Record<string, [string, string]> = {
   // Brand & Common
-  appName: ["Tathagata PSC Academy", "तथागत PSC अकादमी"],
+  appName: ["Tathagata PSC Academy", "तथागत PSC Academy"],
   appSub: ["Management Portal", "प्रबंधन पोर्टल"],
   searchPlaceholder: ["Search students, staff, or phone (Ctrl+K)", "विद्यार्थी, स्टाफ या मोबाइल खोजें (Ctrl+K)"],
   save: ["Save", "सहेजें"],

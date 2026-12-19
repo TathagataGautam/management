@@ -2281,7 +2281,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                       href={whatsappUrl(
                         mobile,
                         hi
-                          ? `नमस्ते, तथागत PSC अकादमी से ${s.name} के संबंध में संदेश है।`
+                          ? `नमस्ते, तथागत PSC Academy से ${s.name} के संबंध में संदेश है।`
                           : `Hello, this is Tathagata PSC Academy regarding ${s.name}.`
                       )}
                       target="_blank"

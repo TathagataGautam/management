@@ -214,7 +214,7 @@ export const AuthView: React.FC<{
         <div className="relative flex items-center gap-3.5">
           <img
             src={ACADEMY_INFO.defaultLogo}
-            alt={hi ? "तथागत PSC अकादमी का चिह्न" : "Tathagata PSC Academy Logo"}
+            alt={hi ? "तथागत PSC Academy का चिह्न" : "Tathagata PSC Academy Logo"}
             className="w-12 h-12 rounded-xl object-cover ring-2 ring-gold-500/50 bg-white shrink-0"
           />
           <div>

@@ -80,7 +80,7 @@ export const AdminMfa: React.FC = () => {
       }
       const { data, error } = await sb.auth.mfa.enroll({
         factorType: "totp",
-        friendlyName: hi ? "तथागत अकादमी Admin" : "Tathagata Academy Admin",
+        friendlyName: hi ? "तथागत PSC Academy Admin" : "Tathagata PSC Academy Admin",
       });
       if (error) throw error;
       setEnroll({

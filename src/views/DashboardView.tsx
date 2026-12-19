@@ -51,7 +51,7 @@ import {
 // me badla ja sakta hai. {naam} ki jagah poora naam, jaise likha hai,
 // waisa hi jata hai. Automatic SMS nahi — sirf button dabane par.
 const DEFAULT_BIRTHDAY_TEMPLATE =
-  "प्रिय {naam}, जन्मदिन की हार्दिक शुभकामनाएँ! -तथागत अकादमी";
+  "प्रिय {naam}, जन्मदिन की हार्दिक शुभकामनाएँ! -तथागत PSC Academy";
 const SMS_CHAR_LIMIT = 70; // ek Unicode SMS = 70 akshar
 
 interface BirthdayEntry {

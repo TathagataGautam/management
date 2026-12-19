@@ -1,4 +1,4 @@
--- तथागत PSC अकादमी — फ़ोटो (गोल crop) + पूर्व विद्यार्थी (alumni)
+-- तथागत PSC Academy — फ़ोटो (गोल crop) + पूर्व विद्यार्थी (alumni)
 -- + एक साथ प्रवेश (bulk admission) + नया सत्र (bulk batch move)
 -- Supabase SQL Editor में पूरा paste करके एक बार Run कीजिए।
 -- यह फ़ाइल दोबारा चलाने पर भी सुरक्षित है (idempotent)।

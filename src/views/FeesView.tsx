@@ -1075,9 +1075,9 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   // sms_queue me dedupe_key ke saath — ek mahine me ek hi baar.
   const feeReminderMessage = (name: string, due: number): string => {
     const first = (name || "").trim().split(/\s+/)[0] || "";
-    const withName = `नमस्ते, ${first} की फीस ₹${Math.round(due)} बाकी है। कृपया जमा कीजिए। तथागत अकादमी`;
+    const withName = `नमस्ते, ${first} की फीस ₹${Math.round(due)} बाकी है। कृपया जमा कीजिए। तथागत PSC Academy`;
     if (first && withName.length <= 70) return withName;
-    return `नमस्ते, फीस ₹${Math.round(due)} बाकी है। कृपया जमा कीजिए। तथागत अकादमी ${ACADEMY_INFO.phoneRaw}`;
+    return `नमस्ते, फीस ₹${Math.round(due)} बाकी है। जमा कीजिए। तथागत PSC Academy ${ACADEMY_INFO.phoneRaw}`;
   };
 
   const queueFeeReminder = async (d: (typeof defaulters)[number]): Promise<boolean> => {
