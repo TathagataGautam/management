@@ -213,6 +213,8 @@ interface PortalStudent {
   month?: string;
   month_due?: number;
   month_paid?: number;
+  total_balance?: number;
+  upcoming_tests?: Array<{ title?: string; test_date?: string }>;
   payments?: PortalStudentPayment[];
   attendance?: { month?: string; present?: number; absent?: number; leave?: number };
   active?: boolean;
@@ -297,6 +299,8 @@ const StudentDashboard: React.FC<{ s: PortalStudent }> = ({ s }) => {
   const due = Number(s.month_due || 0);
   const paid = Number(s.month_paid || 0);
   const balance = Math.max(0, due - paid);
+  const totalBalance =
+    s.total_balance != null ? Math.max(0, Number(s.total_balance)) : balance;
   const monthLabel = s.month ? formatMonthLabel(s.month, "hi") : "";
   return (
     <div className="rounded-xl border border-slate-200 dark:border-[#1F2F47] p-3.5 space-y-2">
@@ -307,6 +311,36 @@ const StudentDashboard: React.FC<{ s: PortalStudent }> = ({ s }) => {
             .filter(Boolean)
             .join(" · ")}
           {s.active === false ? " · अभी बंद है" : ""}
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div className={`rounded-xl px-3 py-2.5 ${totalBalance > 0 ? "bg-amber-50 dark:bg-amber-950/40" : "bg-emerald-50 dark:bg-emerald-950/40"}`}>
+          <div className="text-[11px] text-slate-500">कुल बकाया फीस</div>
+          <div className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
+            {totalBalance > 0 ? formatINR(totalBalance) : "कोई बकाया नहीं ✓"}
+          </div>
+          {totalBalance > 0 && (
+            <div className="text-[11px] text-slate-500">
+              {monthLabel} बाकी {formatINR(balance)} समेत
+            </div>
+          )}
+        </div>
+        <div className="rounded-xl bg-slate-50 dark:bg-[#12233C] px-3 py-2.5">
+          <div className="text-[11px] text-slate-500">आने वाला टेस्ट</div>
+          {(s.upcoming_tests || []).length > 0 ? (
+            (s.upcoming_tests || []).slice(0, 3).map((t, i) => (
+              <div key={i} className="text-sm font-medium text-slate-900 dark:text-white">
+                {t.title}
+                <span className="block text-[11px] font-normal text-slate-500">
+                  {formatDate(t.test_date, "hi")}
+                </span>
+              </div>
+            ))
+          ) : (
+            <div className="text-sm text-slate-700 dark:text-slate-200">
+              कोई आने वाला टेस्ट नहीं है
+            </div>
+          )}
         </div>
       </div>
       <div className="grid grid-cols-3 gap-2 text-center">

@@ -243,6 +243,9 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     Array<{ date: string; status: string }>
   >([]);
   const [profileLoading, setProfileLoading] = useState(false);
+  const [profileUpcomingTests, setProfileUpcomingTests] = useState<
+    Array<{ id: string; title: string; test_date: string }>
+  >([]);
   const [profileError, setProfileError] = useState<string | null>(null);
   // Gap + batch-change history (profile me dikhti hai)
   const [profileGaps, setProfileGaps] = useState<StudentGap[]>([]);
@@ -297,8 +300,9 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     setProfileAttendance([]);
     setProfileGaps([]);
     setProfileBatchChanges([]);
+    setProfileUpcomingTests([]);
     (async () => {
-      const [payRes, attRes, gapRes, changeRes] = await Promise.all([
+      const [payRes, attRes, gapRes, changeRes, testRes] = await Promise.all([
         sb
           .from("fees_payments")
           .select("*")
@@ -323,6 +327,16 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           .eq("student_id", profileStudent.id)
           .is("deleted_at", null)
           .order("change_date", { ascending: false }),
+        profileStudent.batch_id
+          ? sb
+              .from("tests")
+              .select("id,title,test_date")
+              .eq("batch_id", profileStudent.batch_id)
+              .is("deleted_at", null)
+              .gte("test_date", todayISO())
+              .order("test_date", { ascending: true })
+              .limit(5)
+          : Promise.resolve({ data: [], error: null }),
       ]);
       if (!alive) return;
       // Table na bani ho (migration baki) to error nahi, notice dikhega
@@ -347,6 +361,10 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       setProfileBatchChanges(
         (changeRes.data as StudentBatchChange[]) || []
       );
+      if (!testRes.error)
+        setProfileUpcomingTests(
+          (testRes.data as Array<{ id: string; title: string; test_date: string }>) || []
+        );
       setProfileLoading(false);
     })();
     return () => {
@@ -2288,6 +2306,49 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                         </span>
                       )}
                     </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div
+                    className={`rounded-xl px-3 py-2.5 ${
+                      profileFees.balance > 0
+                        ? "bg-amber-50 dark:bg-amber-950/40"
+                        : "bg-emerald-50 dark:bg-emerald-950/40"
+                    }`}
+                  >
+                    <div className="text-[11px] text-slate-500">
+                      {hi ? "कुल बकाया फीस" : "Total Fees Due"}
+                    </div>
+                    <div className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
+                      {profileFees.balance > 0
+                        ? formatINR(profileFees.balance)
+                        : hi
+                          ? "कोई बकाया नहीं ✓"
+                          : "No dues ✓"}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 dark:bg-[#12233C] px-3 py-2.5">
+                    <div className="text-[11px] text-slate-500">
+                      {hi ? "आने वाला टेस्ट" : "Upcoming Test"}
+                    </div>
+                    {profileUpcomingTests.length > 0 ? (
+                      profileUpcomingTests.slice(0, 3).map((t) => (
+                        <div
+                          key={t.id}
+                          className="text-sm font-medium text-slate-900 dark:text-white"
+                        >
+                          {t.title}
+                          <span className="block text-[11px] font-normal text-slate-500">
+                            {formatDate(t.test_date, lang)}
+                          </span>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="text-sm text-slate-700 dark:text-slate-200">
+                        {hi ? "कोई आने वाला टेस्ट नहीं है" : "No upcoming test"}
+                      </div>
+                    )}
                   </div>
                 </div>
 
