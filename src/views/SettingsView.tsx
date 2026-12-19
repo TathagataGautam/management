@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Download,
   Upload,
@@ -7,6 +7,7 @@ import {
   Image as ImageIcon,
   CheckCircle2,
   Database,
+  Cake,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -27,8 +28,17 @@ import {
   SegmentedTabs,
   Select,
   StatusText,
+  Textarea,
   useToast,
 } from "../components/ui/Primitives";
+
+// Janmadin SMS template app_settings.birthday_sms_template me save hota
+// hai; Dashboard par button dabane par hi SMS queue me jata hai
+// (automatic nahi). {naam} ki jagah poora naam, jaise likha hai.
+const DEFAULT_BIRTHDAY_TEMPLATE =
+  "प्रिय {naam}, जन्मदिन की हार्दिक शुभकामनाएँ! -तथागत अकादमी";
+const SMS_CHAR_LIMIT = 70; // ek Unicode SMS = 70 akshar
+const BIRTHDAY_PREVIEW_NAME = "आरव कुमार";
 
 const BACKUP_TABLES = [
   "batches",
@@ -49,7 +59,7 @@ const BACKUP_TABLES = [
 ];
 
 export const SettingsView: React.FC = () => {
-  const { profile, isAdmin, logoSrc, refreshCore } = useAppData();
+  const { profile, isAdmin, logoSrc, refreshCore, settings } = useAppData();
   const { toast } = useToast();
 
   const [tab, setTab] = useState("backup");
@@ -61,6 +71,57 @@ export const SettingsView: React.FC = () => {
     rows: Record<string, unknown>[];
   } | null>(null);
   const [importTable, setImportTable] = useState("students");
+  const [birthdayTemplate, setBirthdayTemplate] = useState(
+    () => settings.birthday_sms_template || DEFAULT_BIRTHDAY_TEMPLATE
+  );
+  const [birthdaySaving, setBirthdaySaving] = useState(false);
+  const birthdayLoadedRef = useRef(Boolean(settings.birthday_sms_template));
+
+  // Settings der se load hon to save kiya template ek baar bhar dijiye;
+  // uske baad likhte samay upar se overwrite nahi hoga.
+  useEffect(() => {
+    if (!birthdayLoadedRef.current && settings.birthday_sms_template) {
+      birthdayLoadedRef.current = true;
+      setBirthdayTemplate(settings.birthday_sms_template);
+    }
+  }, [settings.birthday_sms_template]);
+
+  const birthdayPreview = birthdayTemplate
+    .split("{naam}")
+    .join(BIRTHDAY_PREVIEW_NAME);
+  const birthdaySmsCount = Math.max(
+    1,
+    Math.ceil(birthdayPreview.length / SMS_CHAR_LIMIT)
+  );
+  const birthdayTooLong = birthdayPreview.length > SMS_CHAR_LIMIT;
+
+  const saveBirthdayTemplate = async () => {
+    const value = birthdayTemplate.trim();
+    if (!value) {
+      return toast("Template khaali nahi ho sakta — kuch likhiye.", {
+        tone: "error",
+      });
+    }
+    setBirthdaySaving(true);
+    try {
+      const { error } = await sb.from("app_settings").upsert({
+        key: "birthday_sms_template",
+        value,
+        updated_at: new Date().toISOString(),
+      });
+      if (error) throw error;
+      birthdayLoadedRef.current = true;
+      setBirthdayTemplate(value);
+      toast("🎂 Janmadin SMS template save ho gaya", { tone: "success" });
+      await refreshCore(true);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Template save nahi hua", {
+        tone: "error",
+      });
+    } finally {
+      setBirthdaySaving(false);
+    }
+  };
 
   const loadAdminData = async () => {
     const [pRes, lRes] = await Promise.all([
@@ -194,6 +255,7 @@ export const SettingsView: React.FC = () => {
           { id: "backup", label: "Backup & Restore" },
           ...(isAdmin ? [{ id: "rights", label: "Users & Rights", count: profiles.length }] : []),
           ...(isAdmin ? [{ id: "brand", label: "Academy Logo" }] : []),
+          ...(isAdmin ? [{ id: "birthday", label: "🎂 Birthday SMS" }] : []),
           { id: "history", label: "Activity Log", count: logs.length },
         ]}
       />
@@ -332,6 +394,72 @@ export const SettingsView: React.FC = () => {
                 }}
               />
             </label>
+          </div>
+        </Card>
+      )}
+
+      {tab === "birthday" && isAdmin && (
+        <Card className="max-w-xl">
+          <SectionHeader
+            title="🎂 Birthday SMS Template"
+            subtitle="Dashboard par aaj ke janmadin par '🎂 शुभकामना भेजिए' button dabane par hi yahi sandesh SMS queue me jayega — automatic SMS nahi jata."
+          />
+          <div className="space-y-3.5">
+            <Field
+              label="Template"
+              hint="{naam} ki jagah poora naam, jaise likha hai, waisa hi aayega."
+            >
+              <Textarea
+                value={birthdayTemplate}
+                onChange={(e) => setBirthdayTemplate(e.target.value)}
+                rows={3}
+                placeholder={DEFAULT_BIRTHDAY_TEMPLATE}
+              />
+            </Field>
+            {!birthdayTemplate.includes("{naam}") && (
+              <div className="text-xs text-rose-600 dark:text-rose-400 font-medium">
+                चेतावनी: Template me {"{naam}"} nahi hai — sandesh me naam
+                nahi aayega.
+              </div>
+            )}
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-[#243651] space-y-1.5">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                उदाहरण ({BIRTHDAY_PREVIEW_NAME} ke naam ke saath)
+              </div>
+              <div className="text-sm text-slate-800 dark:text-slate-100 break-words">
+                {birthdayPreview || "—"}
+              </div>
+              <div
+                className={`text-[11px] tabular-nums ${
+                  birthdayTooLong
+                    ? "text-rose-600 dark:text-rose-400 font-medium"
+                    : "text-slate-500 dark:text-slate-400"
+                }`}
+              >
+                {birthdayPreview.length}/{SMS_CHAR_LIMIT} अक्षर ·{" "}
+                {birthdaySmsCount} SMS
+                {birthdayTooLong
+                  ? ` — चेतावनी: ${SMS_CHAR_LIMIT} अक्षर se adhik hai, ${birthdaySmsCount} SMS lagenge. Naam lamba ho to sandesh aur lamba hoga.`
+                  : " — ek SMS me jayega. Naam lamba ho to akshar badh sakte hain."}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button disabled={birthdaySaving} onClick={saveBirthdayTemplate}>
+                <Cake size={14} />{" "}
+                {birthdaySaving ? "Save ho raha hai…" : "Template Save Kijiye"}
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={birthdaySaving}
+                onClick={() => setBirthdayTemplate(DEFAULT_BIRTHDAY_TEMPLATE)}
+              >
+                Default par laayein
+              </Button>
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Default: {DEFAULT_BIRTHDAY_TEMPLATE} — "Default par laayein" ke
+              baad Save dabana hoga.
+            </div>
           </div>
         </Card>
       )}

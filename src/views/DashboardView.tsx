@@ -42,7 +42,25 @@ import {
   SectionHeader,
   StatCard,
   TableSkeleton,
+  useToast,
 } from "../components/ui/Primitives";
+
+// Janmadin SMS template: Settings se app_settings.birthday_sms_template
+// me badla ja sakta hai. {naam} ki jagah poora naam, jaise likha hai,
+// waisa hi jata hai. Automatic SMS nahi — sirf button dabane par.
+const DEFAULT_BIRTHDAY_TEMPLATE =
+  "प्रिय {naam}, जन्मदिन की हार्दिक शुभकामनाएँ! -तथागत अकादमी";
+const SMS_CHAR_LIMIT = 70; // ek Unicode SMS = 70 akshar
+
+interface BirthdayEntry {
+  key: string;
+  kind: "student" | "teacher" | "staff";
+  id: string;
+  name: string;
+  mobile: string;
+  when: "today" | "tomorrow";
+  roleLabel: string;
+}
 
 interface DashData {
   todayAtt: Array<{ student_id: string; status: string }>;
@@ -58,10 +76,20 @@ interface DashData {
 export const DashboardView: React.FC<{
   onNavigate: (route: AppRoute) => void;
 }> = ({ onNavigate }) => {
-  const { students, batches, teachers, staff, profile, isManager } = useAppData();
+  const { students, batches, teachers, staff, profile, isManager, settings } =
+    useAppData();
   const { lang, t } = useI18n();
+  const { toast } = useToast();
   const [data, setData] = useState<DashData | null>(null);
   const [loading, setLoading] = useState(true);
+  // Aaj jinhe janmadin SMS queue me ja chuka hai (dedupe_key), aur
+  // jis ka SMS abhi bheja ja raha hai.
+  const [sentBirthdayKeys, setSentBirthdayKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [sendingBirthdayKey, setSendingBirthdayKey] = useState<string | null>(
+    null
+  );
 
   const curMonth = monthISO(0);
   const today = todayISO();
@@ -245,24 +273,152 @@ export const DashboardView: React.FC<{
       .slice(0, 6);
   }, [activeBatches, activeStudents, data?.monthFees]);
 
-  const birthdays = useMemo(() => {
+  // Aaj/kal ke janmadin — student, teacher aur staff, teeno.
+  const birthdays = useMemo<BirthdayEntry[]>(() => {
     const now = new Date();
     const todayMD = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const tmr = new Date(now);
     tmr.setDate(tmr.getDate() + 1);
     const tmrMD = `${String(tmr.getMonth() + 1).padStart(2, "0")}-${String(tmr.getDate()).padStart(2, "0")}`;
-    return activeStudents
-      .filter((s) => {
-        if (!s.dob || s.dob.length < 10) return false;
-        const md = s.dob.slice(5, 10);
-        return md === todayMD || md === tmrMD;
-      })
-      .map((s) => ({
+    const whenOf = (dob?: string | null): "today" | "tomorrow" | null => {
+      if (!dob || dob.length < 10) return null;
+      const md = dob.slice(5, 10);
+      if (md === todayMD) return "today";
+      if (md === tmrMD) return "tomorrow";
+      return null;
+    };
+    const list: BirthdayEntry[] = [];
+    activeStudents.forEach((s) => {
+      const when = whenOf(s.dob);
+      if (!when) return;
+      list.push({
+        key: `student-${s.id}`,
+        kind: "student",
         id: s.id,
         name: s.name,
-        when: s.dob!.slice(5, 10) === todayMD ? (lang === "hi" ? "आज" : "Today") : (lang === "hi" ? "कल" : "Tomorrow"),
-      }));
-  }, [activeStudents, lang]);
+        mobile: (s.father_mobile || s.mother_mobile || s.mobile || "").trim(),
+        when,
+        roleLabel: lang === "hi" ? "विद्यार्थी" : "Student",
+      });
+    });
+    activeTeachers.forEach((tc) => {
+      const when = whenOf(tc.dob);
+      if (!when) return;
+      list.push({
+        key: `teacher-${tc.id}`,
+        kind: "teacher",
+        id: tc.id,
+        name: tc.name,
+        mobile: (tc.mobile || "").trim(),
+        when,
+        roleLabel: lang === "hi" ? "शिक्षक" : "Teacher",
+      });
+    });
+    activeStaff.forEach((st) => {
+      const when = whenOf(st.dob);
+      if (!when) return;
+      list.push({
+        key: `staff-${st.id}`,
+        kind: "staff",
+        id: st.id,
+        name: st.name,
+        mobile: (st.mobile || "").trim(),
+        when,
+        roleLabel: lang === "hi" ? "स्टाफ" : "Staff",
+      });
+    });
+    // Aaj wale pehle, phir kal wale.
+    return list.sort((a, b) =>
+      a.when === b.when
+        ? a.name.localeCompare(b.name)
+        : a.when === "today"
+          ? -1
+          : 1
+    );
+  }, [activeStudents, activeTeachers, activeStaff, lang]);
+
+  const birthdayTemplate =
+    (settings.birthday_sms_template || "").trim() || DEFAULT_BIRTHDAY_TEMPLATE;
+  const birthdayMessage = (name: string) =>
+    birthdayTemplate.split("{naam}").join(name);
+  const birthdayDedupeKey = (b: BirthdayEntry) =>
+    `birthday-${b.kind}-${b.id}-${today}`;
+
+  // Aaj pehle se queue me gaya janmadin SMS: button "भेज दी गई" dikhe,
+  // dobara na jaye. (Asli rok sms_queue ke dedupe unique index se hai.)
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const { data: rows, error } = await sb
+        .from("sms_queue")
+        .select("dedupe_key")
+        .eq("kind", "birthday")
+        .like("dedupe_key", `birthday-%-${today}`)
+        .in("status", ["pending", "sent"]);
+      if (!active || error || !rows) return;
+      setSentBirthdayKeys(
+        new Set(
+          (rows as Array<{ dedupe_key: string | null }>)
+            .map((r) => r.dedupe_key)
+            .filter((k): k is string => Boolean(k))
+        )
+      );
+    })();
+    return () => {
+      active = false;
+    };
+  }, [today]);
+
+  // Sirf button dabane par SMS queue me jata hai — automatic kabhi nahi.
+  const sendBirthdaySms = async (b: BirthdayEntry) => {
+    const dedupeKey = birthdayDedupeKey(b);
+    if (sendingBirthdayKey || sentBirthdayKeys.has(dedupeKey)) return;
+    if (!b.mobile) {
+      toast(
+        lang === "hi"
+          ? `${b.name} का मोबाइल नंबर नहीं है, SMS नहीं जा सकता।`
+          : `No mobile number for ${b.name}; SMS cannot be sent.`,
+        { tone: "error" }
+      );
+      return;
+    }
+    setSendingBirthdayKey(dedupeKey);
+    try {
+      const { error } = await sb.from("sms_queue").insert({
+        kind: "birthday",
+        student_id: b.kind === "student" ? b.id : null,
+        teacher_id: b.kind === "teacher" ? b.id : null,
+        staff_id: b.kind === "staff" ? b.id : null,
+        mobile: b.mobile,
+        message: birthdayMessage(b.name),
+        month: today.slice(0, 7),
+        dedupe_key: dedupeKey,
+        status: "pending",
+        created_by: profile?.id || null,
+      });
+      if (error && error.code !== "23505") throw error;
+      setSentBirthdayKeys((prev) => new Set(prev).add(dedupeKey));
+      toast(
+        error
+          ? lang === "hi"
+            ? `${b.name} को आज की शुभकामना पहले से जा चुकी है।`
+            : `Birthday wish for ${b.name} was already sent today.`
+          : lang === "hi"
+            ? `🎂 ${b.name} की शुभकामना SMS कतार में डाल दी गई है।`
+            : `🎂 Birthday SMS for ${b.name} added to the SMS queue.`,
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        lang === "hi"
+          ? `शुभकामना SMS नहीं जा सका — ${err instanceof Error ? err.message : "कृपया फिर कोशिश कीजिए।"}`
+          : `Could not queue birthday SMS — ${err instanceof Error ? err.message : "please try again."}`,
+        { tone: "error" }
+      );
+    } finally {
+      setSendingBirthdayKey(null);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -527,8 +683,91 @@ export const DashboardView: React.FC<{
             })}
           </div>
           {birthdays.length > 0 && (
-            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-[#1A2940] text-xs text-slate-500">
-              {birthdays.map((b) => `${b.name} (${b.when})`).join(" · ")}
+            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-[#1A2940] space-y-3">
+              {birthdays.map((b) => {
+                const dedupeKey = birthdayDedupeKey(b);
+                const alreadySent = sentBirthdayKeys.has(dedupeKey);
+                const message = birthdayMessage(b.name);
+                const smsCount = Math.max(
+                  1,
+                  Math.ceil(message.length / SMS_CHAR_LIMIT)
+                );
+                const tooLong = message.length > SMS_CHAR_LIMIT;
+                return (
+                  <div key={b.key} className="space-y-1.5">
+                    <div className="text-sm text-slate-800 dark:text-slate-100">
+                      🎂 {b.name}{" "}
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        ({b.roleLabel} ·{" "}
+                        {b.when === "today"
+                          ? lang === "hi"
+                            ? "आज"
+                            : "Today"
+                          : lang === "hi"
+                            ? "कल"
+                            : "Tomorrow"}
+                        )
+                      </span>
+                    </div>
+                    {b.when === "today" ? (
+                      <>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 break-words">
+                          {message}
+                        </div>
+                        <div
+                          className={`text-[11px] tabular-nums ${
+                            tooLong
+                              ? "text-rose-600 dark:text-rose-400 font-medium"
+                              : "text-slate-500 dark:text-slate-400"
+                          }`}
+                        >
+                          {message.length}/{SMS_CHAR_LIMIT}{" "}
+                          {lang === "hi" ? "अक्षर" : "characters"} · {smsCount}{" "}
+                          SMS
+                          {tooLong &&
+                            (lang === "hi"
+                              ? ` — चेतावनी: ${SMS_CHAR_LIMIT} अक्षर से अधिक है, ${smsCount} SMS लगेंगे।`
+                              : ` — warning: over ${SMS_CHAR_LIMIT} characters, ${smsCount} SMS will be used.`)}
+                        </div>
+                        {!b.mobile && (
+                          <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                            {lang === "hi"
+                              ? "मोबाइल नंबर नहीं है — पहले नंबर जोड़िए।"
+                              : "No mobile number — add one first."}
+                          </div>
+                        )}
+                        <Button
+                          size="sm"
+                          variant={alreadySent ? "secondary" : "gold"}
+                          className="w-full"
+                          disabled={
+                            alreadySent ||
+                            !b.mobile ||
+                            sendingBirthdayKey === dedupeKey
+                          }
+                          onClick={() => sendBirthdaySms(b)}
+                        >
+                          {alreadySent
+                            ? lang === "hi"
+                              ? "✓ शुभकामना भेज दी गई"
+                              : "✓ Birthday wish sent"
+                            : sendingBirthdayKey === dedupeKey
+                              ? lang === "hi"
+                                ? "भेजा जा रहा है…"
+                                : "Sending…"
+                              : "🎂 शुभकामना भेजिए"}
+                        </Button>
+                      </>
+                    ) : (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {lang === "hi"
+                          ? "कल जन्मदिन है — शुभकामना कल भेज सकेंगे।"
+                          : "Birthday is tomorrow — you can send the wish tomorrow."}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
           <div className="mt-4 pt-3 border-t border-slate-100 dark:border-[#1A2940]">

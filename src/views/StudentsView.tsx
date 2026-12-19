@@ -6,7 +6,7 @@ import {
   MessageCircle,
   Edit3,
   Power,
-  Printer,
+  Award,
   IdCard,
   FileText,
   GraduationCap,
@@ -19,7 +19,6 @@ import { useI18n } from "../lib/i18n";
 import { logActivity } from "../lib/activity";
 import {
   ACADEMY_INFO,
-  DEFAULT_ADMISSION_TERMS_EN,
   downloadFile,
   formatDate,
   formatINR,
@@ -30,6 +29,10 @@ import {
   whatsappUrl,
 } from "../lib/utils";
 import type { Batch, FeePayment, Student } from "../lib/types";
+import {
+  StudentDocumentSheet,
+  type StudentDocType,
+} from "../components/Documents";
 import {
   Button,
   Card,
@@ -61,7 +64,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     initialSub === "new" ? { active: true, admission_date: todayISO() } : null
   );
   const [editBatch, setEditBatch] = useState<Partial<Batch> | null>(null);
-  const [docStudent, setDocStudent] = useState<{ s: Student; type: "id" | "letter" } | null>(null);
+  const [docStudent, setDocStudent] = useState<{ s: Student; type: StudentDocType } | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Student profile sheet (opens on tapping the name)
@@ -481,7 +484,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                             <div className="flex items-center justify-end gap-1">
                               <button
                                 type="button"
-                                title="ID Card"
+                                title="पहचान-पत्र"
                                 onClick={() => setDocStudent({ s, type: "id" })}
                                 className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                               >
@@ -489,11 +492,19 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               </button>
                               <button
                                 type="button"
-                                title="Admission Letter"
+                                title="प्रवेश पत्र"
                                 onClick={() => setDocStudent({ s, type: "letter" })}
                                 className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                               >
                                 <FileText size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                title="प्रमाण-पत्र"
+                                onClick={() => setDocStudent({ s, type: "certificate" })}
+                                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <Award size={15} />
                               </button>
                               {s.mobile && (
                                 <a
@@ -592,10 +603,24 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                         )}
                         <button
                           type="button"
+                          onClick={() => setDocStudent({ s, type: "letter" })}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
+                        >
+                          <FileText size={12} /> प्रवेश पत्र
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDocStudent({ s, type: "certificate" })}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
+                        >
+                          <Award size={12} /> प्रमाण-पत्र
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setDocStudent({ s, type: "id" })}
                           className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
                         >
-                          <IdCard size={12} /> ID
+                          <IdCard size={12} /> पहचान-पत्र
                         </button>
                         {isManager && (
                           <button
@@ -1093,101 +1118,14 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           })()}
       </Sheet>
 
-      {/* Printable ID Card / Admission Letter Sheet */}
-      <Sheet
-        open={!!docStudent}
+      {/* दस्तावेज़: प्रवेश पत्र / प्रमाण-पत्र / पहचान-पत्र (letterhead) */}
+      <StudentDocumentSheet
+        student={docStudent?.s ?? null}
+        batch={docStudent ? batchMap.get(docStudent.s.batch_id || "") : undefined}
+        logoSrc={logoSrc}
+        initialType={docStudent?.type ?? "letter"}
         onClose={() => setDocStudent(null)}
-        title={docStudent?.type === "id" ? "Student ID Card" : "Admission Letter"}
-        size="md"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setDocStudent(null)}>
-              {t("close")}
-            </Button>
-            <Button onClick={() => window.print()}>
-              <Printer size={15} />
-              {t("print")}
-            </Button>
-          </>
-        }
-      >
-        {docStudent && (
-          <div className="print-card border border-slate-300 rounded-xl p-6 bg-white text-slate-900">
-            <div className="flex items-center gap-3 pb-4 border-b border-slate-200">
-              <img
-                src={logoSrc}
-                alt="Logo"
-                className="w-12 h-12 rounded-lg object-cover border border-gold-500/50"
-              />
-              <div>
-                <h3 className="font-display text-lg font-bold text-navy-900">
-                  {ACADEMY_INFO.nameEn}
-                </h3>
-                <p className="text-[11px] text-slate-600">{ACADEMY_INFO.addressEn}</p>
-                <p className="text-[11px] text-slate-600 tabular-nums">
-                  Phone: {ACADEMY_INFO.phone} · {ACADEMY_INFO.website}
-                </p>
-              </div>
-            </div>
-
-            {docStudent.type === "id" ? (
-              <div className="mt-5 text-center space-y-2">
-                <div className="w-24 h-28 mx-auto rounded-xl border border-slate-300 bg-slate-50 flex items-center justify-center overflow-hidden text-lg font-bold text-navy-900">
-                  {docStudent.s.photo_url ? (
-                    <img src={docStudent.s.photo_url} alt="" className="w-full h-full object-cover" />
-                  ) : (
-                    initials(docStudent.s.name)
-                  )}
-                </div>
-                <div className="font-display text-xl font-bold text-navy-900">
-                  {docStudent.s.name}
-                </div>
-                <div className="text-xs text-slate-600 space-y-1 tabular-nums">
-                  <div>Batch: {batchMap.get(docStudent.s.batch_id || "")?.name || "—"}</div>
-                  <div>Admission No: {docStudent.s.admission_no || "—"}</div>
-                  <div>Guardian: {docStudent.s.parent_name || docStudent.s.father_name || "—"}</div>
-                  <div>Phone: {docStudent.s.mobile || "—"}</div>
-                </div>
-              </div>
-            ) : (
-              <div className="mt-4 space-y-3 text-xs text-slate-700 leading-relaxed">
-                <div className="font-display text-sm font-bold text-navy-900">
-                  Admission Confirmation
-                </div>
-                <p>
-                  We are pleased to confirm the admission of{" "}
-                  <strong>{docStudent.s.name}</strong> to{" "}
-                  <strong>{batchMap.get(docStudent.s.batch_id || "")?.name || "the academy"}</strong>{" "}
-                  effective <strong>{formatDate(docStudent.s.admission_date)}</strong>.
-                </p>
-                <div className="grid grid-cols-2 gap-2 py-2 border-y border-slate-200 tabular-nums">
-                  <div>Admission No: {docStudent.s.admission_no || "—"}</div>
-                  <div>Phone: {docStudent.s.mobile || "—"}</div>
-                  <div>Guardian: {docStudent.s.parent_name || "—"}</div>
-                  <div>
-                    Monthly Fee:{" "}
-                    {formatINR(
-                      Number(
-                        docStudent.s.fee_amount ??
-                          batchMap.get(docStudent.s.batch_id || "")?.monthly_fee ??
-                          0
-                      ) - Number(docStudent.s.discount || 0)
-                    )}
-                  </div>
-                </div>
-                <div className="pt-1">
-                  <div className="font-semibold text-slate-900 mb-1">Terms &amp; Guidelines</div>
-                  <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
-                    {DEFAULT_ADMISSION_TERMS_EN.map((line) => (
-                      <li key={line}>{line}</li>
-                    ))}
-                  </ol>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </Sheet>
+      />
     </div>
   );
 };

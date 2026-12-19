@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Plus, BookOpen, Users, Settings2, CheckCircle2, RotateCcw } from "lucide-react";
+import { Plus, BookOpen, Users, Settings2, CheckCircle2, RotateCcw, Send } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
+import { useI18n } from "../lib/i18n";
 import { formatDate, formatINR, makeReceiptNo, monthISO, todayISO } from "../lib/utils";
 import type { Book, BookIssue, LibraryMember, LibraryPayment, LibrarySettings } from "../lib/types";
 import {
@@ -19,8 +20,49 @@ import {
   useToast,
 } from "../components/ui/Primitives";
 
+// --- Library sadasya link SMS (purane system ke niyam) ---
+// Ek SMS = ek hi gine: Devanagari (UCS-2) 70 akshar ka ek hota hai.
+// Sirf pehla naam (jaisa likha hai waisa, adhiktam 10 akshar-samooh),
+// bina comma rakam, bina https link; hastakshar " -लाइब्रेरी" sirf
+// jagah ho tabhi. Variants me se pehla jo 70 ke andar aaye wahi jayega.
+const smsAmt = (n: number) => "₹" + Math.round(Number(n || 0));
+const smsFirst = (name?: string | null) => {
+  const first = String(name || "").trim().split(/\s+/)[0] || "";
+  try {
+    const seg = [...new Intl.Segmenter("hi", { granularity: "grapheme" }).segment(first)].map(
+      (x) => x.segment
+    );
+    return seg.slice(0, 10).join("");
+  } catch {
+    return first.slice(0, 10);
+  }
+};
+const smsTextLibrary = (variants: string[], link: string) => {
+  const sign = " -लाइब्रेरी";
+  // Pehle hastakshar ke saath wala variant, phir bina hastakshar wala
+  for (const v of variants) {
+    const base = v + " " + link;
+    if (base.length + sign.length <= 70) return base + sign;
+  }
+  for (const v of variants) {
+    const base = v + " " + link;
+    if (base.length <= 70) return base;
+  }
+  const last = variants[variants.length - 1];
+  const room = 70 - link.length - 1;
+  return (room > 0 ? last.slice(0, room).trimEnd() : "") + " " + link;
+};
+const smsMobileOf = (mobile?: string | null) => {
+  let mob = String(mobile || "").replace(/\D/g, "");
+  if (mob.length === 12 && mob.startsWith("91")) mob = mob.slice(2);
+  if (mob.length === 11 && mob.startsWith("0")) mob = mob.slice(1);
+  return mob.length === 10 ? mob : "";
+};
+
 export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const { profile, isAdmin, isManager } = useAppData();
+  const { lang } = useI18n();
+  const hi = lang === "hi";
   const { toast } = useToast();
 
   const [tab, setTab] = useState(initialSub === "issues" ? "books" : "seats");
@@ -45,6 +87,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
     return d.toLocaleDateString("en-CA");
   });
   const [saving, setSaving] = useState(false);
+  const [sendingLinkId, setSendingLinkId] = useState<string | null>(null);
 
   const loadAll = async () => {
     setLoading(true);
@@ -135,6 +178,100 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       toast(err instanceof Error ? err.message : "Failed to collect fee", { tone: "error" });
     } finally {
       setSaving(false);
+    }
+  };
+
+  // Sadasya ko haath se uska link bhejna (suchi ke button se).
+  // create_parent_link RPC se token banta hai; link khulne par
+  // parent_view se library dashboard dikhta hai. SMS sms_queue me
+  // kind "library_link" se jata hai, dedupe ek din me ek baar.
+  const sendLibraryLink = async (m: LibraryMember) => {
+    if (sendingLinkId) return;
+    const mobile = smsMobileOf(m.mobile);
+    if (!mobile) {
+      toast(
+        hi
+          ? `${m.name} का मोबाइल नंबर नहीं है — पहले नंबर डालिए।`
+          : `${m.name} has no mobile number — add the number first.`,
+        { tone: "error" }
+      );
+      return;
+    }
+    const dedupeKey = `library-link:${m.id}:${todayISO()}`;
+    setSendingLinkId(m.id);
+    try {
+      // Aaj pehle se gaya ho to naya link na bane (dedupe: ek din ek baar)
+      const { data: existing } = await sb
+        .from("sms_queue")
+        .select("id")
+        .eq("dedupe_key", dedupeKey)
+        .maybeSingle();
+      if (existing) {
+        toast(hi ? "आज link पहले से भेजा गया है।" : "Link already sent today.");
+        return;
+      }
+      const { data: link, error: linkErr } = await sb.rpc("create_parent_link", {
+        p_student: null,
+        p_member: m.id,
+        p_family: null,
+        p_days: 180,
+        p_label: "library_link",
+      });
+      if (linkErr || !link?.token) throw linkErr || new Error("Link nahi bana");
+      const paid = payments
+        .filter(
+          (pay) =>
+            pay.member_id === m.id &&
+            (pay.month || "").slice(0, 7) === monthISO(0) &&
+            (pay.kind || "fees") === "fees"
+        )
+        .reduce((a, pay) => a + Number(pay.amount || 0), 0);
+      const baki = Math.max(Number(m.fee_amount ?? settings?.fee_amount ?? 500) - paid, 0);
+      const url = `${window.location.host}/?${link.token}`;
+      const message = smsTextLibrary(
+        baki > 0
+          ? [
+              `${smsFirst(m.name)} फीस ${smsAmt(baki)} बाकी।`,
+              `${smsFirst(m.name)} बाकी ${smsAmt(baki)}`,
+            ]
+          : [
+              `${smsFirst(m.name)} फीस पूरी जमा।`,
+              `${smsFirst(m.name)} फीस जमा।`,
+            ],
+        url
+      );
+      const { error } = await sb.from("sms_queue").insert({
+        kind: "library_link",
+        library_member_id: m.id,
+        parent_link_id: link.id || null,
+        mobile,
+        message,
+        month: monthISO(0),
+        dedupe_key: dedupeKey,
+        status: "pending",
+        created_by: profile?.id || null,
+      });
+      if (error) {
+        if (error.code === "23505") {
+          toast(hi ? "आज link पहले से भेजा गया है।" : "Link already sent today.");
+          return;
+        }
+        throw error;
+      }
+      toast(
+        hi
+          ? "Link का संदेश बन गया — ऐप से जाएगा या संदेश सूची से भेजिए"
+          : "Link message queued — it will go from the app or the SMS list",
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        (hi ? "Link नहीं गया: " : "Link not sent: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
+    } finally {
+      setSendingLinkId(null);
     }
   };
 
@@ -336,16 +473,28 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                           {m.mobile ? ` · ${m.mobile}` : ""}
                         </div>
                       </div>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          setPayMember(m);
-                          setPayAmount(String(m.fee_amount ?? settings?.fee_amount ?? 500));
-                        }}
-                      >
-                        Collect Fee
-                      </Button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {isManager && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={sendingLinkId === m.id}
+                            onClick={() => sendLibraryLink(m)}
+                          >
+                            <Send size={13} /> {hi ? "Link भेजिए" : "Send Link"}
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setPayMember(m);
+                            setPayAmount(String(m.fee_amount ?? settings?.fee_amount ?? 500));
+                          }}
+                        >
+                          Collect Fee
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>

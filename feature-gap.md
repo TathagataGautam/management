@@ -77,3 +77,9 @@
 5. अंक/परिणाम/मेधा सूची, प्रमाण-पत्र/प्रवेश-पत्र, दस्तावेज़, व्यवहार टिप्पणी।
 6. देवनागरी letterhead दस्तावेज़, वेतन पर्ची/शीट, नियुक्ति पत्र।
 7. दोहरी पुष्टि, पूरी प्रति (xlsx), प्रवेश इतिहास।
+
+## Dusra hissa (19 Dec 2026 raat)
+- Library sadasya Link bhejiye button + portal library dashboard joda.
+- Dastavej letterhead: pravesh-patra, praman-patra, ID card Devanagari.
+- Janmadin button (haath se) + Settings template joda.
+Baki: hisab gahrai, SMS screen, backup/restore xlsx, adhikar barikiyan, reports, antaral/batch badalna, ank/parinaam.
