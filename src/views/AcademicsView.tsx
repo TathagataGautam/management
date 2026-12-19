@@ -827,7 +827,18 @@ export const AcademicsView: React.FC = () => {
 
   const saveSlot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newSlot?.batch_id || !newSlot?.subject) return;
+    if (!newSlot?.batch_id || !newSlot?.subject?.trim() || !isManager) return;
+    if (
+      newSlot.start_time &&
+      newSlot.end_time &&
+      newSlot.end_time <= newSlot.start_time
+    ) {
+      toast(
+        hi ? "ख़त्म समय शुरू समय से बाद का रखिए।" : "End time must be after start time.",
+        { tone: "error" }
+      );
+      return;
+    }
     setSaving(true);
     try {
       const { error } = await sb.from("timetable").insert({
@@ -851,19 +862,35 @@ export const AcademicsView: React.FC = () => {
   };
 
   const deleteSlot = async (id: string) => {
-    await sb.from("timetable").update({ deleted_at: new Date().toISOString() }).eq("id", id);
+    if (!isManager) return;
+    if (
+      !window.confirm(
+        hi ? "यह समय-सारणी प्रविष्टि हटा दी जाए?" : "Remove this timetable entry?"
+      )
+    )
+      return;
+    const { error } = await sb
+      .from("timetable")
+      .update({ deleted_at: new Date().toISOString() })
+      .eq("id", id);
+    if (error) {
+      toast(error.message, { tone: "error" });
+      return;
+    }
     toast(L.slotRemoved);
     await load();
   };
 
   const sortedSlots = useMemo(
     () =>
-      [...slots].sort(
+      slots
+        .filter((sl) => isManager || myBatchIds.includes(sl.batch_id))
+        .sort(
         (a, b) =>
           daySortValue(a.day_of_week) - daySortValue(b.day_of_week) ||
           String(a.start_time || "").localeCompare(String(b.start_time || ""))
       ),
-    [slots]
+    [slots, isManager, myBatchIds]
   );
 
   /* ------------------------- render helpers ------------------------- */
@@ -1134,7 +1161,7 @@ export const AcademicsView: React.FC = () => {
           }}
           tabs={[
             { id: "tests", label: L.testsTab, count: visibleTests.length },
-            { id: "timetable", label: L.timetableTab, count: slots.length },
+            { id: "timetable", label: L.timetableTab, count: sortedSlots.length },
           ]}
         />
         {tab === "tests" ? (

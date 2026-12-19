@@ -394,15 +394,16 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     if (!studentId) return 0;
     const byMonth = new Map<
       string,
-      { due: number; carried: number; paid: number; extra: number }
+      { due: number; carried: number; paid: number; extra: number; advDisc: number }
     >();
     studentPayments.forEach((p) => {
       const m = (p.month || "").slice(0, 7);
       if (!m || m >= month) return;
-      const row = byMonth.get(m) || { due: 0, carried: 0, paid: 0, extra: 0 };
+      const row = byMonth.get(m) || { due: 0, carried: 0, paid: 0, extra: 0, advDisc: 0 };
       row.due = Math.max(row.due, Number(p.amount_due || 0));
       row.carried = Math.max(row.carried, Number(p.previous_balance || 0));
       row.extra = Math.max(row.extra, paymentExtraOf(p));
+      row.advDisc = Math.max(row.advDisc, Number(p.advance_discount || 0));
       row.paid += Number(p.amount_paid || 0);
       byMonth.set(m, row);
     });
@@ -412,13 +413,13 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     byMonth.forEach((r, m) => {
       // Gap wala mahina: poora band = fees 0, aadha mahina mode ke
       // hisab se; vilamb shulk/heads alag rahenge.
-      owed += capOwedForGap(
+      owed += Math.max(0, capOwedForGap(
         Math.max(0, r.due - r.carried),
         fullNetTuition,
         m,
         studentGaps,
         r.extra
-      );
+      ) - r.advDisc);
       paid += r.paid;
     });
     return Math.max(0, owed - paid);
@@ -464,9 +465,25 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         : 0;
     return Array.from({ length: advanceMonths }, (_, i) => {
       const m = addMonths(month, i);
-      const paidAlready = studentPayments
-        .filter((p) => (p.month || "").slice(0, 7) === m)
-        .reduce((s, p) => s + Number(p.amount_paid || 0), 0);
+      const monthRows = studentPayments.filter(
+        (p) => (p.month || "").slice(0, 7) === m
+      );
+      const paidAlready = monthRows.reduce(
+        (sum, p) => sum + Number(p.amount_paid || 0),
+        0
+      );
+      const recordedDue = Math.max(
+        0,
+        ...monthRows.map(
+          (p) =>
+            Number(p.amount_due || 0) -
+            (i === 0 ? Number(p.previous_balance || 0) : 0)
+        )
+      );
+      const recordedDisc = Math.max(
+        0,
+        ...monthRows.map((p) => Number(p.advance_discount || 0))
+      );
       const discountShare =
         i === 0
           ? Math.round((totalDiscount - perShare * (advanceMonths - 1)) * 100) / 100
@@ -477,12 +494,16 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         m,
         studentId ? gapsMap.get(studentId) || [] : []
       ).fee;
-      const due =
+      const freshDue =
         tuition +
         (i === 0
           ? previousBalance + (waiveLate ? 0 : Number(lateFee || 0)) + headsTotal
           : 0);
-      const payable = Math.max(0, due - paidAlready - discountShare);
+      const due = Math.max(freshDue, recordedDue + (i === 0 ? previousBalance : 0));
+      const payable = Math.max(
+        0,
+        due - paidAlready - discountShare - recordedDisc
+      );
       return { month: m, due, tuition, paidAlready, discountShare, payable };
     });
   }, [
@@ -549,14 +570,32 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     }
   };
 
-  // Late fee pre-fill when student or month changes
+  // Late fee: 7 tarikh ke baad jama ho aur us mahine ka bakaya
+  // bacha ho to 100. Poora gap mahina (fees 0), 7 ke baad pravesh
+  // lene wale, ya pehle se late fee darj ho to nahi lagega.
   useEffect(() => {
     if (!studentId) return;
-    const isPastDue = new Date().getDate() > 7 && month === monthISO(0);
-    const lf = isPastDue && alreadyPaidForMonth === 0 ? 100 : 0;
+    const dueDate = `${month}-07`;
+    const admittedAfterDue =
+      !!selectedStudent?.admission_date &&
+      selectedStudent.admission_date.slice(0, 7) === month &&
+      selectedStudent.admission_date > dueDate;
+    const lateAlreadyRecorded = studentPayments.some(
+      (p) =>
+        (p.month || "").slice(0, 7) === month && Number(p.late_fee || 0) > 0
+    );
+    const lf =
+      paidOn > dueDate &&
+      netTuition > 0 &&
+      alreadyPaidForMonth < netTuition &&
+      !admittedAfterDue &&
+      !lateAlreadyRecorded
+        ? 100
+        : 0;
     setLateFee(String(lf));
     setWaiveLate(false);
-  }, [studentId, month, alreadyPaidForMonth]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [studentId, month, paidOn, alreadyPaidForMonth, netTuition]);
 
   // Amount pre-fill: kul dey (purana bakaya + late fee + heads +
   // advance mahine − advance discount − pehle se jama)
@@ -567,6 +606,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
 
   const handleCollect = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isManager) return;
     if (!studentId)
       return toast(hi ? "कृपया पहले विद्यार्थी चुनिए।" : "Please select a student first", {
         tone: "error",
@@ -646,6 +686,25 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         .select()
         .order("month", { ascending: true });
       if (error) throw error;
+      // Jama rakam pending kiston me sabse purani pehle ghatayein,
+      // warna kist hamesha baki dikhti rahegi.
+      let instLeft = paid;
+      for (const inst of installments) {
+        if (instLeft <= 0) break;
+        if (inst.status === "waived") continue;
+        const instDue = Number(inst.amount || 0) - Number(inst.paid_amount || 0);
+        if (instDue <= 0) continue;
+        const apply = Math.min(instLeft, instDue);
+        instLeft -= apply;
+        await sb
+          .from("fee_installments")
+          .update({
+            paid_amount: Number(inst.paid_amount || 0) + apply,
+            paid_on: paidOn,
+            receipt_no: baseReceipt,
+          })
+          .eq("id", inst.id);
+      }
       invalidateCache("dash:");
       await logActivity({
         actor: profile,
@@ -782,7 +841,16 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
       const extra = Math.max(0, ...rows.map((p) => paymentExtraOf(p)));
       dueBase = Math.min(dueBase, expected + carried + extra);
     }
-    return { expected, paid, due: Math.max(0, dueBase - paid), gap };
+    const advDisc = Math.max(
+      0,
+      ...rows.map((p) => Number(p.advance_discount || 0))
+    );
+    return {
+      expected,
+      paid,
+      due: Math.max(0, dueBase - advDisc - paid),
+      gap,
+    };
   };
 
   const createFamily = async () => {
@@ -1016,7 +1084,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const defaulters = useMemo(() => {
     const byStudent = new Map<
       string,
-      { paid: number; dueBase: number; carried: number; extra: number }
+      { paid: number; dueBase: number; carried: number; extra: number; advDisc: number }
     >();
     payments
       .filter((p) => (p.month || "").slice(0, 7) === month)
@@ -1026,11 +1094,13 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
           dueBase: 0,
           carried: 0,
           extra: 0,
+          advDisc: 0,
         };
         row.paid += Number(p.amount_paid || 0);
         row.dueBase = Math.max(row.dueBase, Number(p.amount_due || 0));
         row.carried = Math.max(row.carried, Number(p.previous_balance || 0));
         row.extra = Math.max(row.extra, paymentExtraOf(p));
+        row.advDisc = Math.max(row.advDisc, Number(p.advance_discount || 0));
         byStudent.set(p.student_id, row);
       });
     return students
@@ -1050,12 +1120,13 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
           dueBase: 0,
           carried: 0,
           extra: 0,
+          advDisc: 0,
         };
         let dueBase = Math.max(gap.fee, agg.dueBase);
         if (gap.gapDays > 0) {
           dueBase = Math.min(dueBase, gap.fee + agg.carried + agg.extra);
         }
-        const due = Math.max(0, dueBase - agg.paid);
+        const due = Math.max(0, dueBase - agg.advDisc - agg.paid);
         return {
           student: s,
           batchName: b?.name || "—",
@@ -1166,7 +1237,12 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
           (p.month || "").slice(0, 7) === (receipt.month || "").slice(0, 7)
       )
       .reduce((s, p) => s + Number(p.amount_paid || 0), 0);
-    return Math.max(0, due - Math.max(paidForMonth, Number(receipt.amount_paid || 0)));
+    return Math.max(
+      0,
+      due -
+        Number(receipt.advance_discount || 0) -
+        Math.max(paidForMonth, Number(receipt.amount_paid || 0))
+    );
   }, [receipt, payments]);
 
   const exportFeesCSV = () => {
@@ -1187,6 +1263,19 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
       )
     );
   };
+
+  if (!isManager) {
+    return (
+      <EmptyState
+        icon={<ReceiptIndianRupee size={20} />}
+        title={
+          hi
+            ? "फीस केवल Admin और Principal देख सकते हैं।"
+            : "Fees can be seen only by Admin and Principal."
+        }
+      />
+    );
+  }
 
   return (
     <div className="space-y-4">

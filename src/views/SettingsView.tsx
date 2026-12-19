@@ -97,9 +97,19 @@ const BACKUP_TABLES = [
   "students",
   "teachers",
   "staff",
+  // Niji jaankari (vetan/bank/ID) — prati sirf Admin banata hai,
+  // isliye ye bhi shaamil hai, warna restore me vetan kho jayega.
+  "teacher_private",
+  "staff_private",
+  "fee_heads",
+  "student_gaps",
+  "student_batch_changes",
+  "student_behaviour_notes",
   "attendance",
   "teacher_attendance",
   "staff_attendance",
+  "leave_requests",
+  "online_payment_requests",
   "fees_payments",
   "fee_installments",
   // Advance ledger staff_payments se pehle (advance_id ka FK)
@@ -108,18 +118,21 @@ const BACKUP_TABLES = [
   "payroll_heads",
   "library_settings",
   "library_members",
-  "library_payments",
   "books",
   "book_issues",
+  "library_payments",
   "income_entries",
-  "expenses",
   "recurring_expenses",
+  "expenses",
   "notices",
   "enquiries",
+  "visitors",
   "inventory_items",
+  "inventory_moves",
   "tests",
+  "test_marks",
+  "exam_sheets",
   "timetable",
-  "online_payment_requests",
   "app_settings",
   "activity_log",
 ];
@@ -129,6 +142,8 @@ const BACKUP_CONFLICT: Record<string, string> = {
   app_settings: "key",
   profile_batches: "profile_id,batch_id",
   profile_rights: "profile_id,right_name",
+  teacher_private: "teacher_id",
+  staff_private: "staff_id",
 };
 // Ek-ek suchi ki CSV (sirf Admin): pramukh suchiyan aur report.
 // sms_queue / parent_links jaan-boojh kar nahi hain — unme mobile
@@ -271,12 +286,12 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     if (sub === "history") return "history";
     if (sub === "guide") return "guide";
     if (sub === "sms" && isManager) return "sms";
-    if (["backup", "rights", "brand", "birthday", "security"].includes(sub) && isAdmin)
+    if (["backup", "rights", "brand", "birthday", "security", "upi"].includes(sub) && isAdmin)
       return sub;
     return null;
   };
   const [tab, setTab] = useState(
-    allowedTab(initialSub) || (isAdmin ? "backup" : "sms")
+    allowedTab(initialSub) || (isAdmin ? "backup" : isManager ? "sms" : "guide")
   );
   useEffect(() => {
     const next = allowedTab(initialSub);
@@ -793,9 +808,11 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     for (const tbl of BACKUP_TABLES) {
       const rows: Record<string, unknown>[] = [];
       for (let from = 0; ; from += EXPORT_PAGE) {
+        const orderCol = (BACKUP_CONFLICT[tbl] || "id").split(",")[0];
         const { data, error } = await sb
           .from(tbl)
           .select("*")
+          .order(orderCol)
           .range(from, from + EXPORT_PAGE - 1);
         if (error) {
           throw new Error(
@@ -898,7 +915,14 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
       ];
       const blob = buildXlsx([
         { name: hi ? "सारांश" : "Summary", rows: summaryRows },
-        ...BACKUP_TABLES.map((tbl) => rowsToSheet(tbl, tablesObj[tbl])),
+        ...BACKUP_TABLES.map((tbl) =>
+          rowsToSheet(
+            tbl,
+            tbl === "app_settings"
+              ? tablesObj[tbl].filter((r) => r.key !== "logo_data_url")
+              : tablesObj[tbl]
+          )
+        ),
       ]);
       downloadBlob(`tathagata-backup-${todayISO()}.xlsx`, blob);
       toast(
@@ -928,6 +952,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
       const { data, error } = await sb
         .from(table)
         .select("*")
+        .order((BACKUP_CONFLICT[table] || "id").split(",")[0])
         .range(from, from + EXPORT_PAGE - 1);
       if (error) return toast(error.message, { tone: "error" });
       rows.push(...((data as Record<string, unknown>[]) || []));
@@ -1077,18 +1102,46 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
             }))
           : [{ table: importPreview.table, rows: importPreview.rows }];
 
-      for (const job of jobs) {
+      const runJob = async (job: { table: string; rows: Record<string, unknown>[] }) => {
+        let failedRows = 0;
+        let firstError = "";
+        const failed: Record<string, unknown>[] = [];
         for (let i = 0; i < job.rows.length; i += RESTORE_CHUNK) {
           const chunk = job.rows.slice(i, i + RESTORE_CHUNK);
           const { error } = await sb.from(job.table).upsert(chunk, {
             onConflict: BACKUP_CONFLICT[job.table] || "id",
           });
-          if (error) {
-            failures.push(`${job.table}: ${error.message}`);
-            break; // is table ke aage ke hisse bhi rukenge, agli table chalegi
+          if (!error) {
+            restored += chunk.length;
+            continue;
           }
-          restored += chunk.length;
+          // Ek kharab record poora hissa na roke — ek-ek karke phir
+          for (const row of chunk) {
+            const { error: rowError } = await sb.from(job.table).upsert([row], {
+              onConflict: BACKUP_CONFLICT[job.table] || "id",
+            });
+            if (rowError) {
+              failedRows++;
+              failed.push(row);
+              if (!firstError) firstError = rowError.message;
+            } else restored++;
+          }
         }
+        return { failedRows, firstError, failed };
+      };
+      const retryJobs: typeof jobs = [];
+      for (const job of jobs) {
+        const r = await runJob(job);
+        if (r.failedRows > 0) retryJobs.push({ table: job.table, rows: r.failed });
+        else if (r.firstError) failures.push(`${job.table}: ${r.firstError}`);
+      }
+      // FK kram ki wajah se ruke record dusre chakkar me phir
+      for (const job of retryJobs) {
+        const r = await runJob(job);
+        if (r.failedRows > 0)
+          failures.push(
+            `${job.table}: ${r.failedRows} record nahi rakhe ja sake — ${r.firstError}`
+          );
       }
 
       setRestoreFailures(failures);
@@ -1131,11 +1184,25 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
           : "You cannot change your own role here.",
         { tone: "error" }
       );
-    const { error } = await sb
+    if (
+      !window.confirm(
+        hi
+          ? `${p.name} की भूमिका/स्थिति बदल दी जाए?`
+          : `Change role/status of ${p.name}?`
+      )
+    )
+      return;
+    const { data, error } = await sb
       .from("profiles")
       .update({ role, active })
-      .eq("id", p.id);
+      .eq("id", p.id)
+      .select("id");
     if (error) return toast(error.message, { tone: "error" });
+    if (!data || data.length === 0)
+      return toast(
+        hi ? "बदलाव नहीं हुआ। कृपया फिर प्रयास कीजिए।" : "Nothing was changed. Please try again.",
+        { tone: "error" }
+      );
     toast(
       hi ? `${p.name} की जानकारी बदल दी गई है।` : `Updated ${p.name}.`,
       { tone: "success" }

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { MessageCircle, Printer, Share2 } from "lucide-react";
 import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
@@ -45,6 +45,10 @@ export const JoiningLetterSheet: React.FC<{
   const { lang } = useI18n();
   const hi = lang === "hi";
   const [showSalary, setShowSalary] = useState(false);
+  // Har vyakti ke liye vetan band se shuru ho
+  useEffect(() => {
+    setShowSalary(false);
+  }, [person?.name, person?.joining_date]);
   if (!person) return null;
 
   const terms = hi ? JOINING_TERMS_HI : DEFAULT_JOINING_TERMS_EN;
@@ -58,7 +62,7 @@ export const JoiningLetterSheet: React.FC<{
       ],
       [
         hi ? "प्रकार" : "Type",
-        person.employment_type === "part"
+        person.employment_type === "part_time" || person.employment_type === "part"
           ? hi
             ? "अंशकालिक"
             : "Part Time"

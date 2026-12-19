@@ -27,7 +27,7 @@ const DICT: Record<string, [string, string]> = {
   whatsapp: ["WhatsApp", "व्हाट्सएप"],
   call: ["Call", "कॉल"],
   undo: ["Undo", "वापस लें"],
-  logout: ["Sign Out", "लॉगआउट"],
+  logout: ["Sign Out", "लॉग आउट"],
   installApp: ["Install App", "ऐप इंस्टॉल करें"],
   offlineBanner: ["You are offline — showing cached data where available.", "आप ऑफ़लाइन हैं — उपलब्ध सहेजा डेटा दिखाया जा रहा है।"],
   back: ["Back", "वापस"],

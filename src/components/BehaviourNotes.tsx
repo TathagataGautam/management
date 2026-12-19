@@ -270,8 +270,8 @@ export const BehaviourNotes: React.FC<{ student: Student }> = ({ student }) => {
       {tableMissing ? (
         <p className="text-sm text-amber-700 dark:text-amber-400">
           {hi
-            ? "व्यवहार टिप्पणी चालू करने के लिए Supabase में schema_behaviour_notes.sql चलाना बाकी है।"
-            : "To enable behaviour notes, run schema_behaviour_notes.sql in Supabase."}
+            ? "यह हिस्सा अभी चालू नहीं है।"
+            : "This section is not active yet."}
         </p>
       ) : loadError ? (
         <p className="text-sm text-rose-700 dark:text-rose-400">
@@ -295,7 +295,12 @@ export const BehaviourNotes: React.FC<{ student: Student }> = ({ student }) => {
                 <Field label={hi ? "प्रकार" : "Type"} required>
                   <Select
                     value={kind}
-                    onChange={(e) => setKind(e.target.value as BehaviourKind)}
+                    onChange={(e) => {
+                      const k = e.target.value as BehaviourKind;
+                      setKind(k);
+                      // Sudhar ki baat abhibhavak ko apne aap na dikhe
+                      if (!editingId) setShowToParent(k === "good");
+                    }}
                   >
                     <option value="good">{kindLabel("good")}</option>
                     <option value="bad">{kindLabel("bad")}</option>

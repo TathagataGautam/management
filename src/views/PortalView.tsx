@@ -919,7 +919,12 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
             "यह लिंक सही नहीं है या इसका समय पूरा हो गया है। कृपया अकादमी से नया लिंक माँग लीजिए।"
         );
       } catch (err) {
-        if (alive) setError("जानकारी नहीं खुल सकी। कृपया कुछ देर बाद फिर प्रयास कीजिए।");
+        if (alive)
+          setError(
+            err instanceof Error && err.message.includes("लिंक")
+              ? err.message
+              : "जानकारी नहीं खुल सकी। कृपया कुछ देर बाद फिर प्रयास कीजिए।"
+          );
       } finally {
         if (alive) setLoading(false);
       }

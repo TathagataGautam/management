@@ -149,11 +149,14 @@ export async function undoActivity(log: ActivityLog): Promise<UndoResult> {
     );
   }
 
-  const { error: updateError } = await sb
+  const { data: updated, error: updateError } = await sb
     .from(log.table_name)
     .update(check.patch)
-    .eq("id", log.record_id);
+    .eq("id", log.record_id)
+    .select("id");
   if (updateError) throw updateError;
+  if (!updated || updated.length === 0)
+    throw new Error("The record could not be changed, so this was not undone.");
 
   const { error: markError } = await sb
     .from("activity_log")
@@ -246,11 +249,14 @@ export async function redoActivity(log: ActivityLog): Promise<UndoResult> {
   if (readError) throw readError;
   if (!current)
     throw new Error("The record no longer exists, so this cannot be redone.");
-  const { error: updateError } = await sb
+  const { data: updated, error: updateError } = await sb
     .from(log.table_name)
     .update(check.patch)
-    .eq("id", log.record_id);
+    .eq("id", log.record_id)
+    .select("id");
   if (updateError) throw updateError;
+  if (!updated || updated.length === 0)
+    throw new Error("The record could not be changed, so this was not redone.");
   const { error: markError } = await sb
     .from("activity_log")
     .update({ undone: false })
@@ -290,11 +296,14 @@ export async function undoCreate(log: ActivityLog): Promise<UndoResult> {
     throw new Error(
       "This kind of record has no trash, so its creation cannot be undone from here."
     );
-  const { error: updateError } = await sb
+  const { data: updated, error: updateError } = await sb
     .from(log.table_name)
     .update({ deleted_at: new Date().toISOString() })
-    .eq("id", log.record_id);
+    .eq("id", log.record_id)
+    .select("id");
   if (updateError) throw updateError;
+  if (!updated || updated.length === 0)
+    throw new Error("The record could not be moved to trash.");
   const { error: markError } = await sb
     .from("activity_log")
     .update({

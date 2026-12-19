@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useState, useCallback } from "react";
 import { sb } from "./lib/supabase";
+import { invalidateCache } from "./lib/cache";
 import { I18nProvider } from "./lib/i18n";
 import { ThemeProvider } from "./lib/theme";
 import { ToastProvider, Card, TableSkeleton } from "./components/ui/Primitives";
@@ -211,6 +212,7 @@ export function App() {
   }, [loadProfile, portalToken]);
 
   const handleSignOut = async () => {
+    invalidateCache();
     await sb.auth.signOut();
     setProfile(null);
     setMfaRequired(false);

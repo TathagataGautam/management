@@ -43,6 +43,9 @@ export const AttendanceView: React.FC = () => {
   const [marks, setMarks] = useState<Record<string, StudentStatus>>({});
   const [remarks, setRemarks] = useState<Record<string, string>>({});
   const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
+  // Load fail ho to save rok dijiye — warna sab present maan kar
+  // pehle se saheji anupasthiti mit jayegi.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   // Batch-wise sections: only one batch stays open at a time.
@@ -110,13 +113,16 @@ export const AttendanceView: React.FC = () => {
             .is("deleted_at", null);
           if (!alive) return;
           if (error) {
+            setLoadFailed(true);
             toast(
               hi
                 ? `उपस्थिति लोड नहीं हो सकी: ${error.message}`
                 : `Could not load attendance: ${error.message}`,
               { tone: "error" }
             );
+            return;
           }
+          setLoadFailed(false);
           const nextMarks: Record<string, StudentStatus> = {};
           const nextRemarks: Record<string, string> = {};
           const nextSaved = new Set<string>();
@@ -134,6 +140,17 @@ export const AttendanceView: React.FC = () => {
             sb.from("staff_attendance").select("staff_id,status").eq("date", date).is("deleted_at", null),
           ]);
           if (!alive) return;
+          if (tRes.error || sRes.error) {
+            setLoadFailed(true);
+            toast(
+              hi
+                ? "शिक्षक/स्टाफ उपस्थिति लोड नहीं हो सकी। कृपया फिर प्रयास कीजिए।"
+                : "Could not load staff attendance. Please try again.",
+              { tone: "error" }
+            );
+            return;
+          }
+          setLoadFailed(false);
           const tm: Record<string, StaffStatus> = {};
           ((tRes.data || []) as Array<{ teacher_id: string; status: StaffStatus }>).forEach((r) => {
             tm[r.teacher_id] = r.status;
@@ -221,6 +238,15 @@ export const AttendanceView: React.FC = () => {
 
   const sendAbsentSms = async () => {
     if (absentToday.length === 0 || sendingSms) return;
+    if (date !== todayISO()) {
+      toast(
+        hi
+          ? "अनुपस्थिति SMS केवल आज की तारीख़ पर भेजा जा सकता है।"
+          : "Absent SMS can be sent only for today's date.",
+        { tone: "error" }
+      );
+      return;
+    }
     setSendingSms(true);
     setSmsResult(null);
     let queued = 0;
@@ -228,7 +254,9 @@ export const AttendanceView: React.FC = () => {
     let noMobile = 0;
     const failures: string[] = [];
     for (const s of absentToday) {
-      const mobile = (s.father_mobile || s.mother_mobile || s.mobile || "").trim();
+      const mobile = (s.father_mobile || s.mother_mobile || s.mobile || "")
+        .replace(/\D/g, "")
+        .slice(-10);
       if (!mobile) {
         noMobile++;
         continue;
@@ -286,11 +314,24 @@ export const AttendanceView: React.FC = () => {
   // Save one batch, collapse it, and open the next unmarked batch.
   const saveBatch = async (group: (typeof batchGroups)[number]) => {
     if (group.students.length === 0 || saving) return;
+    if (loadFailed || date > todayISO()) {
+      toast(
+        hi
+          ? loadFailed
+            ? "उपस्थिति लोड नहीं हुई है, इसलिए सहेजना रोका गया है। कृपया फिर प्रयास कीजिए।"
+            : "आने वाले दिन की उपस्थिति नहीं लगाई जा सकती।"
+          : loadFailed
+            ? "Attendance did not load, so saving is blocked. Please try again."
+            : "Attendance cannot be marked for a future date.",
+        { tone: "error" }
+      );
+      return;
+    }
     setSaving(true);
     try {
       const rows = group.students.map((s) => ({
         student_id: s.id,
-        batch_id: s.batch_id || visibleBatches[0]?.id,
+        batch_id: s.batch_id || null,
         date,
         status: marks[s.id] || "present",
         remark: (marks[s.id] === "leave" ? remarks[s.id]?.trim() : null) || null,
@@ -340,6 +381,15 @@ export const AttendanceView: React.FC = () => {
   const openGroup = batchGroups.find((g) => g.id === openBatchId) || null;
 
   const saveStaffAttendance = async () => {
+    if (loadFailed || date > todayISO()) {
+      toast(
+        hi
+          ? "उपस्थिति लोड नहीं हुई है या तारीख़ आगे की है, इसलिए सहेजना रोका गया है।"
+          : "Attendance did not load or the date is in the future, so saving is blocked.",
+        { tone: "error" }
+      );
+      return;
+    }
     setSaving(true);
     try {
       const tRows = teachers
@@ -390,13 +440,13 @@ export const AttendanceView: React.FC = () => {
             active={tab}
             onChange={(id) => setTab(id as "students" | "staff")}
             tabs={[
-              { id: "students", label: "Student Attendance" },
-              { id: "staff", label: "Faculty & Staff" },
+              { id: "students", label: hi ? "विद्यार्थी उपस्थिति" : "Student Attendance" },
+              { id: "staff", label: hi ? "शिक्षक और स्टाफ" : "Faculty & Staff" },
             ]}
           />
         ) : (
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-            Student Attendance
+            {hi ? "विद्यार्थी उपस्थिति" : "Student Attendance"}
           </h2>
         )}
 
@@ -606,9 +656,14 @@ export const AttendanceView: React.FC = () => {
                                             <button
                                               key={opt}
                                               type="button"
-                                              onClick={() =>
-                                                setMarks((m) => ({ ...m, [s.id]: opt }))
-                                              }
+                                              onClick={() => {
+                                                setMarks((m) => ({ ...m, [s.id]: opt }));
+                                                setSavedIds((prev) => {
+                                                  const next = new Set(prev);
+                                                  next.delete(s.id);
+                                                  return next;
+                                                });
+                                              }}
                                               className={cn(
                                                 "min-w-[48px] min-h-[44px] rounded-lg border text-sm font-bold transition-colors cursor-pointer",
                                                 active
@@ -725,7 +780,7 @@ export const AttendanceView: React.FC = () => {
         <div className="space-y-4">
           <Card>
             <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white mb-3">
-              Teaching Faculty
+              {hi ? "शिक्षक" : "Teaching Faculty"}
             </h3>
             <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
               {teachers.filter((x) => x.active).map((tr) => {
@@ -772,7 +827,7 @@ export const AttendanceView: React.FC = () => {
 
           <Card>
             <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white mb-3">
-              Non-Teaching Staff
+              {hi ? "अन्य स्टाफ" : "Non-Teaching Staff"}
             </h3>
             <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
               {staff.filter((x) => x.active).map((stf) => {

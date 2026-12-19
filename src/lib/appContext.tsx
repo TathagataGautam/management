@@ -131,6 +131,22 @@ export const AppDataProvider: React.FC<{
           sb.from("app_settings").select("key,value"),
         ]);
 
+        const loadError =
+          batchRes.error ||
+          studentRes.error ||
+          teacherRes.error ||
+          staffRes.error ||
+          sessionRes.error ||
+          pbRes.error ||
+          prRes.error ||
+          setRes.error;
+        if (loadError) {
+          // Galti par purana (cache wala) data vaise hi rakho —
+          // khali suchi se asal data na mite.
+          setCoreError(loadError.message);
+          return;
+        }
+
         const nextBatches = (batchRes.data as Batch[]) || [];
         const nextStudents = (studentRes.data as Student[]) || [];
         const nextTeachers = (teacherRes.data as Teacher[]) || [];

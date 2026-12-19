@@ -244,7 +244,7 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       paidMap.set(p.student_id, (paidMap.get(p.student_id) || 0) + Number(p.amount_paid || 0));
     });
     return students
-      .filter((s) => s.active)
+      .filter((s) => s.active || (paidMap.get(s.id) || 0) > 0)
       .map((s) => {
         const b = s.batch_id ? batchMap.get(s.batch_id) : undefined;
         const expected = Math.max(
@@ -312,10 +312,10 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       batch: r.batch?.name || L("No batch", "बिना बैच"),
       students: r.count,
       expected: r.expected,
-      collected: r.collected,
+      collected: isAdmin ? r.collected : "",
       due: r.due,
       collection_percent:
-        r.expected > 0 ? ((r.collected / r.expected) * 100).toFixed(1) : "",
+        isAdmin && r.expected > 0 ? ((r.collected / r.expected) * 100).toFixed(1) : "",
       name: "",
       admission_no: "",
       status: "",
@@ -325,7 +325,7 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       batch: r.batch?.name || L("No batch", "बिना बैच"),
       students: "",
       expected: r.expected,
-      collected: r.paid,
+      collected: isAdmin ? r.paid : "",
       due: r.due,
       collection_percent: "",
       name: r.student.name,
@@ -867,9 +867,9 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                       <th className={thCls}>{L("Batch", "बैच")}</th>
                       <th className={thNum}>{L("Students", "विद्यार्थी")}</th>
                       <th className={thNum}>{L("Expected", "अपेक्षित")}</th>
-                      <th className={thNum}>{L("Collected", "प्राप्त")}</th>
+                      {isAdmin && <th className={thNum}>{L("Collected", "प्राप्त")}</th>}
                       <th className={thNum}>{L("Due", "बकाया")}</th>
-                      <th className={thNum}>{L("Collection %", "संग्रह %")}</th>
+                      {isAdmin && <th className={thNum}>{L("Collection %", "संग्रह %")}</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -883,13 +883,15 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                         </td>
                         <td className={tdNum}>{r.count}</td>
                         <td className={tdNum}>{formatINR(r.expected)}</td>
-                        <td className={cn(tdNum, "text-emerald-700 dark:text-emerald-400")}>
-                          {formatINR(r.collected)}
-                        </td>
+                        {isAdmin && (
+                          <td className={cn(tdNum, "text-emerald-700 dark:text-emerald-400")}>
+                            {formatINR(r.collected)}
+                          </td>
+                        )}
                         <td className={cn(tdNum, r.due > 0 && "text-rose-700 dark:text-rose-400")}>
                           {formatINR(r.due)}
                         </td>
-                        <td className={tdNum}>{pct(r.collected, r.expected)}</td>
+                        {isAdmin && <td className={tdNum}>{pct(r.collected, r.expected)}</td>}
                       </tr>
                     ))}
                     {isAdmin && (
@@ -933,7 +935,7 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                       <th className={thCls}>{L("Name", "नाम")}</th>
                       <th className={thCls}>{L("Batch", "बैच")}</th>
                       <th className={thNum}>{L("Expected", "अपेक्षित")}</th>
-                      <th className={thNum}>{t("paid")}</th>
+                      {isAdmin && <th className={thNum}>{t("paid")}</th>}
                       <th className={thNum}>{L("Due", "बकाया")}</th>
                       <th className={thCls}>{t("status")}</th>
                     </tr>
@@ -955,9 +957,11 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                         </td>
                         <td className={tdCls}>{r.batch?.name || "—"}</td>
                         <td className={tdNum}>{formatINR(r.expected)}</td>
-                        <td className={cn(tdNum, "text-emerald-700 dark:text-emerald-400")}>
-                          {formatINR(r.paid)}
-                        </td>
+                        {isAdmin && (
+                          <td className={cn(tdNum, "text-emerald-700 dark:text-emerald-400")}>
+                            {formatINR(r.paid)}
+                          </td>
+                        )}
                         <td className={cn(tdNum, r.due > 0 && "text-rose-700 dark:text-rose-400 font-semibold")}>
                           {formatINR(r.due)}
                         </td>

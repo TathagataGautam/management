@@ -151,8 +151,8 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
     undo: hi ? "वापस लें" : "Undo",
     edit: hi ? "बदलें" : "Edit",
     loadError: hi
-      ? "डेटा लोड नहीं हुआ। यदि यह पहली बार है, तो schema_pro_features.sql चलाना बाकी हो सकता है।"
-      : "Could not load data. If this is the first time, schema_pro_features.sql may still need to be run.",
+      ? "जानकारी लोड नहीं हो सकी। कृपया फिर प्रयास कीजिए।"
+      : "Could not load data. Please try again.",
   };
 
   const tabFromSub = (sub?: string) => {
@@ -461,11 +461,16 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
   };
 
   const decideLeave = async (lv: LeaveRequest, status: "approved" | "rejected") => {
-    const { error } = await sb.from("leave_requests").update({
+    const { data, error } = await sb.from("leave_requests").update({
       status, decided_by: profile?.id || null,
       decided_at: new Date().toISOString(),
-    }).eq("id", lv.id);
+    }).eq("id", lv.id).eq("status", "pending").select("id");
     if (error) return fail(error, "Failed");
+    if (!data || data.length === 0) {
+      toast(hi ? "यह अवकाश पहले से तय हो चुका है।" : "This leave was already decided.");
+      load();
+      return;
+    }
     logActivity({ actor: profile, action: "update", tableName: "leave_requests",
       recordId: lv.id,
       description: `Leave ${status} for ${leaveName(lv)} (${lv.from_date} to ${lv.to_date})` });

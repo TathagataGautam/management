@@ -51,7 +51,7 @@ export const AppShell: React.FC<{
 }> = ({ route, onNavigate, onSignOut, children }) => {
   const { lang, toggleLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
-  const { profile, logoSrc, sessions, isAdmin, isManager, hasRight } = useAppData();
+  const { profile, logoSrc, sessions, isAdmin, isManager, hasRight, coreError } = useAppData();
 
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -80,7 +80,7 @@ export const AppShell: React.FC<{
     {
       labelKey: "navGroupFinance",
       items: [
-        { id: "fees", labelKey: "navFees", icon: Wallet, visible: isManager || profile?.role === "teacher" },
+        { id: "fees", labelKey: "navFees", icon: Wallet, visible: isManager },
         { id: "accounts", labelKey: "navAccounts", icon: ReceiptIndianRupee, visible: isManager },
       ],
     },
@@ -130,7 +130,7 @@ export const AppShell: React.FC<{
     { id: "dashboard", label: lang === "hi" ? "होम" : "Home", icon: LayoutDashboard },
     { id: "attendance", label: lang === "hi" ? "उपस्थिति" : "Attend.", icon: CalendarCheck },
     {
-      id: isManager || profile?.role === "teacher" ? "fees" : "library",
+      id: isManager ? "fees" : "library",
       label:
         isManager || profile?.role === "teacher"
           ? lang === "hi"
@@ -437,6 +437,13 @@ export const AppShell: React.FC<{
 
         {/* Scrollable Workspace Content */}
         <main className="flex-1 w-full max-w-[1400px] mx-auto px-3.5 sm:px-6 py-4 sm:py-6 pb-20 lg:pb-8">
+          {coreError && (
+            <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
+              {lang === "hi"
+                ? "जानकारी ताज़ा नहीं हो सकी — पुरानी जानकारी दिख रही है। कृपया पृष्ठ फिर खोलिए।"
+                : "Data could not be refreshed — older data is being shown. Please reload the page."}
+            </div>
+          )}
           {children}
         </main>
 

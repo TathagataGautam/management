@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Plus, TrendingUp, TrendingDown, PiggyBank, Repeat, Download, Lock } from "lucide-react";
 import { sb } from "../lib/supabase";
+import { logActivity } from "../lib/activity";
 import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
 import {
@@ -87,7 +88,7 @@ const monthRange = (startYm: string, count = 12): string[] =>
 const fmtSigned = (n: number): string => (n < 0 ? `−${formatINR(-n)}` : formatINR(n));
 
 export const AccountsView: React.FC = () => {
-  const { sessions, teachers, staff, profile, isAdmin } = useAppData();
+  const { sessions, teachers, staff, profile, isAdmin, isManager } = useAppData();
   const { lang } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
@@ -319,12 +320,12 @@ export const AccountsView: React.FC = () => {
       expenses.filter(
         (e) =>
           (e.date || "").slice(0, 7) === month &&
-          (isAdmin || (e.category || "").toLowerCase() !== "salary")
+          (isAdmin || !["salary", "advance"].includes((e.category || "").toLowerCase()))
       ),
     [expenses, month, isAdmin]
   );
   const visibleRecurring = useMemo(
-    () => recurring.filter((r) => isAdmin || (r.category || "").toLowerCase() !== "salary"),
+    () => recurring.filter((r) => isAdmin || !["salary", "advance"].includes((r.category || "").toLowerCase())),
     [recurring, isAdmin]
   );
   const appliedRecurringIds = useMemo(
@@ -448,6 +449,14 @@ export const AccountsView: React.FC = () => {
 
   const submitEntry = async (kind: "income" | "expense", e: React.FormEvent) => {
     e.preventDefault();
+    if (!isManager || saving) return;
+    if (!(Number(amount) > 0) || !entryDate) {
+      toast(
+        hi ? "कृपया रकम और तारीख़ सही भरिए।" : "Please enter a valid amount and date.",
+        { tone: "error" }
+      );
+      return;
+    }
     setSaving(true);
     try {
       const session = sessionForDate(entryDate);
@@ -462,6 +471,12 @@ export const AccountsView: React.FC = () => {
           created_by: profile?.id || null,
         });
         if (error) throw error;
+        await logActivity({
+          actor: profile,
+          action: "create",
+          tableName: "income_entries",
+          description: `Income added ${formatINR(Number(amount))} (${category}, ${entryDate})`,
+        });
         toast(hi ? "आय जोड़ दी गई है।" : "Income added.", { tone: "success" });
         setAddIncome(false);
       } else {
@@ -477,6 +492,12 @@ export const AccountsView: React.FC = () => {
           created_by: profile?.id || null,
         });
         if (error) throw error;
+        await logActivity({
+          actor: profile,
+          action: "create",
+          tableName: "expenses",
+          description: `Expense added ${formatINR(Number(amount))} (${category}, ${entryDate})`,
+        });
         toast(hi ? "खर्च जोड़ दिया गया है।" : "Expense added.", { tone: "success" });
         setAddExpense(false);
       }
@@ -499,6 +520,7 @@ export const AccountsView: React.FC = () => {
   };
 
   const applyRecurring = async () => {
+    if (!isManager || saving) return;
     if (unappliedRecurring.length === 0) {
       return toast(
         hi
@@ -518,8 +540,16 @@ export const AccountsView: React.FC = () => {
       session_id: sessionForDate(`${month}-01`)?.id || null,
       created_by: profile?.id || null,
     }));
+    setSaving(true);
     const { error } = await sb.from("expenses").insert(rows);
+    setSaving(false);
     if (error) return toast(error.message, { tone: "error" });
+    await logActivity({
+      actor: profile,
+      action: "create",
+      tableName: "expenses",
+      description: `Recurring expenses applied for ${month} (${rows.length})`,
+    });
     toast(
       hi
         ? `${rows.length} स्थायी खर्च जोड़ दिए गए हैं।`
@@ -617,6 +647,19 @@ export const AccountsView: React.FC = () => {
       <span className={`font-mono tabular-nums ${opts?.tone || ""}`}>{fmtSigned(value)}</span>
     </div>
   );
+
+  if (!isManager) {
+    return (
+      <EmptyState
+        icon={<Lock size={18} />}
+        title={
+          hi
+            ? "हिसाब केवल Admin और Principal देख सकते हैं।"
+            : "Accounts can be seen only by Admin and Principal."
+        }
+      />
+    );
+  }
 
   return (
     <div className="space-y-4">

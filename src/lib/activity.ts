@@ -11,7 +11,7 @@ export async function logActivity(params: {
   afterData?: unknown;
 }): Promise<void> {
   try {
-    await sb.from("activity_log").insert({
+    const { error } = await sb.from("activity_log").insert({
       actor: params.actor?.id || null,
       actor_name: params.actor?.name || "System",
       action: params.action,
@@ -22,6 +22,7 @@ export async function logActivity(params: {
       after_data: params.afterData ?? null,
       undone: false,
     });
+    if (error) console.warn("activity_log nahi likha gaya:", error.message);
   } catch {
     // Non-blocking audit log write
   }

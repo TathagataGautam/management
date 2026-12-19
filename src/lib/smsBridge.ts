@@ -124,9 +124,10 @@ const notifyQueueChanged = () => {
  */
 const claimRow = async (
   id: string,
-  fromStatuses: string[]
+  fromStatuses: string[],
+  expectedUpdatedAt?: string | null
 ): Promise<boolean> => {
-  const { data, error } = await sb
+  let q = sb
     .from("sms_queue")
     .update({
       status: "sending",
@@ -134,8 +135,12 @@ const claimRow = async (
       updated_at: new Date().toISOString(),
     })
     .eq("id", id)
-    .in("status", fromStatuses)
-    .select("id");
+    .in("status", fromStatuses);
+  // 'sending' se dobara uthane par updated_at ka milan zaroori hai,
+  // warna do phone ek hi SMS bhej denge.
+  if (fromStatuses.includes("sending") && expectedUpdatedAt)
+    q = q.eq("updated_at", expectedUpdatedAt);
+  const { data, error } = await q.select("id");
   return !error && Boolean(data && data.length > 0);
 };
 
@@ -171,7 +176,7 @@ export const sendSmsViaApp = async (
   fromStatuses: string[] = ["pending"]
 ): Promise<"sent" | "failed" | "claimed-elsewhere" | "timeout" | "no-app"> => {
   if (!isAndroidApp()) return "no-app";
-  if (!(await claimRow(row.id, fromStatuses))) return "claimed-elsewhere";
+  if (!(await claimRow(row.id, fromStatuses, row.updated_at))) return "claimed-elsewhere";
   ensureResultHandler();
   const result = await new Promise<{ ok: boolean; error: string } | null>(
     (resolve) => {
@@ -210,7 +215,7 @@ export const sendSmsOneTap = async (
   row: SmsQueueRow,
   fromStatuses: string[] = ["pending", "failed", "sending"]
 ): Promise<boolean> => {
-  if (!(await claimRow(row.id, fromStatuses))) return false;
+  if (!(await claimRow(row.id, fromStatuses, row.updated_at))) return false;
   const href = `sms:${row.mobile}?&body=${encodeURIComponent(row.message)}`;
   window.location.href = href;
   await markResult(row.id, true, "", "manual");

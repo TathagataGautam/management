@@ -419,6 +419,7 @@ export const DashboardView: React.FC<{
 
   // Sirf button dabane par SMS queue me jata hai — automatic kabhi nahi.
   const sendBirthdaySms = async (b: BirthdayEntry) => {
+    if (!isManager) return;
     const dedupeKey = birthdayDedupeKey(b);
     if (sendingBirthdayKey || sentBirthdayKeys.has(dedupeKey)) return;
     if (!b.mobile) {
@@ -849,7 +850,9 @@ export const DashboardView: React.FC<{
                               ? lang === "hi"
                                 ? "भेजा जा रहा है…"
                                 : "Sending…"
-                              : "🎂 शुभकामना भेजिए"}
+                              : lang === "hi"
+                                ? "🎂 शुभकामना भेजिए"
+                                : "🎂 Send Birthday Wish"}
                         </Button>
                       </>
                     ) : (
@@ -877,7 +880,9 @@ export const DashboardView: React.FC<{
           </div>
         </Card>
 
-        {/* Recent Activity Feed */}
+        {/* Recent Activity Feed — vivaran me vetan/jama rakam hoti
+            hai, isliye sirf Admin ko dikhega */}
+        {canCollectTotal && (
         <Card className="lg:col-span-3">
           <SectionHeader
             title={t("recentActivity")}
@@ -918,6 +923,7 @@ export const DashboardView: React.FC<{
             </div>
           )}
         </Card>
+        )}
       </div>
     </div>
   );

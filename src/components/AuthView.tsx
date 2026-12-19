@@ -484,7 +484,7 @@ export const AuthView: React.FC<{
                 className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-navy-900 dark:hover:text-white cursor-pointer"
               >
                 {hi
-                  ? "कोड नहीं है? लॉगआउट करके वापस जाइए"
+                  ? "कोड नहीं है? लॉग आउट करके वापस जाइए"
                   : "No code? Sign out and go back"}
               </button>
             </div>

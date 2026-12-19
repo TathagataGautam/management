@@ -183,7 +183,7 @@ const absUrl = (src?: string | null): string => {
 };
 
 const parentMobileOf = (s: Student): string =>
-  s.mobile || s.father_mobile || s.mother_mobile || "";
+  s.father_mobile || s.mother_mobile || s.mobile || "";
 
 /** महीने की फीस साफ़: अपनी तय फीस हो तो वही, वरना बैच की फीस − छूट। */
 const feeRowsOf = (s: Student, batch?: Batch): Array<[string, string]> => {

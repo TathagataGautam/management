@@ -89,7 +89,9 @@ export const whatsappUrl = (mobile?: string | null, text?: string): string => {
 };
 
 export const cleanCSVCell = (v: unknown): string => {
-  const s = v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+  let s = v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+  // Excel formula injection rok: = + - @ se shuru cell ko text banao
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
   if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 };

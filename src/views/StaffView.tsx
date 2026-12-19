@@ -1018,6 +1018,19 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
     </div>
   );
 
+  if (!isManager) {
+    return (
+      <EmptyState
+        icon={<Users size={20} />}
+        title={
+          hi
+            ? "शिक्षक और स्टाफ की जानकारी केवल Admin और Principal देख सकते हैं।"
+            : "Teacher and staff details can be seen only by Admin and Principal."
+        }
+      />
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

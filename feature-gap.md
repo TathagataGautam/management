@@ -145,3 +145,11 @@ Baki saaf: APK banana + phone par SMS/photo jaanch, Admin 2FA lagana.
 - Academy ka Hindi naam har jagah "तथागत PSC Academy" (pehle "तथागत PSC अकादमी" / chhota "तथागत अकादमी"): letterhead dastavej, header, login, parent portal, raseed, WhatsApp/SMS hastakshar, janmadin default template. English me "Tathagata PSC Academy" vaise hi. Aam shabd "अकादमी" (jaise "अकादमी में बताएँ") vaise hi rakha.
 - SMS ek hi rahe isliye fees smaran fallback chhota kiya; anupasthiti SMS me lamba naam ho to chhota hastakshar "-तथागत".
 - Dhyaan: Settings me pehle se save janmadin template ho to wahan naam haath se badalna hoga.
+
+## Gahari jaanch (20 Dec 2026 raat)
+- Backup me chhuti 11 table jodi: test_marks, fee_heads, student_gaps, student_batch_changes, student_behaviour_notes, exam_sheets, visitors, leave_requests, inventory_moves, teacher_private, staff_private. FK kram theek (online payments fees se pehle, book_issues library payments se pehle, recurring expenses se pehle). Paginated export me order, restore me ek-ek record phir + dusra chakkar. XLSX me logo data-url chhoda (Excel cell seema). CSV formula injection rok.
+- Fees: advance chhoot bakaya/defaulters/receipt/family me ghategi; pehle darj heads/late fee collect me judega; late fee 7 tarikh niyam (gap/pravesh/pehle darj par nahi); kist jama par ghategi. Fees/Hisab/Staff sirf Manager; Reports me Principal ko jama rakam nahi; Dashboard gatividhi sirf Admin.
+- Attendance: load fail/future date par save band; badlav par "saheji" nishan hatega; absent SMS sirf aaj, number saaf; Hindi tab/heading.
+- Library: adhikar gate, seat dohraav/seema rok, kitab dena/vapsi dohri tap se surakshit, fees rakam/dohraav janch, seat click par sahi rakam.
+- Students: teacher ko sirf apne batch; parent link URL kabhi na kate; batch naam dohraav rok. Staff/Joining letter part-time + vetan band se shuru. Timetable teacher ko sirf apne batch. Portal galat link saaf sandesh. Logout par cache saaf. Undo/SMS claim janch. Bhasha: log out, link/profile/dashboard Hindi me, takneeki SQL line hatayi.
+Baki saaf: APK + phone SMS/photo janch; Admin 2FA lagana; backup se naye Supabase par poora restore (auth user/photo file) alag runbook chahiye; 2FA data-star (RLS aal2) aur Principal data-star adhikar Tathagata nirnay; kuch gehrai (bulk admission dohraav, photo crop kinara, portal UPI advance).

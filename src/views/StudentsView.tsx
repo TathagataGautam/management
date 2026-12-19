@@ -162,7 +162,7 @@ const parseBatchSubjects = (
 };
 
 export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
-  const { students, batches, profile, isManager, isAdmin, hasRight, logoSrc, refreshCore } =
+  const { students, batches, profile, isManager, isAdmin, hasRight, logoSrc, refreshCore, canAccessBatch } =
     useAppData();
   const { lang, t } = useI18n();
   const hi = lang === "hi";
@@ -480,6 +480,8 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const filteredStudents = useMemo(() => {
     const q = query.trim().toLowerCase();
     return students.filter((s) => {
+      // Teacher/staff ko sirf tick kiye batch ke vidyarthi
+      if (!isManager && !canAccessBatch(s.batch_id)) return false;
       if (statusFilter === "active" && !s.active) return false;
       if (statusFilter === "inactive" && (s.active || s.left_date))
         return false;
@@ -494,7 +496,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         (s.parent_name || s.father_name || "").toLowerCase().includes(q)
       );
     });
-  }, [students, query, batchFilter, statusFilter]);
+  }, [students, query, batchFilter, statusFilter, isManager, canAccessBatch]);
 
   const saveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -506,6 +508,12 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         hi
           ? "आपको यह करने का अधिकार नहीं है।"
           : "You do not have permission to do this.",
+        { tone: "error" }
+      );
+    }
+    if (Number(editStudent.discount || 0) < 0) {
+      return toast(
+        hi ? "छूट ऋणात्मक नहीं हो सकती।" : "Discount cannot be negative.",
         { tone: "error" }
       );
     }
@@ -749,8 +757,8 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
               ? `${s.name} का अंतराल शुरू हो गया है।`
               : `Gap started for ${s.name}.`
             : hi
-              ? `${s.name} निष्क्रिय हो गए हैं। अंतराल दर्ज करने के लिए schema_student_gap.sql चलाना बाकी है।`
-              : `${s.name} marked inactive. Run schema_student_gap.sql to record gaps.`,
+              ? `${s.name} निष्क्रिय हो गए हैं।`
+              : `${s.name} marked inactive.`,
           { tone: "success" }
         );
       } else {
@@ -905,8 +913,8 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             ? `${s.name} का बैच बदल गया है: ${toBatch.name}।`
             : `${s.name} moved to ${toBatch.name}.`
           : hi
-            ? `${s.name} का बैच बदल गया है। इतिहास दर्ज करने के लिए schema_batch_change.sql चलाना बाकी है।`
-            : `${s.name} moved to ${toBatch.name}. Run schema_batch_change.sql to record history.`,
+            ? `${s.name} का बैच बदल गया है।`
+            : `${s.name} moved to ${toBatch.name}.`,
         { tone: "success" }
       );
       setBatchChangeSheet(null);
@@ -1101,7 +1109,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         .eq("dedupe_key", dedupeKey)
         .maybeSingle();
       if (existing) {
-        toast(hi ? "आज link पहले से भेजा गया है।" : "Link already sent today.");
+        toast(hi ? "आज लिंक पहले से भेजा गया है।" : "Link already sent today.");
         return;
       }
       const { data: link, error: linkErr } = await sb.rpc(
@@ -1135,7 +1143,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           break;
         }
       }
-      if (!message) message = url.slice(0, 70);
+      if (!message) message = url; // URL kabhi na kate, chahe 2 SMS lagein
       const row = {
         student_id: s.id,
         parent_link_id: link.id || null,
@@ -1156,7 +1164,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       }
       if (error) {
         if (error.code === "23505") {
-          toast(hi ? "आज link पहले से भेजा गया है।" : "Link already sent today.");
+          toast(hi ? "आज लिंक पहले से भेजा गया है।" : "Link already sent today.");
           return;
         }
         throw error;
@@ -1180,7 +1188,21 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
 
   const saveBatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editBatch?.name?.trim()) return;
+    if (!editBatch?.name?.trim() || !isManager) return;
+    if (
+      batches.some(
+        (b) =>
+          b.id !== editBatch.id &&
+          b.name.trim().toLowerCase() === editBatch.name.trim().toLowerCase()
+      )
+    ) {
+      return toast(
+        hi
+          ? "इस नाम का बैच पहले से है। कृपया दूसरा नाम रखिए।"
+          : "A batch with this name already exists. Please choose another name.",
+        { tone: "error" }
+      );
+    }
     if (!!batchStart !== !!batchEnd) {
       return toast(
         hi
@@ -2347,7 +2369,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                       onClick={() => sendParentLink(s)}
                     >
                       <Send size={14} />{" "}
-                      {hi ? "अभिभावक को link भेजिए" : "Send Parent Link"}
+                      {hi ? "अभिभावक को लिंक भेजिए" : "Send Parent Link"}
                     </Button>
                     {isAdmin && (
                       <Button
@@ -2364,22 +2386,8 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 {(gapTableMissing || batchChangeTableMissing) && (
                   <p className="text-sm text-amber-700 dark:text-amber-400">
                     {hi
-                      ? `अंतराल/बैच इतिहास दर्ज करने के लिए Supabase में ${[
-                          gapTableMissing ? "schema_student_gap.sql" : null,
-                          batchChangeTableMissing
-                            ? "schema_batch_change.sql"
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" और ")} चलाना बाकी है। तब तक अंतराल/बैच पुराने तरीके से बदलेगा, इतिहास दर्ज नहीं होगा।`
-                      : `To record gap/batch history, run ${[
-                          gapTableMissing ? "schema_student_gap.sql" : null,
-                          batchChangeTableMissing
-                            ? "schema_batch_change.sql"
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" and ")} in Supabase. Until then, gap/batch changes work the old way without history.`}
+                      ? "अंतराल/बैच का इतिहास अभी दर्ज नहीं होगा।"
+                      : "Gap/batch history will not be recorded yet."}
                   </p>
                 )}
 

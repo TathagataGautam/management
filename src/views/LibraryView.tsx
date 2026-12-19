@@ -65,7 +65,8 @@ const smsMobileOf = (mobile?: string | null) => {
 };
 
 export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
-  const { profile, isAdmin, isManager } = useAppData();
+  const { profile, isAdmin, isManager, hasRight } = useAppData();
+  const canManage = isManager || hasRight("library_manage");
   const { lang } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
@@ -102,10 +103,19 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       const [sRes, mRes, pRes, bRes, iRes] = await Promise.all([
         sb.from("library_settings").select("*").eq("id", 1).maybeSingle(),
         sb.from("library_members").select("*").is("deleted_at", null).order("seat_no", { ascending: true }),
-        sb.from("library_payments").select("*").is("deleted_at", null).order("created_at", { ascending: false }).limit(200),
+        sb.from("library_payments").select("*").is("deleted_at", null).order("created_at", { ascending: false }).limit(1000),
         sb.from("books").select("*").is("deleted_at", null).order("title"),
         sb.from("book_issues").select("*").is("deleted_at", null).order("issue_date", { ascending: false }),
       ]);
+      const loadErr = sRes.error || mRes.error || pRes.error || bRes.error || iRes.error;
+      if (loadErr) {
+        toast(
+          hi
+            ? `लाइब्रेरी जानकारी लोड नहीं हो सकी: ${loadErr.message}`
+            : `Could not load library data: ${loadErr.message}`,
+          { tone: "error" }
+        );
+      }
       setSettings((sRes.data as LibrarySettings) || { id: 1, total_seats: 30, fee_amount: 500, timing: "6 AM - 1 AM" });
       setMembers((mRes.data as LibraryMember[]) || []);
       setPayments((pRes.data as LibraryPayment[]) || []);
@@ -135,14 +145,40 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
 
   const saveMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editMember?.name?.trim()) return;
+    if (!editMember?.name?.trim() || !canManage) return;
+    const seatNo = editMember.seat_no ? Number(editMember.seat_no) : null;
+    if (seatNo !== null && (seatNo < 1 || seatNo > totalSeats)) {
+      toast(
+        hi
+          ? `सीट नंबर 1 से ${totalSeats} के बीच रखिए।`
+          : `Seat number must be between 1 and ${totalSeats}.`,
+        { tone: "error" }
+      );
+      return;
+    }
+    if (
+      seatNo !== null &&
+      (editMember.active ?? true) &&
+      activeMembers.some((m) => m.seat_no === seatNo && m.id !== editMember.id)
+    ) {
+      toast(
+        hi
+          ? `सीट ${seatNo} पहले से भरी है। कृपया दूसरी सीट चुनिए।`
+          : `Seat ${seatNo} is already taken. Please choose another seat.`,
+        { tone: "error" }
+      );
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
         name: editMember.name.trim(),
         mobile: editMember.mobile?.trim() || null,
         seat_no: editMember.seat_no ? Number(editMember.seat_no) : null,
-        fee_amount: editMember.fee_amount ? Number(editMember.fee_amount) : Number(settings?.fee_amount || 500),
+        fee_amount:
+          editMember.fee_amount === null || editMember.fee_amount === undefined
+            ? Number(settings?.fee_amount || 500)
+            : Number(editMember.fee_amount),
         start_date: editMember.start_date || todayISO(),
         active: editMember.active ?? true,
       };
@@ -267,7 +303,28 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
 
   const collectLibFee = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payMember) return;
+    if (!payMember || !canManage) return;
+    if (!(Number(payAmount) > 0)) {
+      toast(hi ? "कृपया सही रकम भरिए।" : "Please enter a valid amount.", {
+        tone: "error",
+      });
+      return;
+    }
+    const alreadyThisMonth = payments.some(
+      (pay) =>
+        pay.member_id === payMember.id &&
+        (pay.month || "").slice(0, 7) === monthISO(0) &&
+        (pay.kind || "fees") === "fees"
+    );
+    if (
+      alreadyThisMonth &&
+      !window.confirm(
+        hi
+          ? "इस महीने की फीस पहले से दर्ज है। फिर भी जमा कीजिए?"
+          : "This month's fee is already recorded. Collect again?"
+      )
+    )
+      return;
     setSaving(true);
     try {
       const { error } = await sb.from("library_payments").insert({
@@ -417,9 +474,28 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
 
   const issueBook = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!issueBookId || !issueMemberId) return;
+    if (!issueBookId || !issueMemberId || !canManage) return;
+    if (issueDue < todayISO()) {
+      toast(
+        hi ? "वापसी की तारीख़ आज से पहले की नहीं हो सकती।" : "Due date cannot be before today.",
+        { tone: "error" }
+      );
+      return;
+    }
     setSaving(true);
     try {
+      const b = books.find((x) => x.id === issueBookId);
+      if (!b || b.available <= 0) throw new Error(hi ? "यह पुस्तक उपलब्ध नहीं है।" : "This book is not available.");
+      const { data: dec, error: decErr } = await sb
+        .from("books")
+        .update({ available: b.available - 1 })
+        .eq("id", b.id)
+        .eq("available", b.available)
+        .gt("available", 0)
+        .select("id");
+      if (decErr) throw decErr;
+      if (!dec || dec.length === 0)
+        throw new Error(hi ? "यह पुस्तक अभी-अभी किसी और को दे दी गई है।" : "This book was just issued to someone else.");
       const { error } = await sb.from("book_issues").insert({
         book_id: issueBookId,
         member_id: issueMemberId,
@@ -428,10 +504,9 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         status: "issued",
         issued_by: profile?.id || null,
       });
-      if (error) throw error;
-      const b = books.find((x) => x.id === issueBookId);
-      if (b && b.available > 0) {
-        await sb.from("books").update({ available: b.available - 1 }).eq("id", b.id);
+      if (error) {
+        await sb.from("books").update({ available: b.available }).eq("id", b.id);
+        throw error;
       }
       toast(hi ? "पुस्तक दे दी गई है।" : "Book issued", { tone: "success" });
       setIssueSheet(false);
@@ -444,12 +519,20 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
   };
 
   const returnBook = async (issue: BookIssue) => {
+    if (!canManage) return;
     try {
-      const { error } = await sb
+      const { data, error } = await sb
         .from("book_issues")
         .update({ status: "returned", return_date: todayISO() })
-        .eq("id", issue.id);
+        .eq("id", issue.id)
+        .eq("status", "issued")
+        .select("id");
       if (error) throw error;
+      if (!data || data.length === 0) {
+        toast(hi ? "यह पुस्तक पहले से वापसी दर्ज है।" : "This book is already marked returned.");
+        await loadAll();
+        return;
+      }
       const b = books.find((x) => x.id === issue.book_id);
       if (b) {
         await sb.from("books").update({ available: Math.min(b.copies, b.available + 1) }).eq("id", b.id);
@@ -511,9 +594,11 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
               <Plus size={14} /> {hi ? "सदस्य जोड़िए" : "Add Member"}
             </Button>
           )}
-          <Button size="sm" variant="secondary" onClick={() => setIssueSheet(true)}>
-            <BookOpen size={14} /> {hi ? "पुस्तक दीजिए" : "Issue Book"}
-          </Button>
+          {canManage && (
+            <Button size="sm" variant="secondary" onClick={() => setIssueSheet(true)}>
+              <BookOpen size={14} /> {hi ? "पुस्तक दीजिए" : "Issue Book"}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -541,16 +626,21 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                     <button
                       key={seatNo}
                       type="button"
-                      onClick={() =>
-                        occupant
-                          ? setPayMember(occupant)
-                          : setEditMember({
+                      onClick={() => {
+                        if (!canManage) return;
+                        if (occupant) {
+                          setPayMember(occupant);
+                          setPayAmount(
+                            String(occupant.fee_amount ?? settings?.fee_amount ?? 500)
+                          );
+                        } else
+                          setEditMember({
                               seat_no: seatNo,
                               active: true,
                               start_date: todayISO(),
                               fee_amount: Number(settings?.fee_amount || 500),
-                            })
-                      }
+                            });
+                      }}
                       className={`p-2 min-h-[54px] rounded-xl border text-center transition-colors cursor-pointer ${
                         occupant
                           ? "bg-navy-900 text-white border-navy-900 dark:bg-gold-500/20 dark:text-gold-300 dark:border-gold-500/40"
@@ -605,7 +695,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                             <Send size={13} /> {hi ? "लिंक भेजिए" : "Send Link"}
                           </Button>
                         )}
-                        {m.active && (
+                        {m.active && canManage && (
                           <Button
                             size="sm"
                             variant="secondary"
@@ -690,9 +780,11 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                 <SectionHeader
                   title={hi ? "पुस्तक सूची" : "Book Catalog"}
                   action={
-                    <Button size="sm" variant="secondary" onClick={() => setEditBook({ copies: 1, available: 1 })}>
-                      <Plus size={13} /> {hi ? "पुस्तक जोड़िए" : "Add Book"}
-                    </Button>
+                    canManage ? (
+                      <Button size="sm" variant="secondary" onClick={() => setEditBook({ copies: 1, available: 1 })}>
+                        <Plus size={13} /> {hi ? "पुस्तक जोड़िए" : "Add Book"}
+                      </Button>
+                    ) : undefined
                   }
                 />
                 {books.length === 0 ? (
