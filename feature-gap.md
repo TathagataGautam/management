@@ -181,3 +181,9 @@ Baki: schema_templates.sql chalana; phone par Templates screen + ek-ek SMS/patra
 - Student suchi (desktop/mobile) + student profile, teacher/staff suchi me photo par seedha click: camera/gallery khulta hai, chunte hi gol crop, 300x300 <30KB hokar seedha save; form kholna nahi padta. Camera ka chhota nishan photo par dikhta hai. Sirf Manager (Admin/Principal) ko click chalega, baki ko photo vaise hi dikhegi.
 - Form me bhi photo par click chalega (student/teacher/staff), button vaise hi hai.
 Baki: phone par asal camera/gallery se live janch.
+
+## Pichhli upasthiti sirf Admin (20 Dec 2026)
+- Vidyarthi, shikshak, staff, library — chaaro upasthiti: pichhli tarikh ki entry sirf Admin laga/badal sakta hai; Principal/teacher/staff sirf aaj ki.
+- Site par pichhli tarikh chunte hi gair-Admin ko suchna dikhti hai aur P/A/L, sab-upasthit, avkash karan, save button band ho jate hain (AttendanceView + LibraryAttendancePanel). Margdarshika me bhi line jodi.
+- Database-star rok: schema_past_attendance_admin.sql (schema.sql Section 51) — insert/update policy me is_super_admin ya date = aaj (Asia/Kolkata); delete pehle se sirf Admin. Backup restore Admin karta hai, isliye purani upasthiti restore hogi.
+Baki: Supabase me schema_past_attendance_admin.sql chalana; phone par Principal/teacher login se pichhli tarikh live janch.

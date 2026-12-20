@@ -33,15 +33,17 @@ type Status = "present" | "absent" | "leave";
 const MarkButtons: React.FC<{
   value: Status;
   onChange: (s: Status) => void;
-}> = ({ value, onChange }) => (
+  disabled?: boolean;
+}> = ({ value, onChange, disabled }) => (
   <div className="flex items-center gap-1.5 shrink-0">
     {(["present", "absent", "leave"] as Status[]).map((opt) => (
       <button
         key={opt}
         type="button"
+        disabled={disabled}
         onClick={() => onChange(opt)}
         className={cn(
-          "min-w-[44px] min-h-[42px] rounded-lg border text-xs font-bold cursor-pointer",
+          "min-w-[44px] min-h-[42px] rounded-lg border text-xs font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
           value === opt
             ? opt === "present"
               ? "bg-emerald-700 text-white border-emerald-700"
@@ -58,11 +60,13 @@ const MarkButtons: React.FC<{
 );
 
 export const LibraryAttendancePanel: React.FC<{ date: string }> = ({ date }) => {
-  const { profile, hasRight } = useAppData();
+  const { profile, hasRight, isAdmin } = useAppData();
   const { lang, tx } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
   const canLibAtt = hasRight("library_attendance");
+  // Pichhli tarikh ki library upasthiti bhi sirf Admin badal sakta hai.
+  const attendanceReadOnly = date < todayISO() && !isAdmin;
   const [members, setMembers] = useState<LibraryMember[]>([]);
   const [marks, setMarks] = useState<Record<string, Status>>({});
   const [loading, setLoading] = useState(true);
@@ -127,6 +131,15 @@ export const LibraryAttendancePanel: React.FC<{ date: string }> = ({ date }) => 
 
 
   const save = async () => {
+    if (attendanceReadOnly) {
+      return toast(
+        tx(
+          "Only the Admin can change attendance for a past date. You can mark or change only today's attendance.",
+          "पिछली तारीख़ की उपस्थिति केवल Admin बदल सकता है। आप केवल आज की उपस्थिति लगा या बदल सकते हैं।"
+        ),
+        { tone: "error" }
+      );
+    }
     if (!members.length || loadFailed || saving) return;
     if (date > todayISO()) {
       return toast(
@@ -182,7 +195,7 @@ export const LibraryAttendancePanel: React.FC<{ date: string }> = ({ date }) => 
             : `${members.length} active members · ${counts.p} present · ${counts.a} absent · ${counts.l} leave`
         }
         action={
-          <Button size="sm" disabled={saving || loadFailed || !members.length} onClick={save}>
+          <Button size="sm" disabled={saving || loadFailed || !members.length || attendanceReadOnly} onClick={save}>
             <Save size={14} />
             {saving
               ? tx("Saving...", "सहेज रहे हैं...")
@@ -190,6 +203,14 @@ export const LibraryAttendancePanel: React.FC<{ date: string }> = ({ date }) => 
           </Button>
         }
       />
+      {attendanceReadOnly && (
+        <p className="text-sm text-amber-700 dark:text-amber-400 mb-3">
+          {tx(
+            "Only the Admin can change attendance for a past date. You can mark or change only today's attendance.",
+            "पिछली तारीख़ की उपस्थिति केवल Admin बदल सकता है। आप केवल आज की उपस्थिति लगा या बदल सकते हैं।"
+          )}
+        </p>
+      )}
       {loadFailed ? (
         <p className="text-sm text-amber-700 dark:text-amber-400">
           {tx(
@@ -223,6 +244,7 @@ export const LibraryAttendancePanel: React.FC<{ date: string }> = ({ date }) => 
               </div>
               <MarkButtons
                 value={marks[m.id] || "present"}
+                disabled={attendanceReadOnly}
                 onChange={(s) => setMarks((x) => ({ ...x, [m.id]: s }))}
               />
             </div>

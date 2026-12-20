@@ -33,6 +33,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
     teachers,
     staff,
     profile,
+    isAdmin,
     isManager,
     hasRight,
     settings,
@@ -69,6 +70,15 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
   const openedForDate = useRef<string>("");
   const [sendingSms, setSendingSms] = useState(false);
   const [smsResult, setSmsResult] = useState<string | null>(null);
+
+  // Pichhli tarikh ki upasthiti sirf Admin badal sakta hai;
+  // Principal/teacher/staff sirf aaj ki. Database me bhi yahi rok hai
+  // (schema_past_attendance_admin.sql).
+  const isPastDate = date < todayISO();
+  const attendanceReadOnly = isPastDate && !isAdmin;
+  const pastReadOnlyMessage = hi
+    ? "पिछली तारीख़ की उपस्थिति केवल Admin बदल सकता है। आप केवल आज की उपस्थिति लगा या बदल सकते हैं।"
+    : "Only the Admin can change attendance for a past date. You can mark or change only today's attendance.";
 
   // Staff attendance state
   const [tMarks, setTMarks] = useState<Record<string, StaffStatus>>({});
@@ -190,6 +200,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
   }, [tab, date, isManager]);
 
   const markAllPresent = (list = activeStudents) => {
+    if (attendanceReadOnly) return;
     const next = { ...marks };
     list.forEach((s) => {
       next[s.id] = "present";
@@ -332,6 +343,10 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
   // Save one batch, collapse it, and open the next unmarked batch.
   const saveBatch = async (group: (typeof batchGroups)[number]) => {
     if (group.students.length === 0 || saving) return;
+    if (attendanceReadOnly) {
+      toast(pastReadOnlyMessage, { tone: "error" });
+      return;
+    }
     if (loadFailed || date > todayISO()) {
       toast(
         hi
@@ -399,6 +414,10 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
   const openGroup = batchGroups.find((g) => g.id === openBatchId) || null;
 
   const saveStaffAttendance = async () => {
+    if (attendanceReadOnly) {
+      toast(pastReadOnlyMessage, { tone: "error" });
+      return;
+    }
     if (loadFailed || date > todayISO()) {
       toast(
         hi
@@ -503,6 +522,12 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
         })}
       </div>
 
+      {attendanceReadOnly && tab !== "reports" && (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 px-3.5 py-3 text-sm text-amber-900 dark:text-amber-200">
+          {pastReadOnlyMessage}
+        </div>
+      )}
+
       {tab === "students" && (
         <Card>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
@@ -540,7 +565,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                 {" · "}
                 <span className="text-amber-700 dark:text-amber-400 font-semibold">{counts.l} L</span>
               </div>
-              <Button size="sm" variant="secondary" onClick={() => markAllPresent()}>
+              <Button size="sm" variant="secondary" disabled={attendanceReadOnly} onClick={() => markAllPresent()}>
                 <CheckCheck size={14} /> {hi ? "सब उपस्थित" : "All Present"}
               </Button>
             </div>
@@ -628,6 +653,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                               <Button
                                 size="sm"
                                 variant="secondary"
+                                disabled={attendanceReadOnly}
                                 onClick={() => markAllPresent(g.students)}
                               >
                                 <CheckCheck size={14} />
@@ -676,6 +702,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                                             <button
                                               key={opt}
                                               type="button"
+                                              disabled={attendanceReadOnly}
                                               onClick={() => {
                                                 setMarks((m) => ({ ...m, [s.id]: opt }));
                                                 setSavedIds((prev) => {
@@ -685,7 +712,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                                                 });
                                               }}
                                               className={cn(
-                                                "min-w-[48px] min-h-[44px] rounded-lg border text-sm font-bold transition-colors cursor-pointer",
+                                                "min-w-[48px] min-h-[44px] rounded-lg border text-sm font-bold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
                                                 active
                                                   ? activeStyle
                                                   : "bg-white dark:bg-[#0D1626] border-slate-200 dark:border-[#243651] text-slate-600 dark:text-slate-300"
@@ -700,6 +727,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                                     {st === "leave" && (
                                       <div className="sm:w-48">
                                         <Input
+                                          disabled={attendanceReadOnly}
                                           placeholder={
                                             hi
                                               ? "अवकाश का कारण (वैकल्पिक)"
@@ -719,7 +747,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                             </div>
                             <Button
                               size="lg"
-                              disabled={saving}
+                              disabled={saving || attendanceReadOnly}
                               onClick={() => saveBatch(g)}
                               className="w-full sm:w-auto mt-2"
                             >
@@ -826,9 +854,10 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                           <button
                             key={opt}
                             type="button"
+                            disabled={attendanceReadOnly}
                             onClick={() => setTMarks((m) => ({ ...m, [tr.id]: opt }))}
                             className={cn(
-                              "min-w-[44px] min-h-[42px] rounded-lg border text-xs font-bold cursor-pointer",
+                              "min-w-[44px] min-h-[42px] rounded-lg border text-xs font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
                               active
                                 ? cls
                                 : "bg-white dark:bg-[#0D1626] border-slate-200 dark:border-[#243651] text-slate-600 dark:text-slate-300"
@@ -876,9 +905,10 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                           <button
                             key={opt}
                             type="button"
+                            disabled={attendanceReadOnly}
                             onClick={() => setSMarks((m) => ({ ...m, [stf.id]: opt }))}
                             className={cn(
-                              "min-w-[44px] min-h-[42px] rounded-lg border text-xs font-bold cursor-pointer",
+                              "min-w-[44px] min-h-[42px] rounded-lg border text-xs font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
                               active
                                 ? cls
                                 : "bg-white dark:bg-[#0D1626] border-slate-200 dark:border-[#243651] text-slate-600 dark:text-slate-300"
@@ -915,7 +945,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
       <div className="fixed bottom-[64px] lg:bottom-5 right-4 left-4 lg:left-auto z-20 flex justify-end pointer-events-none no-print">
         <Button
           size="lg"
-          disabled={saving || (tab === "students" && (!openGroup || openGroup.students.length === 0))}
+          disabled={saving || attendanceReadOnly || (tab === "students" && (!openGroup || openGroup.students.length === 0))}
           onClick={() =>
             tab === "students"
               ? openGroup && saveBatch(openGroup)

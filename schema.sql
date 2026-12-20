@@ -5752,3 +5752,173 @@ alter table public.sms_queue add constraint sms_queue_kind_check check (kind in 
   'absent_streak','exam_sheet','holiday','book_return','admit_card',
   'installment_reminder','behaviour_note','merit_list','library_link',
   'parent_link'));
+
+-- ============================================================
+-- Section 51 — Pichhli tarikh ki upasthiti sirf Admin
+-- (20 Dec 2026; schema_past_attendance_admin.sql —
+--  fresh install me bhi yahi; purane database par sirf
+--  wahi file chalao)
+-- Vidyarthi/shikshak/staff/library chaaro upasthiti:
+-- Principal/teacher/staff sirf aaj ki (Asia/Kolkata)
+-- laga/badal sakte hain, pichhli tarikh sirf Admin.
+-- Dekhna pehle jaisa, hatana sirf Admin.
+-- ============================================================
+
+-- Pakka karo ki Admin pehchan wala helper hai
+-- (is_admin = Admin + Principal hai, isliye yahan
+--  is_super_admin = sirf Admin use hoga).
+create or replace function public.is_super_admin() returns boolean
+language sql security definer stable set search_path = public as $$
+  select exists (select 1 from public.profiles
+                 where id = auth.uid() and role = 'admin' and active);
+$$;
+
+create or replace function public.is_active_user() returns boolean
+language sql security definer stable set search_path = public as $$
+  select exists (select 1 from public.profiles
+                 where id = auth.uid() and active);
+$$;
+
+-- ---------- Vidyarthi upasthiti ----------
+drop policy if exists attendance_insert on public.attendance;
+create policy attendance_insert on public.attendance
+  for insert to authenticated
+  with check (
+    public.is_active_user()
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  );
+
+drop policy if exists attendance_update on public.attendance;
+create policy attendance_update on public.attendance
+  for update to authenticated
+  using (
+    public.is_active_user()
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  )
+  with check (
+    public.is_active_user()
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  );
+
+drop policy if exists attendance_super_delete on public.attendance;
+create policy attendance_super_delete on public.attendance
+  for delete to authenticated
+  using (public.is_super_admin());
+
+-- ---------- Shikshak upasthiti ----------
+drop policy if exists teacher_attendance_insert on public.teacher_attendance;
+create policy teacher_attendance_insert on public.teacher_attendance
+  for insert to authenticated
+  with check (
+    public.is_active_user()
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  );
+
+drop policy if exists teacher_attendance_update on public.teacher_attendance;
+create policy teacher_attendance_update on public.teacher_attendance
+  for update to authenticated
+  using (
+    public.is_active_user()
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  )
+  with check (
+    public.is_active_user()
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  );
+
+drop policy if exists teacher_attendance_super_delete on public.teacher_attendance;
+create policy teacher_attendance_super_delete on public.teacher_attendance
+  for delete to authenticated
+  using (public.is_super_admin());
+
+-- ---------- Staff upasthiti ----------
+drop policy if exists staff_attendance_insert on public.staff_attendance;
+create policy staff_attendance_insert on public.staff_attendance
+  for insert to authenticated
+  with check (
+    public.is_active_user()
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  );
+
+drop policy if exists staff_attendance_update on public.staff_attendance;
+create policy staff_attendance_update on public.staff_attendance
+  for update to authenticated
+  using (
+    public.is_active_user()
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  )
+  with check (
+    public.is_active_user()
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  );
+
+drop policy if exists staff_attendance_super_delete on public.staff_attendance;
+create policy staff_attendance_super_delete on public.staff_attendance
+  for delete to authenticated
+  using (public.is_super_admin());
+
+-- ---------- Library upasthiti ----------
+-- Tick wala teacher/staff aur Principal bhi sirf aaj ki
+-- library upasthiti badal sakenge; pichhli sirf Admin.
+drop policy if exists library_attendance_insert on public.library_attendance;
+create policy library_attendance_insert on public.library_attendance
+  for insert to authenticated
+  with check (
+    public.has_right('library_attendance')
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  );
+
+drop policy if exists library_attendance_update on public.library_attendance;
+create policy library_attendance_update on public.library_attendance
+  for update to authenticated
+  using (
+    public.has_right('library_attendance')
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  )
+  with check (
+    public.has_right('library_attendance')
+    and (
+      public.is_super_admin()
+      or date = (now() at time zone 'Asia/Kolkata')::date
+    )
+  );
+
+drop policy if exists library_attendance_super_delete on public.library_attendance;
+create policy library_attendance_super_delete on public.library_attendance
+  for delete to authenticated
+  using (public.is_super_admin());
+
+select 'past_attendance_admin ready' as status;
