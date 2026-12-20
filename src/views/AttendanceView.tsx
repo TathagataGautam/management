@@ -22,6 +22,7 @@ import {
   LibraryAttendancePanel,
 } from "../components/port/AttendanceExtras";
 import { renderSmsTemplate, smsDate, smsFirstName, smsMobile } from "../lib/templates";
+import { canEditAttendanceDate, normalizeRole } from "../lib/attendanceGuard";
 
 type StudentStatus = "present" | "absent" | "leave";
 type StaffStatus = "present" | "absent" | "leave" | "half_day";
@@ -343,7 +344,9 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
   // Save one batch, collapse it, and open the next unmarked batch.
   const saveBatch = async (group: (typeof batchGroups)[number]) => {
     if (group.students.length === 0 || saving) return;
-    if (attendanceReadOnly) {
+    // Save ke samay taaza role jaanch — purana cache/profile
+    // ho to bhi teacher/principal pichhli tarikh nahi badlega.
+    if (attendanceReadOnly || !(await canEditAttendanceDate(date, profile?.id))) {
       toast(pastReadOnlyMessage, { tone: "error" });
       return;
     }
@@ -414,7 +417,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
   const openGroup = batchGroups.find((g) => g.id === openBatchId) || null;
 
   const saveStaffAttendance = async () => {
-    if (attendanceReadOnly) {
+    if (attendanceReadOnly || !(await canEditAttendanceDate(date, profile?.id))) {
       toast(pastReadOnlyMessage, { tone: "error" });
       return;
     }
@@ -543,6 +546,10 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
               : hi
                 ? "यह पिछली तारीख़ है। पिछली तारीख़ की उपस्थिति केवल Admin बदल सकता है — आप Admin हैं, इसलिए आप बदल सकते हैं। Principal और teacher केवल आज की उपस्थिति बदल सकते हैं।"
                 : "This is a past date. Only the Admin can change past attendance — you are the Admin, so you can change it. Principal and teachers can change only today's attendance."}
+            {" "}
+            <span className="opacity-80">
+              ({hi ? "आपका login" : "Your login"}: {profile?.name || "—"} · {normalizeRole(profile?.role) || "—"})
+            </span>
           </span>
         </div>
       )}

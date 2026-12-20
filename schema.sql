@@ -5770,7 +5770,8 @@ alter table public.sms_queue add constraint sms_queue_kind_check check (kind in 
 create or replace function public.is_super_admin() returns boolean
 language sql security definer stable set search_path = public as $$
   select exists (select 1 from public.profiles
-                 where id = auth.uid() and role = 'admin' and active);
+                 where id = auth.uid()
+                   and lower(trim(role)) = 'admin' and active);
 $$;
 
 create or replace function public.is_active_user() returns boolean
@@ -5778,6 +5779,38 @@ language sql security definer stable set search_path = public as $$
   select exists (select 1 from public.profiles
                  where id = auth.uid() and active);
 $$;
+
+
+-- Chaaro upasthiti tables ki SAARI purani policies pehle hatao
+-- (permissive policies OR hoti hain; ek bachi to rok bypass).
+do $$
+declare
+  p record;
+begin
+  for p in
+    select tablename, policyname
+    from pg_policies
+    where schemaname = 'public'
+      and tablename in ('attendance', 'teacher_attendance',
+                        'staff_attendance', 'library_attendance')
+  loop
+    execute format('drop policy if exists %I on public.%I',
+                   p.policyname, p.tablename);
+  end loop;
+end $$;
+
+create policy attendance_select on public.attendance
+  for select to authenticated
+  using (public.is_active_user());
+create policy teacher_attendance_select on public.teacher_attendance
+  for select to authenticated
+  using (public.is_active_user());
+create policy staff_attendance_select on public.staff_attendance
+  for select to authenticated
+  using (public.is_active_user());
+create policy library_attendance_select on public.library_attendance
+  for select to authenticated
+  using (public.has_right('library_attendance'));
 
 -- ---------- Vidyarthi upasthiti ----------
 drop policy if exists attendance_insert on public.attendance;

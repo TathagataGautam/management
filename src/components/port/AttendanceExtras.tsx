@@ -8,6 +8,7 @@ import { cn, downloadFile, todayISO, toCSV } from "../../lib/utils";
 import type { Batch, LibraryMember, Student } from "../../lib/types";
 import { smsFirstName } from "../../lib/templates";
 import { queueTemplateSms } from "../../lib/smsBridge";
+import { canEditAttendanceDate } from "../../lib/attendanceGuard";
 import {
   Button,
   Card,
@@ -131,7 +132,7 @@ export const LibraryAttendancePanel: React.FC<{ date: string }> = ({ date }) => 
 
 
   const save = async () => {
-    if (attendanceReadOnly) {
+    if (attendanceReadOnly || !(await canEditAttendanceDate(date, profile?.id))) {
       return toast(
         tx(
           "Only the Admin can change attendance for a past date. You can mark or change only today's attendance.",

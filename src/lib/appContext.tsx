@@ -3,6 +3,7 @@ import { sb } from "./supabase";
 import { getCached, setCached, invalidateCache } from "./cache";
 import type { Profile, Batch, Student, Teacher, StaffMember, Session } from "./types";
 import { ACADEMY_INFO } from "./utils";
+import { isAdminRole, normalizeRole } from "./attendanceGuard";
 
 interface AppState {
   profile: Profile | null;
@@ -77,8 +78,8 @@ export const AppDataProvider: React.FC<{
   const [loadingCore, setLoadingCore] = useState(!cachedCore);
   const [coreError, setCoreError] = useState<string | null>(null);
 
-  const isAdmin = profile.role === "admin";
-  const isPrincipal = profile.role === "principal";
+  const isAdmin = isAdminRole(profile.role);
+  const isPrincipal = normalizeRole(profile.role) === "principal";
   const isManager = isAdmin || isPrincipal;
   const canCollectTotal = isAdmin;
 

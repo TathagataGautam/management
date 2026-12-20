@@ -191,3 +191,11 @@ Baki: Supabase me schema_past_attendance_admin.sql chalana; phone par Principal/
 ## Pichhli attendance Admin-only suchna (20 Dec 2026)
 - Pichhli tarikh chunte hi Attendance screen par saaf suchna: Admin ko "aap Admin hain, aap badal sakte hain", Principal/teacher ko tala (lock) suchna aur P/A/L/save band. Chaaro upasthiti (vidyarthi/shikshak/staff/library) par lagu.
 - Database rok ke liye schema_past_attendance_admin.sql Supabase me chalana baki hai.
+
+## Teacher login se pichhli attendance (20 Dec 2026, dobara jaanch)
+- Role pehchan: profile.role normalize (trim/lowercase) karke sirf 'admin' = Admin; teacher/principal kabhi Admin nahi.
+- Save ke samay database se taaza role jaanch (attendanceGuard) — vidyarthi/shikshak/staff/library chaaro save aur undo/redo par; jaanch fail = rok.
+- Pichhli tarikh wali suchna-patti me login naam + role dikhta hai, taaki phone par saaf pata chale kis id se login hai.
+- Service worker update har minute/app par wapas aane par jaanch, naya version chalu hote hi ek reload — purana cached version atka nahi rahega.
+- schema_past_attendance_admin.sql majboot: chaaro tables ki SAARI purani policies pehle hat ti hain (permissive OR bypass band), phir select/insert/update/delete nayi; is_super_admin role normalize karta hai.
+Baki: Supabase me schema_past_attendance_admin.sql chalana (pichhli browser koshish me ye file nahi chali thi); phone par teacher login se pichhli tarikh live janch. Agar banner me role 'admin' dikhe to teacher id ko asal me admin role mila hai — Settings se role teacher karna hoga.

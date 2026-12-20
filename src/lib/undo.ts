@@ -1,5 +1,30 @@
 import { sb } from "./supabase";
 import type { ActivityLog } from "./types";
+import { canEditAttendanceDate } from "./attendanceGuard";
+
+const ATTENDANCE_TABLES = new Set([
+  "attendance",
+  "teacher_attendance",
+  "staff_attendance",
+  "library_attendance",
+]);
+
+// Undo/redo se bhi pichhli tarikh ki upasthiti sirf Admin badle.
+async function guardPastAttendance(
+  tableName: string,
+  current: Record<string, unknown>
+): Promise<void> {
+  if (!ATTENDANCE_TABLES.has(tableName)) return;
+  const date = typeof current.date === "string" ? current.date : "";
+  const {
+    data: { user },
+  } = await sb.auth.getUser();
+  if (!(await canEditAttendanceDate(date, user?.id))) {
+    throw new Error(
+      "Only the Admin can change attendance for a past date."
+    );
+  }
+}
 
 // ------------------------------------------------------------------
 // Activity-log undo — sirf tab, jab before_data se purani sthiti
@@ -148,6 +173,7 @@ export async function undoActivity(log: ActivityLog): Promise<UndoResult> {
       "The record no longer exists, so this cannot be undone."
     );
   }
+  await guardPastAttendance(log.table_name, current as Record<string, unknown>);
 
   const { data: updated, error: updateError } = await sb
     .from(log.table_name)
@@ -249,6 +275,7 @@ export async function redoActivity(log: ActivityLog): Promise<UndoResult> {
   if (readError) throw readError;
   if (!current)
     throw new Error("The record no longer exists, so this cannot be redone.");
+  await guardPastAttendance(log.table_name, current as Record<string, unknown>);
   const { data: updated, error: updateError } = await sb
     .from(log.table_name)
     .update(check.patch)
