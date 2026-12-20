@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   CalendarCheck,
@@ -6,6 +6,7 @@ import {
   GraduationCap,
   Printer,
   Search,
+  Share2,
   ShieldAlert,
   Wallet,
 } from "lucide-react";
@@ -23,7 +24,25 @@ import {
   todayISO,
   toCSV,
 } from "../lib/utils";
-import type { AttendanceRow, Batch, FeePayment, Student } from "../lib/types";
+import type {
+  AttendanceRow,
+  Batch,
+  FeePayment,
+  Student,
+  StudentBatchChange,
+  StudentGap,
+} from "../lib/types";
+import {
+  feeDueForMonth,
+  lateFeeForDue,
+  loadAllBatchChanges,
+  loadAllGaps,
+  previousBalanceLedger,
+} from "../lib/gapFees";
+import {
+  downloadElementImage,
+  shareElementImage,
+} from "../lib/docImage";
 import {
   Button,
   Card,
@@ -37,7 +56,14 @@ import {
   TableSkeleton,
 } from "../components/ui/Primitives";
 
-type ReportTab = "students" | "fees" | "attendance";
+type ReportTab =
+  | "students"
+  | "fees"
+  | "attendance"
+  | "reportcard"
+  | "parents"
+  | "stuatt"
+  | "staffatt";
 type FeeStatus = "paid" | "partial" | "unpaid";
 
 const PAGE = 1000;
@@ -70,8 +96,17 @@ const tdNum = cn(tdCls, "text-right tabular-nums font-mono text-[13px]");
 const thNum = cn(thCls, "text-right");
 
 export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
-  const { students, batches, profile, isAdmin, isManager, myBatchIds, loadingCore } =
-    useAppData();
+  const {
+    students,
+    batches,
+    teachers,
+    staff,
+    profile,
+    isAdmin,
+    isManager,
+    myBatchIds,
+    loadingCore,
+  } = useAppData();
   const { lang, t } = useI18n();
   const hi = lang === "hi";
   const L = (en: string, hiText: string) => (hi ? hiText : en);
@@ -81,9 +116,19 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
   const canFees = isManager; // fees report: Admin + Principal only
 
   const [tab, setTab] = useState<ReportTab>(
-    initialSub === "fees" || initialSub === "attendance" ? initialSub : "students"
+    initialSub &&
+      ["fees", "attendance", "reportcard", "parents", "stuatt", "staffatt"].includes(
+        initialSub
+      )
+      ? (initialSub as ReportTab)
+      : "students"
   );
-  const effectiveTab: ReportTab = tab === "fees" && !canFees ? "students" : tab;
+  const effectiveTab: ReportTab =
+    (tab === "fees" && !canFees) || (tab === "staffatt" && !isManager)
+      ? "students"
+      : tab;
+  const reportRef = useRef<HTMLDivElement | null>(null);
+  const [repMonth, setRepMonth] = useState(monthISO(0));
 
   /* ---------------- scope: manager = all batches, teacher = own batches ---------------- */
   const visibleBatches = useMemo<Batch[]>(() => {
@@ -177,39 +222,99 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
   /* ---------------- fees report (manager only) ---------------- */
   const [feeMonth, setFeeMonth] = useState(monthISO(0));
   const [feeStatus, setFeeStatus] = useState<"all" | FeeStatus>("all");
-  const [feePayments, setFeePayments] = useState<FeePayment[]>([]);
+  const [allFeePayments, setAllFeePayments] = useState<FeePayment[]>([]);
+  const [gaps, setGaps] = useState<StudentGap[]>([]);
+  const [batchChanges, setBatchChanges] = useState<StudentBatchChange[]>([]);
+  const [libReport, setLibReport] = useState<{
+    expected: number;
+    collected: number;
+    due: number;
+  } | null>(null);
   const [feesLoading, setFeesLoading] = useState(false);
   const [feesError, setFeesError] = useState<string | null>(null);
   // Grand total collected (all time) — Admin only.
   const [grandCollected, setGrandCollected] = useState<number | null>(null);
 
   const loadFees = useCallback(async () => {
-    if (!canFees) return;
+    if (!canFees && effectiveTab !== "reportcard") return;
     setFeesLoading(true);
     setFeesError(null);
     try {
-      const rows = await fetchPaged<FeePayment>((from, to) =>
-        sb
-          .from("fees_payments")
-          .select("id,student_id,month,amount_due,amount_paid,late_fee,paid_on,method,receipt_no")
-          .like("month", `${feeMonth}%`)
-          .is("deleted_at", null)
-          .order("paid_on", { ascending: true })
-          .range(from, to) as PromiseLike<{
-          data: FeePayment[] | null;
-          error: { message: string } | null;
-        }>
-      );
-      setFeePayments(rows);
+      const [rows, gapRows, changeRows, memRes, libPayRes, libSetRes] =
+        await Promise.all([
+          fetchPaged<FeePayment>((from, to) =>
+            sb
+              .from("fees_payments")
+              .select("*")
+              .is("deleted_at", null)
+              .order("month", { ascending: true })
+              .range(from, to) as PromiseLike<{
+              data: FeePayment[] | null;
+              error: { message: string } | null;
+            }>
+          ),
+          loadAllGaps(),
+          loadAllBatchChanges(),
+          sb
+            .from("library_members")
+            .select("id,student_id,start_date,fee_amount,active")
+            .is("deleted_at", null)
+            .limit(2000),
+          sb
+            .from("library_payments")
+            .select("member_id,month,amount,kind")
+            .is("deleted_at", null)
+            .limit(10000),
+          sb.from("library_settings").select("fee_amount").eq("id", 1).maybeSingle(),
+        ]);
+      setAllFeePayments(rows);
+      setGaps(gapRows);
+      setBatchChanges(changeRows);
+      // Library: is mahine apेक्षित / sangrah / bakaya
+      const libFee =
+        !libSetRes.error && libSetRes.data?.fee_amount != null
+          ? Number(libSetRes.data.fee_amount) || 500
+          : 500;
+      let expected = 0;
+      let collected = 0;
+      let due = 0;
+      ((memRes.data as Array<{
+        id: string;
+        start_date?: string | null;
+        fee_amount?: number | null;
+        active: boolean;
+      }>) || [])
+        .filter((m) => m.active)
+        .forEach((m) => {
+          if (m.start_date && m.start_date.slice(0, 7) > feeMonth) return;
+          const exp = Number(m.fee_amount ?? libFee);
+          const paid = ((libPayRes.data as Array<{
+            member_id: string;
+            month: string;
+            amount: number;
+            kind?: string | null;
+          }>) || [])
+            .filter(
+              (x) =>
+                x.member_id === m.id &&
+                (x.month || "").slice(0, 7) === feeMonth &&
+                x.kind !== "fine"
+            )
+            .reduce((sum, x) => sum + Number(x.amount || 0), 0);
+          expected += exp;
+          collected += paid;
+          due += Math.max(0, exp - paid);
+        });
+      setLibReport({ expected, collected, due });
     } catch (err) {
       setFeesError(err instanceof Error ? err.message : String(err));
     } finally {
       setFeesLoading(false);
     }
-  }, [canFees, feeMonth]);
+  }, [canFees, feeMonth, effectiveTab]);
 
   useEffect(() => {
-    if (effectiveTab === "fees") loadFees();
+    if (effectiveTab === "fees" || effectiveTab === "reportcard") loadFees();
   }, [effectiveTab, loadFees]);
 
   useEffect(() => {
@@ -238,31 +343,89 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
     };
   }, [isAdmin, effectiveTab, grandCollected]);
 
+  const feeOpts = useMemo(
+    () => ({
+      batches,
+      gaps,
+      batchChanges,
+      systemStartMonth: allFeePayments.length
+        ? allFeePayments
+            .map((x) => (x.month || "").slice(0, 7))
+            .filter(Boolean)
+            .sort()[0]
+        : null,
+    }),
+    [batches, gaps, batchChanges, allFeePayments]
+  );
+
+  // Ek विद्यार्थी ka mahine ka bakaya: is mahine ki fees + purana
+  // bakaya (khata) + vilamb shulk − jama. Band विद्यार्थी bhi.
+  const studentDue = useCallback(
+    (st: Student, m: string) => {
+      const fee = feeDueForMonth(st, m, feeOpts);
+      const prev = previousBalanceLedger(st, m, allFeePayments, feeOpts).balance;
+      const rows = allFeePayments.filter(
+        (x) => x.student_id === st.id && (x.month || "").slice(0, 7) === m
+      );
+      const paid = rows.reduce((sum, x) => sum + Number(x.amount_paid || 0), 0);
+      const recordedLate = Math.max(
+        0,
+        ...rows.map((x) => (x.late_fee_waived ? 0 : Number(x.late_fee || 0)))
+      );
+      const late =
+        recordedLate > 0
+          ? 0
+          : lateFeeForDue({
+              month: m,
+              today: todayISO(),
+              due: fee.due,
+              previousBalance: prev,
+              paid,
+              admittedAfterSeventh: Boolean(
+                st.admission_date &&
+                  st.admission_date.slice(0, 7) === m &&
+                  st.admission_date > `${m}-07`
+              ),
+            });
+      const unknownDue =
+        fee.unknownLeft && !fee.due && prev <= 0 && !paid ? fee.baseDue : 0;
+      const expected = fee.due + unknownDue + Math.max(0, prev) + late;
+      return {
+        fee,
+        prev,
+        late,
+        paid,
+        expected,
+        due: Math.max(0, expected - paid),
+      };
+    },
+    [feeOpts, allFeePayments]
+  );
+
   const feeRows = useMemo(() => {
-    const paidMap = new Map<string, number>();
-    feePayments.forEach((p) => {
-      paidMap.set(p.student_id, (paidMap.get(p.student_id) || 0) + Number(p.amount_paid || 0));
-    });
     return students
-      .filter((s) => s.active || (paidMap.get(s.id) || 0) > 0)
-      .map((s) => {
-        const b = s.batch_id ? batchMap.get(s.batch_id) : undefined;
-        const expected = Math.max(
-          0,
-          Number(s.fee_amount ?? b?.monthly_fee ?? b?.fee_amount ?? 0) -
-            Number(s.discount || 0)
-        );
-        const paid = paidMap.get(s.id) || 0;
-        const due = Math.max(0, expected - paid);
-        const status: FeeStatus = due <= 0 ? "paid" : paid > 0 ? "partial" : "unpaid";
-        return { student: s, batch: b, expected, paid, due, status };
+      .map((st) => {
+        const d = studentDue(st, feeMonth);
+        const b = d.fee.batchId ? batchMap.get(d.fee.batchId) : undefined;
+        const status: FeeStatus =
+          d.due <= 0 ? "paid" : d.paid > 0 ? "partial" : "unpaid";
+        return {
+          student: st,
+          batch: b,
+          expected: d.expected,
+          paid: d.paid,
+          due: d.due,
+          status,
+          present: d.fee.present || d.prev > 0 || d.fee.unknownLeft,
+        };
       })
+      .filter((r) => r.present && (r.expected > 0 || r.paid > 0))
       .sort(
         (a, b) =>
           (a.batch?.name || "").localeCompare(b.batch?.name || "") ||
           a.student.name.localeCompare(b.student.name)
       );
-  }, [students, feePayments, batchMap]);
+  }, [students, feeMonth, batchMap, studentDue]);
 
   const feeBatchSummary = useMemo(() => {
     const map = new Map<
@@ -501,6 +664,386 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
     );
   };
 
+  /* ---------------- report card / parents / day grids ---------------- */
+  const [repTests, setRepTests] = useState<
+    Array<{ id: string; batch_id: string; title: string; test_date: string }>
+  >([]);
+  const [repMarks, setRepMarks] = useState<
+    Array<{
+      test_id: string;
+      student_id: string;
+      total: number;
+      percentage: number;
+      absent: boolean;
+    }>
+  >([]);
+  const [repAtt, setRepAtt] = useState<AttendanceRow[]>([]);
+  const [staffAtt, setStaffAtt] = useState<
+    Array<{ person_id: string; kind: "teacher" | "staff"; date: string; status: string }>
+  >([]);
+  const [repLoading, setRepLoading] = useState(false);
+  const [repError, setRepError] = useState<string | null>(null);
+
+  const repMonthRange = useMemo(() => {
+    const [y, m] = repMonth.split("-").map(Number);
+    const last = new Date(y, m, 0).getDate();
+    return {
+      from: `${repMonth}-01`,
+      to: `${repMonth}-${String(last).padStart(2, "0")}`,
+      days: last,
+    };
+  }, [repMonth]);
+
+  useEffect(() => {
+    if (!["reportcard", "stuatt", "staffatt"].includes(effectiveTab)) return;
+    let alive = true;
+    setRepLoading(true);
+    setRepError(null);
+    void (async () => {
+      try {
+        if (effectiveTab === "staffatt") {
+          const [tRes, sRes] = await Promise.all([
+            sb
+              .from("teacher_attendance")
+              .select("teacher_id,date,status")
+              .gte("date", repMonthRange.from)
+              .lte("date", repMonthRange.to)
+              .is("deleted_at", null)
+              .limit(10000),
+            sb
+              .from("staff_attendance")
+              .select("staff_id,date,status")
+              .gte("date", repMonthRange.from)
+              .lte("date", repMonthRange.to)
+              .is("deleted_at", null)
+              .limit(10000),
+          ]);
+          if (!alive) return;
+          if (tRes.error) throw new Error(tRes.error.message);
+          if (sRes.error) throw new Error(sRes.error.message);
+          setStaffAtt([
+            ...((tRes.data as Array<{ teacher_id: string; date: string; status: string }>) || []).map(
+              (r) => ({ person_id: r.teacher_id, kind: "teacher" as const, date: r.date, status: r.status })
+            ),
+            ...((sRes.data as Array<{ staff_id: string; date: string; status: string }>) || []).map(
+              (r) => ({ person_id: r.staff_id, kind: "staff" as const, date: r.date, status: r.status })
+            ),
+          ]);
+        } else {
+          const att = await fetchPaged<AttendanceRow>((from, to) =>
+            sb
+              .from("attendance")
+              .select("student_id,batch_id,date,status")
+              .gte("date", repMonthRange.from)
+              .lte("date", repMonthRange.to)
+              .is("deleted_at", null)
+              .order("date", { ascending: true })
+              .range(from, to) as PromiseLike<{
+              data: AttendanceRow[] | null;
+              error: { message: string } | null;
+            }>
+          );
+          if (!alive) return;
+          setRepAtt(att);
+          if (effectiveTab === "reportcard") {
+            const tests = await fetchPaged<{
+              id: string;
+              batch_id: string;
+              title: string;
+              test_date: string;
+            }>((from, to) =>
+              sb
+                .from("tests")
+                .select("id,batch_id,title,test_date")
+                .gte("test_date", repMonthRange.from)
+                .lte("test_date", repMonthRange.to)
+                .is("deleted_at", null)
+                .order("test_date", { ascending: true })
+                .range(from, to) as PromiseLike<{
+                data: Array<{
+                  id: string;
+                  batch_id: string;
+                  title: string;
+                  test_date: string;
+                }> | null;
+                error: { message: string } | null;
+              }>
+            );
+            if (!alive) return;
+            setRepTests(tests);
+            if (tests.length > 0) {
+              const marks = await fetchPaged<{
+                test_id: string;
+                student_id: string;
+                total: number;
+                percentage: number;
+                absent: boolean;
+              }>((from, to) =>
+                sb
+                  .from("test_marks")
+                  .select("test_id,student_id,total,percentage,absent")
+                  .in(
+                    "test_id",
+                    tests.map((t) => t.id)
+                  )
+                  .is("deleted_at", null)
+                  .range(from, to) as PromiseLike<{
+                  data: Array<{
+                    test_id: string;
+                    student_id: string;
+                    total: number;
+                    percentage: number;
+                    absent: boolean;
+                  }> | null;
+                  error: { message: string } | null;
+                }>
+              );
+              if (!alive) return;
+              setRepMarks(marks);
+            } else {
+              setRepMarks([]);
+            }
+          }
+        }
+      } catch (err) {
+        if (alive) setRepError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (alive) setRepLoading(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [effectiveTab, repMonthRange]);
+
+  const reportCardRows = useMemo(() => {
+    const testById = new Map(repTests.map((t) => [t.id, t]));
+    return scopedStudents
+      .filter((st) => inBatchFilter(st.batch_id) && matchesQuery(st))
+      .map((st) => {
+        const marks = repMarks.filter(
+          (mk) =>
+            mk.student_id === st.id &&
+            testById.has(mk.test_id) &&
+            (batchFilter === "all" ||
+              testById.get(mk.test_id)?.batch_id === batchFilter)
+        );
+        const appeared = marks.filter((mk) => !mk.absent);
+        const avgPct = appeared.length
+          ? appeared.reduce((sum, mk) => sum + Number(mk.percentage || 0), 0) /
+            appeared.length
+          : null;
+        const att = repAtt.filter((r) => r.student_id === st.id);
+        const present = att.filter((r) => r.status === "present").length;
+        const absent = att.filter((r) => r.status === "absent").length;
+        const leave = att.filter((r) => r.status === "leave").length;
+        const fees = canFees ? studentDue(st, repMonth) : null;
+        return {
+          student: st,
+          batchName: batchMap.get(st.batch_id || "")?.name || "—",
+          tests: marks.length,
+          avgPct,
+          totalMarks: appeared.reduce((sum, mk) => sum + Number(mk.total || 0), 0),
+          present,
+          absent,
+          leave,
+          attPct: att.length ? (present / att.length) * 100 : null,
+          fees,
+        };
+      })
+      .filter((r) => r.student.active || r.tests > 0 || (r.fees?.due || 0) > 0)
+      .sort(
+        (a, b) =>
+          a.batchName.localeCompare(b.batchName) ||
+          a.student.name.localeCompare(b.student.name)
+      );
+  }, [
+    scopedStudents,
+    inBatchFilter,
+    matchesQuery,
+    repMarks,
+    repTests,
+    repAtt,
+    batchMap,
+    batchFilter,
+    canFees,
+    studentDue,
+    repMonth,
+  ]);
+
+  const parentRows = useMemo(
+    () =>
+      scopedStudents
+        .filter((st) => inBatchFilter(st.batch_id) && matchesQuery(st))
+        .sort(
+          (a, b) =>
+            (batchMap.get(a.batch_id || "")?.name || "").localeCompare(
+              batchMap.get(b.batch_id || "")?.name || ""
+            ) || a.name.localeCompare(b.name)
+        ),
+    [scopedStudents, inBatchFilter, matchesQuery, batchMap]
+  );
+
+  const dayLetter = (status?: string): string =>
+    status === "present" ? "P" : status === "absent" ? "A" : status === "leave" ? "L" : "·";
+
+  const stuGridRows = useMemo(() => {
+    const byStudent = new Map<string, Map<number, string>>();
+    repAtt.forEach((r) => {
+      const day = Number(r.date.slice(8, 10));
+      const m = byStudent.get(r.student_id) || new Map<number, string>();
+      m.set(day, r.status);
+      byStudent.set(r.student_id, m);
+    });
+    return scopedStudents
+      .filter((st) => inBatchFilter(st.batch_id) && matchesQuery(st))
+      .filter((st) => st.active || byStudent.has(st.id))
+      .map((st) => {
+        const days = byStudent.get(st.id) || new Map<number, string>();
+        const vals = Array.from(days.values());
+        return {
+          student: st,
+          batchName: batchMap.get(st.batch_id || "")?.name || "—",
+          days,
+          present: vals.filter((v) => v === "present").length,
+          absent: vals.filter((v) => v === "absent").length,
+          leave: vals.filter((v) => v === "leave").length,
+        };
+      })
+      .sort(
+        (a, b) =>
+          a.batchName.localeCompare(b.batchName) ||
+          a.student.name.localeCompare(b.student.name)
+      );
+  }, [repAtt, scopedStudents, inBatchFilter, matchesQuery, batchMap]);
+
+  const staffGridRows = useMemo(() => {
+    const people = [
+      ...teachers
+        .filter((t) => t.active)
+        .map((t) => ({ id: t.id, name: t.name, kind: "teacher" as const })),
+      ...staff
+        .filter((t) => t.active)
+        .map((t) => ({ id: t.id, name: t.name, kind: "staff" as const })),
+    ];
+    return people
+      .filter((person) => !q || person.name.toLowerCase().includes(q))
+      .map((person) => {
+        const days = new Map<number, string>();
+        staffAtt
+          .filter((r) => r.person_id === person.id && r.kind === person.kind)
+          .forEach((r) => days.set(Number(r.date.slice(8, 10)), r.status));
+        const vals = Array.from(days.values());
+        return {
+          ...person,
+          days,
+          present: vals.filter((v) => v === "present").length,
+          absent: vals.filter((v) => v === "absent").length,
+          leave: vals.filter((v) => v === "leave").length,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [teachers, staff, staffAtt, q]);
+
+  const reportTitle =
+    effectiveTab === "fees"
+      ? `${L("Fees Report", "फीस रिपोर्ट")} — ${formatMonthLabel(feeMonth, lang)}`
+      : effectiveTab === "attendance"
+        ? `${L("Attendance Report", "उपस्थिति रिपोर्ट")} — ${formatDate(rangeFrom, lang)} ${L("to", "से")} ${formatDate(rangeTo, lang)}`
+        : effectiveTab === "reportcard"
+          ? `${L("Student Report Card", "विद्यार्थी रिपोर्ट कार्ड")} — ${formatMonthLabel(repMonth, lang)}`
+          : effectiveTab === "parents"
+            ? L("Parents Information Report", "अभिभावक जानकारी रिपोर्ट")
+            : effectiveTab === "stuatt"
+              ? `${L("Student Monthly Attendance", "विद्यार्थी मासिक उपस्थिति")} — ${formatMonthLabel(repMonth, lang)}`
+              : effectiveTab === "staffatt"
+                ? `${L("Staff Monthly Attendance", "कर्मचारी मासिक उपस्थिति")} — ${formatMonthLabel(repMonth, lang)}`
+                : L("Student Report (Batch-wise)", "विद्यार्थी रिपोर्ट (बैच-वार)");
+
+  const exportReportCardCSV = () =>
+    downloadFile(
+      `report-card-${repMonth}.csv`,
+      toCSV(
+        reportCardRows.map((r) => ({
+          batch: r.batchName,
+          name: r.student.name,
+          admission_no: r.student.admission_no || "",
+          tests: r.tests,
+          total_marks: r.totalMarks,
+          average_percent: r.avgPct === null ? "" : r.avgPct.toFixed(1),
+          present: r.present,
+          absent: r.absent,
+          leave: r.leave,
+          attendance_percent: r.attPct === null ? "" : r.attPct.toFixed(1),
+          fees_expected: r.fees?.expected ?? "",
+          fees_paid: isAdmin ? (r.fees?.paid ?? "") : "",
+          fees_due: r.fees?.due ?? "",
+        }))
+      )
+    );
+
+  const exportParentsCSV = () =>
+    downloadFile(
+      `report-parents-${todayISO()}.csv`,
+      toCSV(
+        parentRows.map((st) => ({
+          batch: batchMap.get(st.batch_id || "")?.name || "",
+          name: st.name,
+          admission_no: st.admission_no || "",
+          father: st.father_name || st.parent_name || "",
+          father_mobile: st.father_mobile || "",
+          mother: st.mother_name || "",
+          mother_mobile: st.mother_mobile || "",
+          mobile: st.mobile || "",
+          address: st.address || "",
+          status: st.active ? "Active" : "Inactive",
+        }))
+      )
+    );
+
+  const exportGridCSV = (kind: "student" | "staff") => {
+    const dayCols = Array.from({ length: repMonthRange.days }, (_, i) => i + 1);
+    const rows =
+      kind === "student"
+        ? stuGridRows.map((r) => ({
+            batch: r.batchName,
+            name: r.student.name,
+            ...Object.fromEntries(
+              dayCols.map((d) => [`day_${d}`, dayLetter(r.days.get(d))])
+            ),
+            present: r.present,
+            absent: r.absent,
+            leave: r.leave,
+          }))
+        : staffGridRows.map((r) => ({
+            batch: r.kind,
+            name: r.name,
+            ...Object.fromEntries(
+              dayCols.map((d) => [`day_${d}`, dayLetter(r.days.get(d))])
+            ),
+            present: r.present,
+            absent: r.absent,
+            leave: r.leave,
+          }));
+    downloadFile(`report-${kind}-attendance-${repMonth}.csv`, toCSV(rows));
+  };
+
+  const shareReportImage = async (downloadOnly = false) => {
+    const el = reportRef.current;
+    if (!el) return;
+    const filename = `report-${effectiveTab}-${repMonth}.jpg`;
+    try {
+      if (downloadOnly) {
+        await downloadElementImage(el, filename);
+      } else {
+        const ok = await shareElementImage(el, filename, reportTitle);
+        if (!ok) await downloadElementImage(el, filename);
+      }
+    } catch {
+      // Chhavi na bane to print/CSV ka rasta khula hai
+    }
+  };
+
   /* ---------------- render ---------------- */
   if (!canView) {
     return (
@@ -516,13 +1059,6 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       </Card>
     );
   }
-
-  const reportTitle =
-    effectiveTab === "fees"
-      ? `${L("Fees Report", "फीस रिपोर्ट")} — ${formatMonthLabel(feeMonth, lang)}`
-      : effectiveTab === "attendance"
-        ? `${L("Attendance Report", "उपस्थिति रिपोर्ट")} — ${formatDate(rangeFrom, lang)} ${L("to", "से")} ${formatDate(rangeTo, lang)}`
-        : L("Student Report (Batch-wise)", "विद्यार्थी रिपोर्ट (बैच-वार)");
 
   const feeStatusLabel = (s: FeeStatus) =>
     s === "paid" ? t("paid") : s === "partial" ? t("partial") : L("Unpaid", "अदत्त");
@@ -549,6 +1085,12 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             { id: "students", label: L("Students", "विद्यार्थी") },
             ...(canFees ? [{ id: "fees", label: L("Fees", "फीस") }] : []),
             { id: "attendance", label: L("Attendance", "उपस्थिति") },
+            { id: "reportcard", label: L("Report Card", "रिपोर्ट कार्ड") },
+            { id: "parents", label: L("Parents", "अभिभावक") },
+            { id: "stuatt", label: L("Student Attendance Grid", "विद्यार्थी उपस्थिति तालिका") },
+            ...(isManager
+              ? [{ id: "staffatt", label: L("Staff Attendance Grid", "कर्मचारी उपस्थिति तालिका") }]
+              : []),
           ]}
         />
         <div className="flex items-center gap-2">
@@ -560,10 +1102,24 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                 ? exportFeesCSV()
                 : effectiveTab === "attendance"
                   ? exportAttendanceCSV()
-                  : exportStudentsCSV()
+                  : effectiveTab === "reportcard"
+                    ? exportReportCardCSV()
+                    : effectiveTab === "parents"
+                      ? exportParentsCSV()
+                      : effectiveTab === "stuatt"
+                        ? exportGridCSV("student")
+                        : effectiveTab === "staffatt"
+                          ? exportGridCSV("staff")
+                          : exportStudentsCSV()
             }
           >
             <Download size={14} /> {t("downloadCsv")}
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => shareReportImage(false)}>
+            <Share2 size={14} /> {L("Share image", "छवि साझा कीजिए")}
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => shareReportImage(true)}>
+            <Download size={14} /> {L("Image", "छवि")}
           </Button>
           <Button variant="secondary" size="sm" onClick={() => window.print()}>
             <Printer size={14} /> {t("print")}
@@ -676,9 +1232,25 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             </>
           )}
 
+          {["reportcard", "stuatt", "staffatt"].includes(effectiveTab) && (
+            <div>
+              <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                {t("month")}
+              </span>
+              <Input
+                type="month"
+                value={repMonth}
+                onChange={(e) => e.target.value && setRepMonth(e.target.value)}
+                className="tabular-nums"
+              />
+            </div>
+          )}
+
           <div>
             <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-              {L("Search student", "विद्यार्थी खोजें")}
+              {effectiveTab === "staffatt"
+                ? L("Search staff", "कर्मचारी खोजें")
+                : L("Search student", "विद्यार्थी खोजें")}
             </span>
             <div className="relative">
               <Search
@@ -704,6 +1276,7 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         )}
       </Card>
 
+      <div ref={reportRef} className="bg-white dark:bg-transparent">
       {isTeacher && visibleBatches.length === 0 ? (
         <Card>
           <EmptyState
@@ -910,6 +1483,34 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             )}
           </Card>
 
+          {libReport && (
+            <Card className="print-card">
+              <SectionHeader
+                title={`${L("Library", "लाइब्रेरी")} — ${formatMonthLabel(feeMonth, lang)}`}
+              />
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+                <div>
+                  <div className="text-xs text-slate-500">{L("Library expected", "लाइब्रेरी अपेक्षित")}</div>
+                  <div className="font-mono text-lg font-bold tabular-nums">{formatINR(libReport.expected)}</div>
+                </div>
+                {isAdmin && (
+                  <div>
+                    <div className="text-xs text-slate-500">{L("Library collected", "लाइब्रेरी संग्रह")}</div>
+                    <div className="font-mono text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {formatINR(libReport.collected)}
+                    </div>
+                  </div>
+                )}
+                <div>
+                  <div className="text-xs text-slate-500">{L("Library due", "लाइब्रेरी बाकी")}</div>
+                  <div className="font-mono text-lg font-bold tabular-nums text-rose-700 dark:text-rose-400">
+                    {formatINR(libReport.due)}
+                  </div>
+                </div>
+              </div>
+            </Card>
+          )}
+
           <Card className="print-card">
             <SectionHeader
               title={L("Student-wise Due / Paid", "विद्यार्थी-वार बकाया / जमा")}
@@ -986,6 +1587,220 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             )}
           </Card>
         </div>
+      ) : effectiveTab === "reportcard" ? (
+        <Card className="print-card">
+          <SectionHeader
+            title={reportTitle}
+            subtitle={L(
+              "Test marks, attendance and fees for the month",
+              "महीने के टेस्ट अंक, उपस्थिति और फीस"
+            )}
+          />
+          {repError && <ErrorBanner message={repError} />}
+          {repLoading || feesLoading ? (
+            <TableSkeleton rows={6} />
+          ) : reportCardRows.length === 0 ? (
+            <EmptyState icon={<GraduationCap size={20} />} title={t("noData")} />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-[#1F2F47]">
+                    <th className={thCls}>#</th>
+                    <th className={thCls}>{L("Name", "नाम")}</th>
+                    <th className={thCls}>{L("Batch", "बैच")}</th>
+                    <th className={thNum}>{L("Tests", "टेस्ट")}</th>
+                    <th className={thNum}>{L("Total Marks", "कुल अंक")}</th>
+                    <th className={thNum}>{L("Average %", "औसत %")}</th>
+                    <th className={thNum}>{t("present")}</th>
+                    <th className={thNum}>{t("absent")}</th>
+                    <th className={thNum}>{t("leave")}</th>
+                    <th className={thNum}>{L("Attendance %", "उपस्थिति %")}</th>
+                    {canFees && <th className={thNum}>{L("Fees Due", "फीस बाकी")}</th>}
+                    {isAdmin && <th className={thNum}>{L("Fees Paid", "फीस जमा")}</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {reportCardRows.map((r, i) => (
+                    <tr key={r.student.id} className="border-b border-slate-100 dark:border-[#1A2940]">
+                      <td className={cn(tdCls, "tabular-nums text-slate-500")}>{i + 1}</td>
+                      <td className={cn(tdCls, "font-medium")}>
+                        {r.student.name}
+                        {!r.student.active && (
+                          <span className="ml-1 text-xs text-slate-500">
+                            ({L("Inactive", "बंद")})
+                          </span>
+                        )}
+                      </td>
+                      <td className={tdCls}>{r.batchName}</td>
+                      <td className={tdNum}>{r.tests}</td>
+                      <td className={tdNum}>{r.totalMarks}</td>
+                      <td className={tdNum}>
+                        {r.avgPct === null ? "—" : `${r.avgPct.toFixed(1)}%`}
+                      </td>
+                      <td className={cn(tdNum, "text-emerald-700 dark:text-emerald-400")}>{r.present}</td>
+                      <td className={cn(tdNum, "text-rose-700 dark:text-rose-400")}>{r.absent}</td>
+                      <td className={cn(tdNum, "text-amber-700 dark:text-amber-400")}>{r.leave}</td>
+                      <td className={tdNum}>
+                        {r.attPct === null ? "—" : `${r.attPct.toFixed(1)}%`}
+                      </td>
+                      {canFees && (
+                        <td className={cn(tdNum, (r.fees?.due || 0) > 0 && "text-rose-700 dark:text-rose-400 font-semibold")}>
+                          {formatINR(r.fees?.due || 0)}
+                        </td>
+                      )}
+                      {isAdmin && <td className={tdNum}>{formatINR(r.fees?.paid || 0)}</td>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      ) : effectiveTab === "parents" ? (
+        <Card className="print-card">
+          <SectionHeader
+            title={reportTitle}
+            subtitle={`${parentRows.length} ${L("students", "विद्यार्थी")}`}
+          />
+          {parentRows.length === 0 ? (
+            <EmptyState icon={<GraduationCap size={20} />} title={t("noData")} />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-[#1F2F47]">
+                    <th className={thCls}>#</th>
+                    <th className={thCls}>{L("Student", "विद्यार्थी")}</th>
+                    <th className={thCls}>{L("Batch", "बैच")}</th>
+                    <th className={thCls}>{L("Father / Parent", "पिता / अभिभावक")}</th>
+                    <th className={thCls}>{L("Father Mobile", "पिता का मोबाइल")}</th>
+                    <th className={thCls}>{L("Mother", "माता")}</th>
+                    <th className={thCls}>{L("Mother Mobile", "माता का मोबाइल")}</th>
+                    <th className={thCls}>{L("Address", "पता")}</th>
+                    <th className={thCls}>{t("status")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {parentRows.map((st, i) => (
+                    <tr key={st.id} className="border-b border-slate-100 dark:border-[#1A2940]">
+                      <td className={cn(tdCls, "tabular-nums text-slate-500")}>{i + 1}</td>
+                      <td className={cn(tdCls, "font-medium")}>
+                        {st.name}
+                        {st.admission_no ? (
+                          <span className="ml-2 text-xs font-normal text-slate-500 tabular-nums">
+                            {st.admission_no}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className={tdCls}>{batchMap.get(st.batch_id || "")?.name || "—"}</td>
+                      <td className={tdCls}>{st.father_name || st.parent_name || "—"}</td>
+                      <td className={cn(tdCls, "tabular-nums")}>{st.father_mobile || st.mobile || "—"}</td>
+                      <td className={tdCls}>{st.mother_name || "—"}</td>
+                      <td className={cn(tdCls, "tabular-nums")}>{st.mother_mobile || "—"}</td>
+                      <td className={cn(tdCls, "whitespace-normal min-w-[160px]")}>{st.address || "—"}</td>
+                      <td className={tdCls}>
+                        <StatusText tone={st.active ? "success" : "neutral"}>
+                          {st.active ? t("active") : t("inactive")}
+                        </StatusText>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      ) : effectiveTab === "stuatt" || effectiveTab === "staffatt" ? (
+        <Card className="print-card">
+          <SectionHeader
+            title={reportTitle}
+            subtitle={L(
+              "P = Present, A = Absent, L = Leave",
+              "P = उपस्थित, A = अनुपस्थित, L = अवकाश"
+            )}
+          />
+          {repError && <ErrorBanner message={repError} />}
+          {repLoading ? (
+            <TableSkeleton rows={6} />
+          ) : (effectiveTab === "stuatt" ? stuGridRows : staffGridRows).length === 0 ? (
+            <EmptyState icon={<CalendarCheck size={20} />} title={t("noData")} />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-[#1F2F47]">
+                    <th className={thCls}>#</th>
+                    <th className={thCls}>{L("Name", "नाम")}</th>
+                    <th className={thCls}>
+                      {effectiveTab === "stuatt" ? L("Batch", "बैच") : L("Type", "प्रकार")}
+                    </th>
+                    {Array.from({ length: repMonthRange.days }, (_, i) => (
+                      <th key={i} className={cn(thCls, "px-1 text-center tabular-nums")}>
+                        {i + 1}
+                      </th>
+                    ))}
+                    <th className={thNum}>P</th>
+                    <th className={thNum}>A</th>
+                    <th className={thNum}>L</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(effectiveTab === "stuatt"
+                    ? stuGridRows.map((r) => ({
+                        id: r.student.id,
+                        name: r.student.name + (r.student.active ? "" : ` (${L("Inactive", "बंद")})`),
+                        sub: r.batchName,
+                        days: r.days,
+                        present: r.present,
+                        absent: r.absent,
+                        leave: r.leave,
+                      }))
+                    : staffGridRows.map((r) => ({
+                        id: `${r.kind}:${r.id}`,
+                        name: r.name,
+                        sub:
+                          r.kind === "teacher"
+                            ? L("Teacher", "शिक्षक")
+                            : L("Staff", "कर्मचारी"),
+                        days: r.days,
+                        present: r.present,
+                        absent: r.absent,
+                        leave: r.leave,
+                      }))
+                  ).map((r, i) => (
+                    <tr key={r.id} className="border-b border-slate-100 dark:border-[#1A2940]">
+                      <td className={cn(tdCls, "tabular-nums text-slate-500")}>{i + 1}</td>
+                      <td className={cn(tdCls, "font-medium")}>{r.name}</td>
+                      <td className={tdCls}>{r.sub}</td>
+                      {Array.from({ length: repMonthRange.days }, (_, d) => {
+                        const letter = dayLetter(r.days.get(d + 1));
+                        return (
+                          <td
+                            key={d}
+                            className={cn(
+                              tdCls,
+                              "px-1 text-center font-mono text-[12px]",
+                              letter === "P" && "text-emerald-700 dark:text-emerald-400 font-semibold",
+                              letter === "A" && "text-rose-700 dark:text-rose-400 font-semibold",
+                              letter === "L" && "text-amber-700 dark:text-amber-400 font-semibold",
+                              letter === "·" && "text-slate-300 dark:text-slate-600"
+                            )}
+                          >
+                            {letter}
+                          </td>
+                        );
+                      })}
+                      <td className={cn(tdNum, "text-emerald-700 dark:text-emerald-400")}>{r.present}</td>
+                      <td className={cn(tdNum, "text-rose-700 dark:text-rose-400")}>{r.absent}</td>
+                      <td className={cn(tdNum, "text-amber-700 dark:text-amber-400")}>{r.leave}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
       ) : (
         <div className="space-y-4">
           {attError && <ErrorBanner message={attError} onRetry={loadAttendance} />}
@@ -1114,6 +1929,7 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           </Card>
         </div>
       )}
+      </div>
     </div>
   );
 };

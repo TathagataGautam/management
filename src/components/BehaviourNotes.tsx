@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Eye, EyeOff, NotebookPen, Pencil, Plus, Trash2 } from "lucide-react";
+import { Eye, EyeOff, NotebookPen, Pencil, Plus, Send, Trash2 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
 import { logActivity } from "../lib/activity";
 import type { Student } from "../lib/types";
 import { formatDate, todayISO } from "../lib/utils";
+import { queueSmsBatch } from "../lib/smsBridge";
+import { renderSmsTemplate, smsFirstName, smsMobile } from "../lib/templates";
 import {
   Button,
   Field,
@@ -53,7 +55,7 @@ const isMissingTableError = (
     ));
 
 export const BehaviourNotes: React.FC<{ student: Student }> = ({ student }) => {
-  const { profile, isManager, canAccessBatch } = useAppData();
+  const { profile, isManager, canAccessBatch, settings } = useAppData();
   const { lang } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
@@ -74,7 +76,9 @@ export const BehaviourNotes: React.FC<{ student: Student }> = ({ student }) => {
   const [kind, setKind] = useState<BehaviourKind>("good");
   const [noteText, setNoteText] = useState("");
   const [showToParent, setShowToParent] = useState(true);
+  const [smsOnSave, setSmsOnSave] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [smsBusyId, setSmsBusyId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!canUse) return;
@@ -153,6 +157,7 @@ export const BehaviourNotes: React.FC<{ student: Student }> = ({ student }) => {
     setKind("good");
     setNoteText("");
     setShowToParent(true);
+    setSmsOnSave(false);
     setFormOpen(true);
   };
 
@@ -162,7 +167,76 @@ export const BehaviourNotes: React.FC<{ student: Student }> = ({ student }) => {
     setKind(n.kind);
     setNoteText(n.note);
     setShowToParent(n.show_to_parent);
+    setSmsOnSave(false);
     setFormOpen(true);
+  };
+
+  /**
+   * Abhibhavak ko SMS. Bhejne par tippani abhibhavak ko dikhne
+   * lagegi (show_to_parent), taaki SMS ke baad portal par dikhe.
+   * Ek tippani ka ek din me ek hi sandesh (dedupe).
+   */
+  const sendSms = async (n: BehaviourNote): Promise<boolean> => {
+    const mobile = smsMobile(
+      student.father_mobile || student.mother_mobile || student.mobile
+    );
+    if (mobile.length !== 10) {
+      toast(
+        hi
+          ? "अभिभावक का मोबाइल नंबर दर्ज नहीं है, इसलिए SMS नहीं भेजा जा सका।"
+          : "The parent mobile number is not recorded, so the SMS could not be sent.",
+        { tone: "error" }
+      );
+      return false;
+    }
+    if (!n.show_to_parent) {
+      const { error } = await sb
+        .from("student_behaviour_notes")
+        .update({ show_to_parent: true, updated_at: new Date().toISOString() })
+        .eq("id", n.id);
+      if (error) {
+        toast(error.message, { tone: "error" });
+        return false;
+      }
+      setNotes((rows) =>
+        rows.map((r) => (r.id === n.id ? { ...r, show_to_parent: true } : r))
+      );
+    }
+    const message = renderSmsTemplate(settings, "behaviour_sms", {
+      name: smsFirstName(student.name),
+      naam: student.name,
+      kind: n.kind === "good" ? "अच्छी बात" : "सुधार की बात",
+      date: formatDate(n.note_date, "hi"),
+      note: n.note,
+    });
+    const tally = await queueSmsBatch([
+      {
+        kind: "behaviour_note",
+        mobile,
+        message,
+        studentId: student.id,
+        dedupeKey: `behaviour:${n.id}:${todayISO()}`,
+        createdBy: profile?.id || null,
+      },
+    ]);
+    if (tally.queued > 0 || tally.already > 0) {
+      toast(
+        tally.already > 0
+          ? hi
+            ? "यह संदेश आज पहले से SMS कतार में है।"
+            : "This message is already in today's SMS queue."
+          : hi
+            ? "अभिभावक को SMS कतार में डाल दिया गया है।"
+            : "SMS to the parent has been added to the queue.",
+        { tone: "success" }
+      );
+      return true;
+    }
+    toast(
+      hi ? "SMS नहीं भेजा जा सका।" : "SMS could not be sent.",
+      { tone: "error" }
+    );
+    return false;
   };
 
   const save = async () => {
@@ -179,7 +253,8 @@ export const BehaviourNotes: React.FC<{ student: Student }> = ({ student }) => {
       note_date: noteDate || todayISO(),
       kind,
       note: text,
-      show_to_parent: showToParent,
+      // SMS chunne par tippani abhibhavak ko dikhna zaroori hai.
+      show_to_parent: smsOnSave ? true : showToParent,
       updated_at: new Date().toISOString(),
     };
     const { data, error } = editingId
@@ -219,6 +294,12 @@ export const BehaviourNotes: React.FC<{ student: Student }> = ({ student }) => {
     setFormOpen(false);
     setEditingId(null);
     setNoteText("");
+    const saved = data as BehaviourNote | null;
+    if (smsOnSave && saved?.id) {
+      // Tippani sahj gayi hai; SMS na ja sake to bhi tippani rahegi.
+      await sendSms({ ...saved, show_to_parent: true });
+    }
+    setSmsOnSave(false);
     await load();
   };
 
@@ -242,7 +323,24 @@ export const BehaviourNotes: React.FC<{ student: Student }> = ({ student }) => {
       );
       return;
     }
-    toast(hi ? "टिप्पणी हटा दी गई।" : "Note removed.", { tone: "success" });
+    toast(hi ? "टिप्पणी हटा दी गई।" : "Note removed.", {
+      tone: "success",
+      undoLabel: hi ? "वापस लीजिए" : "Undo",
+      onUndo: async () => {
+        const { error: undoError } = await sb
+          .from("student_behaviour_notes")
+          .update({ deleted_at: null })
+          .eq("id", n.id);
+        if (undoError) {
+          toast(undoError.message, { tone: "error" });
+          return;
+        }
+        toast(hi ? "टिप्पणी वापस आ गई है।" : "Note restored.", {
+          tone: "success",
+        });
+        await load();
+      },
+    });
     void logActivity({
       actor: profile,
       action: "delete",
@@ -329,6 +427,20 @@ export const BehaviourNotes: React.FC<{ student: Student }> = ({ student }) => {
                   ? "अभिभावक को दिखाइए (पोर्टल और अभिभावक लिंक पर)"
                   : "Show to parent (portal and parent link)"}
               </label>
+              <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="w-4 h-4 accent-emerald-700"
+                  checked={smsOnSave}
+                  onChange={(e) => {
+                    setSmsOnSave(e.target.checked);
+                    if (e.target.checked) setShowToParent(true);
+                  }}
+                />
+                {hi
+                  ? "सहेजने पर अभिभावक को SMS भेजिए"
+                  : "Send SMS to the parent on save"}
+              </label>
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" onClick={save} disabled={saving || !noteText.trim()}>
                   {saving
@@ -398,6 +510,30 @@ export const BehaviourNotes: React.FC<{ student: Student }> = ({ student }) => {
                     </div>
                     {canEdit(n) && (
                       <div className="flex shrink-0 gap-1">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={smsBusyId === n.id}
+                          aria-label={
+                            hi ? "अभिभावक को SMS भेजिए" : "Send SMS to parent"
+                          }
+                          title={
+                            hi ? "अभिभावक को SMS भेजिए" : "Send SMS to parent"
+                          }
+                          onClick={async () => {
+                            setSmsBusyId(n.id);
+                            try {
+                              await sendSms(n);
+                            } finally {
+                              setSmsBusyId(null);
+                            }
+                          }}
+                        >
+                          <Send size={13} />
+                          <span className="hidden sm:inline">
+                            {hi ? "SMS भेजिए" : "SMS"}
+                          </span>
+                        </Button>
                         <Button
                           variant="ghost"
                           size="sm"

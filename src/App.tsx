@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState, useCallback } from "react";
+import React, { Suspense, lazy, useEffect, useRef, useState, useCallback } from "react";
 import { sb } from "./lib/supabase";
 import { invalidateCache } from "./lib/cache";
 import { I18nProvider } from "./lib/i18n";
@@ -130,6 +130,7 @@ export function App() {
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
   const [recoveryMode, setRecoveryMode] = useState(false);
   const [mfaRequired, setMfaRequired] = useState(false);
+  const loginLoggedRef = useRef<string | null>(null);
 
   const loadProfile = useCallback(async () => {
     const {
@@ -191,6 +192,37 @@ export function App() {
     setProfile(prof as Profile);
     setPendingNotice(null);
     setBooting(false);
+
+    // Login itihaas: har naye session par ek panti (Settings ->
+    // Logins, sirf Admin dekhta hai). Table na ho to chup-chaap
+    // chhod dijiye — login isse kabhi nahi rukega.
+    const sessionKey = `${session.user.id}:${session.access_token.slice(-12)}`;
+    if (loginLoggedRef.current !== sessionKey) {
+      loginLoggedRef.current = sessionKey;
+      const ua = navigator.userAgent || "";
+      const device = /Android/i.test(ua)
+        ? "Android"
+        : /iPhone|iPad/i.test(ua)
+          ? "iPhone/iPad"
+          : /Windows/i.test(ua)
+            ? "Windows"
+            : /Mac/i.test(ua)
+              ? "Mac"
+              : "Web";
+      void sb
+        .from("login_history")
+        .insert({
+          profile_id: session.user.id,
+          name: (prof as Profile).name || session.user.email || null,
+          email: session.user.email || null,
+          role: (prof as Profile).role || null,
+          device,
+        })
+        .then(
+          () => undefined,
+          () => undefined
+        );
+    }
   }, []);
 
   useEffect(() => {
@@ -267,6 +299,15 @@ export function App() {
               pendingNotice={pendingNotice}
               onSuccess={() => loadProfile()}
             />
+          ) : profile.role === "student" ? (
+            // Vidyarthi/abhibhavak login: admin shell nahi, seedha
+            // apna portal (bhai-behen samet).
+            <Suspense fallback={<div className="p-6"><ViewLoader /></div>}>
+              <PortalView
+                profile={profile}
+                onSignOut={handleSignOut}
+              />
+            </Suspense>
           ) : (
             <AuthenticatedApp profile={profile} onSignOut={handleSignOut} />
           )}

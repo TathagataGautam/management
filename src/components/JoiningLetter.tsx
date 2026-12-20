@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { MessageCircle, Printer, Share2 } from "lucide-react";
 import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
@@ -12,6 +12,7 @@ import {
 } from "../lib/utils";
 import { Button, Sheet } from "./ui/Primitives";
 import { renderTemplate, templateLines } from "../lib/templates";
+import { DocImageButtons, DocLangToggle, type DocLang } from "./Documents";
 
 /* Niyukti patra — purane system jaisa: chuni bhasha me poora patra
    (Hindi chuna to poori Devanagari, English to poori English),
@@ -35,6 +36,11 @@ export const JoiningLetterSheet: React.FC<{
   const { lang } = useI18n();
   const hi = lang === "hi";
   const [showSalary, setShowSalary] = useState(false);
+  // Patra ki bhasha alag se chuni ja sakti hai; shuruaat app ki
+  // bhasha se. Sharten dono bhashaon me naram shabdon me hi hain.
+  const [docLang, setDocLang] = useState<DocLang>(lang === "hi" ? "hi" : "en");
+  const dhi = docLang === "hi";
+  const docRef = useRef<HTMLDivElement>(null);
   // Har vyakti ke liye vetan band se shuru ho
   useEffect(() => {
     setShowSalary(false);
@@ -45,60 +51,60 @@ export const JoiningLetterSheet: React.FC<{
   // Hindi chuna to poora Devanagari, English to poora English.
   const terms = templateLines(
     settings,
-    hi ? "joining_terms_hi" : "joining_terms_en"
+    dhi ? "joining_terms_hi" : "joining_terms_en"
   );
   const letterValues = {
     name: person.name,
     naam: person.name,
-    post: person.post || (hi ? "शिक्षक" : "Teacher"),
+    post: person.post || (dhi ? "शिक्षक" : "Teacher"),
     joining_date: person.joining_date
-      ? formatDate(person.joining_date, lang)
+      ? formatDate(person.joining_date, docLang)
       : "—",
-    date: formatDate(todayISO(), lang),
+    date: formatDate(todayISO(), docLang),
     salary:
       isAdmin && showSalary && salary ? formatINR(salary) : "",
     amount: isAdmin && showSalary && salary ? formatINR(salary) : "",
   };
   const letterBody = renderTemplate(
     settings,
-    hi ? "joining_letter_body_hi" : "joining_letter_body_en",
+    dhi ? "joining_letter_body_hi" : "joining_letter_body_en",
     letterValues
   );
   const letterFooter = renderTemplate(
     settings,
-    hi ? "document_footer_hi" : "document_footer_en",
+    dhi ? "document_footer_hi" : "document_footer_en",
     letterValues
   );
   const rows: Array<[string, string]> = (
     [
-      [hi ? "नाम" : "Name", person.name],
-      [hi ? "पद" : "Post", person.post || (hi ? "शिक्षक" : "Teacher")],
+      [dhi ? "नाम" : "Name", person.name],
+      [dhi ? "पद" : "Post", person.post || (dhi ? "शिक्षक" : "Teacher")],
       [
         hi ? "नियुक्ति तिथि" : "Joining Date",
-        person.joining_date ? formatDate(person.joining_date, lang) : "—",
+        person.joining_date ? formatDate(person.joining_date, docLang) : "—",
       ],
       [
         hi ? "प्रकार" : "Type",
         person.employment_type === "part_time" || person.employment_type === "part"
-          ? hi
+          ? dhi
             ? "अंशकालिक"
             : "Part Time"
-          : hi
+          : dhi
             ? "पूर्णकालिक"
             : "Full Time",
       ],
-      [hi ? "योग्यता" : "Qualification", person.qualification || ""],
+      [dhi ? "योग्यता" : "Qualification", person.qualification || ""],
       ...(isAdmin && showSalary && salary
-        ? [[hi ? "मासिक वेतन" : "Monthly Salary", formatINR(salary)] as [string, string]]
+        ? [[dhi ? "मासिक वेतन" : "Monthly Salary", formatINR(salary)] as [string, string]]
         : []),
     ] as Array<[string, string]>
   ).filter(([, v]) => !!v);
 
   const text = [
-    `${hi ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn} — ${hi ? "नियुक्ति पत्र" : "Joining Letter"}`,
+    `${dhi ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn} — ${dhi ? "नियुक्ति पत्र" : "Joining Letter"}`,
     letterBody,
     ...rows.map(([k, v]) => `${k}: ${v}`),
-    hi ? "नियम और शर्तें:" : "Terms:",
+    dhi ? "नियम और शर्तें:" : "Terms:",
     ...terms.map((t, i) => `${i + 1}. ${t}`),
     letterFooter,
   ].join("\n");
@@ -126,6 +132,12 @@ export const JoiningLetterSheet: React.FC<{
                   : "Show Salary"}
             </Button>
           )}
+          <DocImageButtons
+            targetRef={docRef}
+            filename={`joining-letter-${person.name.replace(/[^\p{L}\p{N}]+/gu, "-")}.jpg`}
+            title={`${dhi ? "नियुक्ति पत्र" : "Joining Letter"} — ${person.name}`}
+            hi={hi}
+          />
           <Button size="sm" variant="secondary" onClick={() => shareText(text)}>
             <Share2 size={14} /> {hi ? "साझा कीजिए" : "Share"}
           </Button>
@@ -144,7 +156,13 @@ export const JoiningLetterSheet: React.FC<{
         </>
       }
     >
-      <div className="bg-white text-[#1c2b1e] border border-[#d8e2d9] rounded-xl p-5 print-area">
+      <div className="mb-4">
+        <DocLangToggle value={docLang} onChange={setDocLang} hi={hi} />
+      </div>
+      <div
+        ref={docRef}
+        className="bg-white text-[#1c2b1e] border border-[#d8e2d9] rounded-xl p-5 print-area"
+      >
         <div className="flex items-center gap-3 pb-2 border-b-[2.5px] border-[#c8a23a]">
           <img
             src={logoSrc}
@@ -153,20 +171,20 @@ export const JoiningLetterSheet: React.FC<{
           />
           <div>
             <div className="text-xl font-extrabold text-[#14532d] leading-tight">
-              {hi ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn}
+              {dhi ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn}
             </div>
             <div className="text-xs text-[#5f7266]">
-              {hi ? ACADEMY_INFO.addressHi : ACADEMY_INFO.addressEn} ·{" "}
+              {dhi ? ACADEMY_INFO.addressHi : ACADEMY_INFO.addressEn} ·{" "}
               {ACADEMY_INFO.phone}
             </div>
           </div>
         </div>
         <div className="flex justify-between items-baseline flex-wrap gap-2 mt-3">
           <div className="text-lg font-bold">
-            {hi ? "नियुक्ति पत्र" : "Joining Letter"}
+            {dhi ? "नियुक्ति पत्र" : "Joining Letter"}
           </div>
           <div className="text-xs text-[#5f7266]">
-            {hi ? "दिनांक" : "Date"}: {formatDate(todayISO(), lang)}
+            {dhi ? "दिनांक" : "Date"}: {formatDate(todayISO(), docLang)}
           </div>
         </div>
         {letterBody.split("\n").map((line, i) => (
@@ -185,7 +203,7 @@ export const JoiningLetterSheet: React.FC<{
           </tbody>
         </table>
         <div className="font-bold mt-4 mb-1">
-          {hi ? "नियम और शर्तें" : "Terms"}
+          {dhi ? "नियम और शर्तें" : "Terms"}
         </div>
         <ol className="list-decimal pl-5 text-sm leading-relaxed space-y-1">
           {terms.map((t) => (
@@ -194,10 +212,10 @@ export const JoiningLetterSheet: React.FC<{
         </ol>
         <div className="flex justify-between gap-8 mt-10 text-sm">
           <div className="flex-1 border-t border-[#9db3a2] pt-1">
-            {hi ? "कर्मचारी के हस्ताक्षर" : "Employee Signature"}
+            {dhi ? "कर्मचारी के हस्ताक्षर" : "Employee Signature"}
           </div>
           <div className="flex-1 border-t border-[#9db3a2] pt-1">
-            {hi ? "प्राचार्य/निदेशक" : "Principal/Director"}
+            {dhi ? "प्राचार्य/निदेशक" : "Principal/Director"}
           </div>
         </div>
         <div className="mt-4 pt-2 border-t border-[#c8a23a] text-xs text-[#5f7266] text-center whitespace-pre-line">

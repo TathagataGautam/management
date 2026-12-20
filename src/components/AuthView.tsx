@@ -16,7 +16,7 @@ import {
 import { sb, getAuthRedirectUrl } from "../lib/supabase";
 import { ACADEMY_INFO } from "../lib/utils";
 import { useI18n } from "../lib/i18n";
-import { Button, Field, Input } from "./ui/Primitives";
+import { Button, Field, Input, Select } from "./ui/Primitives";
 
 type Mode = "login" | "signup" | "forgot" | "resend" | "reset" | "mfa";
 
@@ -29,6 +29,8 @@ export const AuthView: React.FC<{
   const hi = lang === "hi";
   const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [desiredRole, setDesiredRole] = useState<"teacher" | "staff" | "student">("teacher");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [showPwd, setShowPwd] = useState(false);
@@ -115,7 +117,15 @@ export const AuthView: React.FC<{
         const { error: err } = await sb.auth.signUp({
           email: email.trim(),
           password,
-          options: { emailRedirectTo: redirectTo },
+          options: {
+            emailRedirectTo: redirectTo,
+            // Naam aur chuni bhoomika: database ka signup trigger
+            // inhi se profile banata/jodta hai (desired_role).
+            data: {
+              name: fullName.trim(),
+              desired_role: desiredRole,
+            },
+          },
         });
         if (err) throw err;
         setNotice(
@@ -172,7 +182,7 @@ export const AuthView: React.FC<{
 
   const titleMap: Record<Mode, string> = {
     login: t("signInTitle"),
-    signup: hi ? "स्टाफ खाता बनाइए" : "Create Staff Account",
+    signup: hi ? "नया खाता बनाइए" : "Create Account",
     forgot: hi ? "पासवर्ड बदलिए" : "Reset your password",
     resend: hi ? "पुष्टि लिंक फिर भेजिए" : "Resend verification link",
     reset: hi ? "नया पासवर्ड रखिए" : "Set a new password",
@@ -182,8 +192,8 @@ export const AuthView: React.FC<{
   const subMap: Record<Mode, string> = {
     login: t("signInSub"),
     signup: hi
-      ? "वही ईमेल पता डालिए जो अकादमी Admin ने पंजीकृत किया है।"
-      : "Use the exact email address registered by the Academy Admin.",
+      ? "अपना नाम और भूमिका चुनिए, और वही ईमेल पता डालिए जो अकादमी में दर्ज है। विद्यार्थी/अभिभावक के लिए वही ईमेल डालिए जो अकादमी ने विद्यार्थी के साथ दर्ज किया है।"
+      : "Choose your name and role, and use the exact email address recorded at the academy. Students/parents: use the email the academy recorded with the student.",
     forgot: hi
       ? "पासवर्ड बदलने का सुरक्षित लिंक आपके ईमेल पर भेजा जाएगा।"
       : "We will email you a secure link to reset your password.",
@@ -329,6 +339,35 @@ export const AuthView: React.FC<{
           )}
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+            {mode === "signup" && (
+              <>
+                <Field label={hi ? "पूरा नाम" : "Full Name"} required>
+                  <Input
+                    required
+                    autoComplete="name"
+                    placeholder={hi ? "अपना पूरा नाम लिखिए" : "Enter your full name"}
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                  />
+                </Field>
+                <Field label={hi ? "आप कौन हैं?" : "I am a"} required>
+                  <Select
+                    value={desiredRole}
+                    onChange={(e) =>
+                      setDesiredRole(
+                        e.target.value as "teacher" | "staff" | "student"
+                      )
+                    }
+                  >
+                    <option value="teacher">{hi ? "शिक्षक" : "Teacher"}</option>
+                    <option value="staff">{hi ? "स्टाफ" : "Staff"}</option>
+                    <option value="student">
+                      {hi ? "विद्यार्थी / अभिभावक" : "Student / Parent"}
+                    </option>
+                  </Select>
+                </Field>
+              </>
+            )}
             {mode !== "reset" && mode !== "mfa" && (
               <Field label={t("email")} required>
                 <div className="relative">

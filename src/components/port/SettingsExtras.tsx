@@ -35,6 +35,7 @@ const roleLabel = (role: string | null | undefined, hi: boolean): string => {
     principal: ["Principal", "Principal"],
     teacher: ["Teacher", "शिक्षक"],
     staff: ["Staff", "स्टाफ"],
+    student: ["Student / Parent", "विद्यार्थी-अभिभावक"],
   };
   const row = map[(role || "").toLowerCase()];
   return row ? (hi ? row[1] : row[0]) : role || (hi ? "उपयोगकर्ता" : "User");
@@ -114,8 +115,14 @@ export const LoginsPanel: React.FC = () => {
                     tx("Web Browser", "वेब ब्राउज़र")}
                 </div>
               </div>
-              <span className="text-xs text-slate-500 tabular-nums shrink-0">
+              <span className="text-xs text-slate-500 tabular-nums shrink-0 text-right">
                 {formatDate(r.created_at, lang)}
+                <span className="block">
+                  {new Date(r.created_at).toLocaleTimeString(
+                    hi ? "hi-IN" : "en-IN",
+                    { hour: "2-digit", minute: "2-digit" }
+                  )}
+                </span>
               </span>
             </div>
           ))}

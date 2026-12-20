@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Plus,
   Search,
@@ -19,6 +19,9 @@ import {
   Upload,
   CalendarCheck,
   RotateCcw,
+  IndianRupee,
+  Users,
+  ChevronDown,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -137,6 +140,61 @@ const gapDayCount = (from: string, to: string): number =>
   );
 
 
+/* ---------- लिंग / धर्म / वर्ग / प्रवेश क्रमांक ---------- */
+
+// Database me gender 'male'/'female'/'other' rehta hai; purane
+// record me 'Male'/'Female' bhi ho sakta hai — load par map kijiye.
+const normalizeGender = (v?: string | null): string => {
+  const g = (v || "").trim().toLowerCase();
+  if (["male", "m", "boy", "लड़का", "पुरुष"].includes(g)) return "male";
+  if (["female", "f", "girl", "लड़की", "महिला"].includes(g)) return "female";
+  if (["other", "अन्य"].includes(g)) return "other";
+  return g;
+};
+
+const genderLabel = (v: string | null | undefined, hi: boolean): string => {
+  const g = normalizeGender(v);
+  if (g === "male") return hi ? "लड़का" : "Male";
+  if (g === "female") return hi ? "लड़की" : "Female";
+  if (g === "other") return hi ? "अन्य" : "Other";
+  return v || "";
+};
+
+// Maan (value) Hindi me hi save hota hai, taaki purane record se
+// mel khaye; English screen par naam English me dikhta hai.
+const RELIGION_OPTIONS: Array<[string, string]> = [
+  ["हिंदू", "Hindu"],
+  ["मुस्लिम", "Muslim"],
+  ["ईसाई", "Christian"],
+  ["सिख", "Sikh"],
+  ["बौद्ध", "Buddhist"],
+  ["जैन", "Jain"],
+  ["नास्तिक", "Atheist"],
+  ["अन्य", "Other"],
+];
+const CATEGORY_OPTIONS: Array<[string, string]> = [
+  ["सामान्य", "General"],
+  ["OBC", "OBC"],
+  ["SC", "SC"],
+  ["ST", "ST"],
+  ["EWS", "EWS"],
+  ["अन्य", "Other"],
+];
+
+// Agla pravesh kramank: 101-26 wale dhanche me, is saal ke sabse
+// bade kramank se ek aage; is saal ka koi na ho to 101 se shuru.
+const nextAdmissionNo = (list: Student[]): string => {
+  const yy = String(new Date().getFullYear()).slice(2);
+  let max = 100;
+  list.forEach((st) => {
+    const m = /^\s*(\d+)\s*[-/](\d{2,4})\s*$/.exec(st.admission_no || "");
+    if (!m) return;
+    const suffix = m[2].length === 4 ? m[2].slice(2) : m[2];
+    if (suffix === yy) max = Math.max(max, Number(m[1]));
+  });
+  return `${max + 1}-${yy}`;
+};
+
 const BATCH_SUBJECT_PRESETS: Array<[string, string]> = [
   ["Hindi", "हिंदी"],
   ["English", "अंग्रेज़ी"],
@@ -183,6 +241,22 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const [statusFilter, setStatusFilter] = useState<
     "active" | "inactive" | "alumni" | "all"
   >("active");
+  const [listFilter, setListFilter] = useState<
+    "all" | "due" | "paid" | "boys" | "girls"
+  >("all");
+  // Is mahine ki fees entry — suchi me bakaya badge/chip ke liye
+  const [monthFeeRows, setMonthFeeRows] = useState<
+    Array<{
+      student_id: string;
+      amount_due?: number | null;
+      amount_paid: number;
+    }>
+  >([]);
+  const [monthFeesLoaded, setMonthFeesLoaded] = useState(false);
+  const [profileActionBusy, setProfileActionBusy] = useState<string | null>(
+    null
+  );
+  const admissionTouchedRef = useRef(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [sessionOpen, setSessionOpen] = useState(false);
   const [studentPhoto, setStudentPhoto] =
@@ -311,7 +385,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     setProfileBatchChanges([]);
     setProfileUpcomingTests([]);
     (async () => {
-      const [payRes, attRes, gapRes, changeRes, testRes] = await Promise.all([
+      const [payRes, attRes, gapRes, changeRes, testRes, extraRes] = await Promise.all([
         sb
           .from("fees_payments")
           .select("*")
@@ -346,6 +420,12 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
               .order("test_date", { ascending: true })
               .limit(5)
           : Promise.resolve({ data: [], error: null }),
+        // Suchi wale record me ye khane nahi aate — profile ke liye alag se
+        sb
+          .from("students")
+          .select("portal_email,father_occupation,mother_occupation")
+          .eq("id", profileStudent.id)
+          .maybeSingle(),
       ]);
       if (!alive) return;
       // Table na bani ho (migration baki) to error nahi, notice dikhega
@@ -374,6 +454,18 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         setProfileUpcomingTests(
           (testRes.data as Array<{ id: string; title: string; test_date: string }>) || []
         );
+      if (!extraRes.error && extraRes.data) {
+        const extra = extraRes.data as Partial<Student>;
+        setProfileStudent((prev) =>
+          prev &&
+          prev.id === profileStudent.id &&
+          (prev.portal_email !== extra.portal_email ||
+            prev.father_occupation !== extra.father_occupation ||
+            prev.mother_occupation !== extra.mother_occupation)
+            ? { ...prev, ...extra }
+            : prev
+        );
+      }
       setProfileLoading(false);
     })();
     return () => {
@@ -504,6 +596,116 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     return m;
   }, [batches]);
 
+  /* ---------- नया प्रवेश / बदलें फ़ॉर्म खोलना ---------- */
+
+  const openNewStudent = () => {
+    admissionTouchedRef.current = false;
+    setEditStudent({
+      active: true,
+      admission_date: todayISO(),
+      admission_no: nextAdmissionNo(students),
+    });
+  };
+
+  // Dashboard se seedha "new" aaya ho aur suchi baad me load hui ho
+  // to kramank tab bhar dijiye (user ne khud badla ho to nahi).
+  useEffect(() => {
+    if (
+      editStudent &&
+      !editStudent.id &&
+      !editStudent.admission_no &&
+      !admissionTouchedRef.current &&
+      students.length > 0
+    ) {
+      setEditStudent({
+        ...editStudent,
+        admission_no: nextAdmissionNo(students),
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [students, !!editStudent]);
+
+  const openEditStudent = (st: Student) => {
+    admissionTouchedRef.current = true;
+    setEditStudent({ ...st, gender: normalizeGender(st.gender) || null });
+    // Suchi wale record me portal_email / vyavasay nahi aate
+    // (appContext ka select) — poora record laakar milaiye, taaki
+    // save par ve khali na ho jayen.
+    void (async () => {
+      const { data, error } = await sb
+        .from("students")
+        .select("*")
+        .eq("id", st.id)
+        .maybeSingle();
+      if (error || !data) return;
+      setEditStudent((prev) =>
+        prev && prev.id === st.id
+          ? {
+              ...(data as Student),
+              ...prev,
+              portal_email:
+                prev.portal_email ?? (data as Student).portal_email ?? null,
+              father_occupation:
+                prev.father_occupation ??
+                (data as Student).father_occupation ??
+                null,
+              mother_occupation:
+                prev.mother_occupation ??
+                (data as Student).mother_occupation ??
+                null,
+              gender: normalizeGender(prev.gender) || null,
+            }
+          : prev
+      );
+    })();
+  };
+
+  /* ---------- इस महीने का सरल बकाया (badge + chip) ---------- */
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const { data, error } = await sb
+        .from("fees_payments")
+        .select("student_id,amount_due,amount_paid")
+        .eq("month", todayISO().slice(0, 7))
+        .is("deleted_at", null);
+      if (!alive) return;
+      if (!error) {
+        setMonthFeeRows((data as typeof monthFeeRows) || []);
+        setMonthFeesLoaded(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [students]);
+
+  // Saral bakaya: is mahine ki dey rakam (entry ho to amount_due,
+  // warna batch/student fees chhoot ghata kar) − is mahine jama.
+  const studentDue = (st: Student): number => {
+    if (!st.active || !monthFeesLoaded) return 0;
+    if (
+      st.admission_date &&
+      st.admission_date.slice(0, 7) > todayISO().slice(0, 7)
+    )
+      return 0;
+    const rows = monthFeeRows.filter((r) => r.student_id === st.id);
+    const batch = batchMap.get(st.batch_id || "");
+    const netFee = Math.max(
+      0,
+      Number(st.fee_amount ?? batch?.monthly_fee ?? batch?.fee_amount ?? 0) -
+        Number(st.discount || 0)
+    );
+    const owed =
+      rows.length > 0
+        ? Math.max(...rows.map((r) => Number(r.amount_due || 0)))
+        : netFee;
+    const paid = rows.reduce((sum, r) => sum + Number(r.amount_paid || 0), 0);
+    return Math.max(0, Math.round(owed - paid));
+  };
+
   const filteredStudents = useMemo(() => {
     const q = query.trim().toLowerCase();
     return students.filter((s) => {
@@ -515,6 +717,13 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       if (statusFilter === "alumni" && (s.active || !s.left_date))
         return false;
       if (batchFilter !== "all" && s.batch_id !== batchFilter) return false;
+      if (listFilter === "boys" && normalizeGender(s.gender) !== "male")
+        return false;
+      if (listFilter === "girls" && normalizeGender(s.gender) !== "female")
+        return false;
+      if (listFilter === "due" && studentDue(s) <= 0) return false;
+      if (listFilter === "paid" && (!s.active || studentDue(s) > 0))
+        return false;
       if (!q) return true;
       return (
         s.name.toLowerCase().includes(q) ||
@@ -523,7 +732,19 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         (s.parent_name || s.father_name || "").toLowerCase().includes(q)
       );
     });
-  }, [students, query, batchFilter, statusFilter, isManager, canAccessBatch]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    students,
+    query,
+    batchFilter,
+    statusFilter,
+    listFilter,
+    monthFeeRows,
+    monthFeesLoaded,
+    batchMap,
+    isManager,
+    canAccessBatch,
+  ]);
 
   const saveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -544,6 +765,24 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         { tone: "error" }
       );
     }
+    // Ek hi pravesh kramank do vidyarthiyon ka nahi hoga
+    const admNo = (editStudent.admission_no || "").trim();
+    if (admNo) {
+      const dup = students.find(
+        (x) =>
+          x.id !== editStudent.id &&
+          (x.admission_no || "").trim().toLowerCase() ===
+            admNo.toLowerCase()
+      );
+      if (dup) {
+        return toast(
+          hi
+            ? `प्रवेश क्रमांक ${admNo} पहले से ${dup.name} का है। कृपया दूसरा क्रमांक लिखिए।`
+            : `Admission number ${admNo} already belongs to ${dup.name}. Please use another number.`,
+          { tone: "error" }
+        );
+      }
+    }
     setSaving(true);
     try {
       const payload = {
@@ -555,14 +794,29 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         father_name: editStudent.father_name?.trim() || null,
         mother_name: editStudent.mother_name?.trim() || null,
         mobile: editStudent.mobile?.trim() || null,
-        father_mobile: editStudent.father_mobile?.trim() || editStudent.mobile?.trim() || null,
-        gender: editStudent.gender || null,
+        father_mobile: editStudent.father_mobile?.trim() || null,
+        mother_mobile: editStudent.mother_mobile?.trim() || null,
+        father_occupation: editStudent.father_occupation?.trim() || null,
+        mother_occupation: editStudent.mother_occupation?.trim() || null,
+        portal_email: editStudent.portal_email?.trim().toLowerCase() || null,
+        class_name: editStudent.class_name?.trim() || null,
+        religion: editStudent.religion?.trim() || null,
+        category: editStudent.category?.trim() || null,
+        gender: normalizeGender(editStudent.gender) || null,
         dob: editStudent.dob || null,
         fee_amount: editStudent.fee_amount ? Number(editStudent.fee_amount) : null,
         discount: editStudent.discount ? Number(editStudent.discount) : 0,
         address: editStudent.address?.trim() || null,
         active: editStudent.active ?? true,
       };
+      // Poora record load na hua ho to ye teen khane payload se
+      // hata dijiye — purana maan database me vaise hi rahega.
+      if (editStudent.id && editStudent.portal_email === undefined)
+        delete (payload as Record<string, unknown>).portal_email;
+      if (editStudent.id && editStudent.father_occupation === undefined)
+        delete (payload as Record<string, unknown>).father_occupation;
+      if (editStudent.id && editStudent.mother_occupation === undefined)
+        delete (payload as Record<string, unknown>).mother_occupation;
       let savedId: string | null = null;
       let savedStudent: Student | null = null;
       const oldPhotoUrl = editStudent.id
@@ -614,7 +868,10 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           await queueTemplateSms(settings, "admission_sms", {
             kind: "admission",
             mobile:
-              payload.father_mobile || savedStudent.mother_mobile || payload.mobile,
+              payload.father_mobile ||
+              payload.mother_mobile ||
+              savedStudent.mother_mobile ||
+              payload.mobile,
             studentId: savedStudent.id,
             month: todayISO().slice(0, 7),
             dedupeKey: `admission:${savedStudent.id}`,
@@ -1305,6 +1562,229 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     }
   };
 
+  /* ---------- बैच बंद / चालू (सिर्फ़ Manager) ---------- */
+
+  const toggleBatchActive = async (b: Batch) => {
+    if (!isManager || saving) return;
+    const next = !b.active;
+    const ok = window.confirm(
+      hi
+        ? next
+          ? `${b.name} फिर चालू कीजिए?`
+          : `${b.name} बंद कीजिए? विद्यार्थी और पुराना अभिलेख वैसे ही रहेंगे, बैच सूची में निष्क्रिय दिखेगा।`
+        : next
+          ? `Activate ${b.name} again?`
+          : `Deactivate ${b.name}? Students and past records stay as they are; the batch will show as inactive.`
+    );
+    if (!ok) return;
+    setSaving(true);
+    try {
+      const { error } = await sb
+        .from("batches")
+        .update({ active: next })
+        .eq("id", b.id);
+      if (error) throw error;
+      await logActivity({
+        actor: profile,
+        action: "update",
+        tableName: "batches",
+        recordId: b.id,
+        description: `${next ? "Activated" : "Deactivated"} batch: ${b.name}`,
+        beforeData: { active: b.active },
+      });
+      toast(
+        hi
+          ? next
+            ? `${b.name} चालू हो गया है।`
+            : `${b.name} बंद हो गया है।`
+          : next
+            ? `${b.name} is now active.`
+            : `${b.name} is now inactive.`,
+        { tone: "success" }
+      );
+      await refreshCore(true);
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "बैच की स्थिति नहीं बदली जा सकी।"
+            : "Could not change the batch status.",
+        { tone: "error" }
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /* ---------- प्रोफ़ाइल: अंतराल / बैच-परिवर्तन पंक्तियाँ ---------- */
+
+  const changeGapFeeMode = async (g: StudentGap, mode: GapFeeMode) => {
+    if (!isManager || profileActionBusy) return;
+    setProfileActionBusy(g.id);
+    try {
+      const { error } = await sb
+        .from("student_gaps")
+        .update({ fee_mode: mode, updated_at: new Date().toISOString() })
+        .eq("id", g.id);
+      if (error) throw error;
+      await logActivity({
+        actor: profile,
+        action: "update",
+        tableName: "student_gaps",
+        recordId: g.id,
+        description: `Gap fee mode changed for ${profileStudent?.name || g.student_id}: ${g.fee_mode} -> ${mode}`,
+        beforeData: { fee_mode: g.fee_mode },
+      });
+      setProfileGaps((prev) =>
+        prev.map((x) => (x.id === g.id ? { ...x, fee_mode: mode } : x))
+      );
+      toast(
+        hi
+          ? "आधे महीने की फीस का नियम बदल दिया गया है।"
+          : "The partial-month fee rule has been changed.",
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "फीस का नियम नहीं बदला जा सका।"
+            : "Could not change the fee rule.",
+        { tone: "error" }
+      );
+    } finally {
+      setProfileActionBusy(null);
+    }
+  };
+
+  // Soft delete (deleted_at); column na ho to seedha delete.
+  // Log me beforeData rahta hai, taaki Settings history se undo ho.
+  const deleteHistoryRow = async (
+    table: "student_gaps" | "student_batch_changes",
+    id: string,
+    description: string
+  ) => {
+    const soft = await sb
+      .from(table)
+      .update({ deleted_at: new Date().toISOString() })
+      .eq("id", id);
+    if (soft.error) {
+      if (/deleted_at/i.test(soft.error.message || "")) {
+        const hard = await sb.from(table).delete().eq("id", id);
+        if (hard.error) throw hard.error;
+      } else {
+        throw soft.error;
+      }
+    }
+    await logActivity({
+      actor: profile,
+      action: "delete",
+      tableName: table,
+      recordId: id,
+      description,
+      beforeData: { deleted_at: null },
+    });
+  };
+
+  const deleteGapRow = async (g: StudentGap) => {
+    if (!isManager || profileActionBusy) return;
+    const ok = window.confirm(
+      hi
+        ? g.to_date
+          ? "यह अंतराल अभिलेख हटाइए? फीस की गिनती बदल सकती है।"
+          : "यह चल रहा अंतराल हटाइए? विद्यार्थी निष्क्रिय ही रहेंगे, केवल अंतराल का अभिलेख हटेगा और फीस की गिनती बदल सकती है।"
+        : g.to_date
+          ? "Delete this gap record? Fee calculation may change."
+          : "Delete this open gap? The student stays inactive; only the gap record is removed and fee calculation may change."
+    );
+    if (!ok) return;
+    setProfileActionBusy(g.id);
+    try {
+      await deleteHistoryRow(
+        "student_gaps",
+        g.id,
+        `Deleted gap record for ${profileStudent?.name || g.student_id} (${g.from_date} - ${g.to_date || "open"})`
+      );
+      setProfileGaps((prev) => prev.filter((x) => x.id !== g.id));
+      toast(
+        hi ? "अंतराल अभिलेख हटा दिया गया है।" : "Gap record deleted.",
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "अंतराल अभिलेख नहीं हटाया जा सका।"
+            : "Could not delete the gap record.",
+        { tone: "error" }
+      );
+    } finally {
+      setProfileActionBusy(null);
+    }
+  };
+
+  const deleteBatchChangeRow = async (c: StudentBatchChange) => {
+    if (!isManager || profileActionBusy) return;
+    const ok = window.confirm(
+      hi
+        ? "यह बैच-परिवर्तन अभिलेख हटाइए? विद्यार्थी अभी वाले बैच में ही रहेंगे, केवल इतिहास की यह पंक्ति हटेगी।"
+        : "Delete this batch-change record? The student stays in the current batch; only this history row is removed."
+    );
+    if (!ok) return;
+    setProfileActionBusy(c.id);
+    try {
+      await deleteHistoryRow(
+        "student_batch_changes",
+        c.id,
+        `Deleted batch-change record for ${profileStudent?.name || c.student_id} (${c.from_batch_name || c.from_batch_id || "-"} -> ${c.to_batch_name || c.to_batch_id || "-"}, ${c.change_date})`
+      );
+      setProfileBatchChanges((prev) => prev.filter((x) => x.id !== c.id));
+      toast(
+        hi
+          ? "बैच-परिवर्तन अभिलेख हटा दिया गया है।"
+          : "Batch-change record deleted.",
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "बैच-परिवर्तन अभिलेख नहीं हटाया जा सका।"
+            : "Could not delete the batch-change record.",
+        { tone: "error" }
+      );
+    } finally {
+      setProfileActionBusy(null);
+    }
+  };
+
+  /* ---------- प्रोफ़ाइल से फीस / परिवार ---------- */
+
+  const goToFeesForStudent = (st: Student) => {
+    try {
+      localStorage.setItem("tpa_fee_student_id", st.id);
+    } catch {
+      // localStorage band ho to bhi fees screen khulegi
+    }
+    setProfileStudent(null);
+    window.location.hash = "#/fees";
+  };
+
+  const goToFamilyForStudent = (st: Student) => {
+    try {
+      localStorage.setItem("tpa_family_student_id", st.id);
+      localStorage.setItem("tpa_fee_student_id", st.id);
+    } catch {
+      // localStorage band ho to bhi parivaar screen khulegi
+    }
+    setProfileStudent(null);
+    window.location.hash = "#/fees/family";
+  };
+
   const exportStudentsCSV = () => {
     const csv = toCSV(
       filteredStudents.map((s) => ({
@@ -1316,7 +1796,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         admission_date: s.admission_date || "",
         fee_amount: s.fee_amount ?? batchMap.get(s.batch_id || "")?.monthly_fee ?? 0,
         discount: s.discount || 0,
-        gender: s.gender || "",
+        gender: normalizeGender(s.gender),
         dob: s.dob || "",
         status: s.active ? "Active" : s.left_date ? "Alumni" : "Inactive",
       }))
@@ -1365,7 +1845,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 <Button
                   size="sm"
                   onClick={() =>
-                    setEditStudent({ active: true, admission_date: todayISO() })
+                    openNewStudent()
                   }
                 >
                   <Plus size={14} />
@@ -1432,6 +1912,32 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-1.5 mb-4">
+            {(
+              [
+                ["all", hi ? "सब" : "All"],
+                ["due", hi ? "फीस बाकी" : "Fee Due"],
+                ["paid", hi ? "फीस पूरी" : "Fee Paid"],
+                ["boys", hi ? "लड़के" : "Boys"],
+                ["girls", hi ? "लड़कियाँ" : "Girls"],
+              ] as Array<[typeof listFilter, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setListFilter(id)}
+                aria-pressed={listFilter === id}
+                className={
+                  listFilter === id
+                    ? "min-h-[36px] px-3.5 rounded-full text-xs font-semibold bg-navy-900 text-white dark:bg-gold-500 dark:text-navy-950 cursor-pointer"
+                    : "min-h-[36px] px-3.5 rounded-full text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                }
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           {filteredStudents.length === 0 ? (
             <EmptyState
               icon={<GraduationCap size={20} />}
@@ -1441,7 +1947,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 canAdd ? (
                   <Button
                     size="sm"
-                    onClick={() => setEditStudent({ active: true, admission_date: todayISO() })}
+                    onClick={openNewStudent}
                   >
                     <Plus size={14} /> {hi ? "पहला विद्यार्थी जोड़िए" : "Add First Student"}
                   </Button>
@@ -1495,6 +2001,13 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                                 <div className="text-[11px] text-slate-500 font-mono tabular-nums">
                                   {s.admission_no || (hi ? "क्रमांक नहीं" : "No ID")}
                                 </div>
+                                {studentDue(s) > 0 && (
+                                  <span className="inline-block mt-0.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 tabular-nums">
+                                    {hi
+                                      ? `बकाया ${formatINR(studentDue(s))}`
+                                      : `Due ${formatINR(studentDue(s))}`}
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -1593,7 +2106,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                                   <button
                                     type="button"
                                     title={hi ? "बदलें" : "Edit"}
-                                    onClick={() => setEditStudent(s)}
+                                    onClick={() => openEditStudent(s)}
                                     className="p-2 rounded-lg text-navy-700 dark:text-gold-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                   >
                                     <Edit3 size={15} />
@@ -1726,6 +2239,15 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                                   ? "निष्क्रिय"
                                   : "Inactive"}
                           </StatusText>
+                          {studentDue(s) > 0 && (
+                            <div className="mt-0.5">
+                              <span className="inline-block text-[11px] font-semibold px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 tabular-nums">
+                                {hi
+                                  ? `बकाया ${formatINR(studentDue(s))}`
+                                  : `Due ${formatINR(studentDue(s))}`}
+                              </span>
+                            </div>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-2 flex-wrap">
@@ -1770,7 +2292,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                             </button>
                             <button
                               type="button"
-                              onClick={() => setEditStudent(s)}
+                              onClick={() => openEditStudent(s)}
                               className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
                             >
                               <Edit3 size={12} /> {hi ? "बदलें" : "Edit"}
@@ -1855,6 +2377,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           ) : (
             batches.map((b) => {
               const count = students.filter((s) => s.active && s.batch_id === b.id).length;
+              const subjects = parseBatchSubjects(b.subjects);
               return (
                 <Card key={b.id} className="flex flex-col justify-between gap-3">
                   <div>
@@ -1869,6 +2392,24 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                     <p className="text-xs text-slate-500 mt-1">
                       {batchScheduleLabel(b.timing, b.days, hi) || (hi ? "समय तय नहीं है" : "Schedule not set")}
                     </p>
+                    {subjects.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-2">
+                        {subjects.map((sub) => {
+                          const preset = BATCH_SUBJECT_PRESETS.find(
+                            ([en]) => en === sub.name
+                          );
+                          return (
+                            <span
+                              key={sub.name}
+                              className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 tabular-nums"
+                            >
+                              {hi && preset ? preset[1] : sub.name}
+                              {sub.max ? ` · ${sub.max}` : ""}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-end justify-between pt-3 border-t border-slate-100 dark:border-[#1A2940]">
                     <div>
@@ -1882,9 +2423,26 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                         {count} {hi ? "विद्यार्थी" : "students"}
                       </span>
                       {isManager && (
-                        <Button size="sm" variant="secondary" onClick={() => openBatchForm(b)}>
-                          <Edit3 size={13} />
-                        </Button>
+                        <>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={saving}
+                            onClick={() => toggleBatchActive(b)}
+                          >
+                            <Power size={13} />
+                            {b.active
+                              ? hi
+                                ? "बंद कीजिए"
+                                : "Deactivate"
+                              : hi
+                                ? "चालू कीजिए"
+                                : "Activate"}
+                          </Button>
+                          <Button size="sm" variant="secondary" onClick={() => openBatchForm(b)}>
+                            <Edit3 size={13} />
+                          </Button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -1963,17 +2521,22 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 ))}
               </Select>
             </Field>
-            <Field label={hi ? "प्रवेश क्रमांक" : "Admission Number"}>
+            <Field
+              label={hi ? "प्रवेश क्रमांक" : "Admission Number"}
+              hint={
+                editStudent.id
+                  ? undefined
+                  : hi
+                    ? "अगला क्रमांक अपने आप भरा गया है, बदल सकते हैं।"
+                    : "The next number is filled in automatically; you can change it."
+              }
+            >
               <Input
                 value={editStudent.admission_no || ""}
-                onChange={(e) => setEditStudent({ ...editStudent, admission_no: e.target.value })}
-              />
-            </Field>
-            <Field label={hi ? "प्रवेश तिथि" : "Admission Date"}>
-              <Input
-                type="date"
-                value={editStudent.admission_date || todayISO()}
-                onChange={(e) => setEditStudent({ ...editStudent, admission_date: e.target.value })}
+                onChange={(e) => {
+                  admissionTouchedRef.current = true;
+                  setEditStudent({ ...editStudent, admission_no: e.target.value });
+                }}
               />
             </Field>
             <Field label={hi ? "पिता / अभिभावक का नाम" : "Father / Guardian Name"}>
@@ -2004,13 +2567,6 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 }
               />
             </Field>
-            <Field label={hi ? "छूट (₹ / माह)" : "Discount (₹ / month)"}>
-              <Input
-                type="number"
-                value={editStudent.discount ?? 0}
-                onChange={(e) => setEditStudent({ ...editStudent, discount: Number(e.target.value || 0) })}
-              />
-            </Field>
             <Field label={hi ? "जन्म तिथि" : "Date of Birth"}>
               <Input
                 type="date"
@@ -2020,15 +2576,129 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             </Field>
             <Field label={hi ? "लिंग" : "Gender"}>
               <Select
-                value={editStudent.gender || ""}
+                value={normalizeGender(editStudent.gender)}
                 onChange={(e) => setEditStudent({ ...editStudent, gender: e.target.value })}
               >
                 <option value="">{hi ? "नहीं बताया गया" : "Not specified"}</option>
-                <option value="Male">{hi ? "पुरुष" : "Male"}</option>
-                <option value="Female">{hi ? "महिला" : "Female"}</option>
-                <option value="Other">{hi ? "अन्य" : "Other"}</option>
+                <option value="male">{hi ? "लड़का" : "Male"}</option>
+                <option value="female">{hi ? "लड़की" : "Female"}</option>
+                <option value="other">{hi ? "अन्य" : "Other"}</option>
               </Select>
             </Field>
+            <details className="sm:col-span-2 rounded-xl border border-slate-200 dark:border-[#1F2F47] px-3.5 py-2.5">
+              <summary className="flex items-center justify-between gap-2 text-sm font-semibold text-slate-900 dark:text-white cursor-pointer list-none">
+                {hi ? "और जानकारी" : "More Information"}
+                <ChevronDown size={16} className="text-slate-500 shrink-0" />
+              </summary>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3.5 pb-1">
+                <Field label={hi ? "प्रवेश तिथि" : "Admission Date"}>
+                  <Input
+                    type="date"
+                    value={editStudent.admission_date || todayISO()}
+                    onChange={(e) => setEditStudent({ ...editStudent, admission_date: e.target.value })}
+                  />
+                </Field>
+                <Field label={hi ? "कक्षा" : "Class"}>
+                  <Input
+                    value={editStudent.class_name || ""}
+                    onChange={(e) => setEditStudent({ ...editStudent, class_name: e.target.value })}
+                    placeholder={hi ? "जैसे कक्षा 6" : "For example Class 6"}
+                  />
+                </Field>
+                <Field label={hi ? "माता का नाम" : "Mother's Name"}>
+                  <Input
+                    value={editStudent.mother_name || ""}
+                    onChange={(e) => setEditStudent({ ...editStudent, mother_name: e.target.value })}
+                  />
+                </Field>
+                <Field label={hi ? "पिता का मोबाइल" : "Father's Mobile"}>
+                  <Input
+                    type="tel"
+                    value={editStudent.father_mobile || ""}
+                    onChange={(e) => setEditStudent({ ...editStudent, father_mobile: e.target.value })}
+                  />
+                </Field>
+                <Field label={hi ? "माता का मोबाइल" : "Mother's Mobile"}>
+                  <Input
+                    type="tel"
+                    value={editStudent.mother_mobile || ""}
+                    onChange={(e) => setEditStudent({ ...editStudent, mother_mobile: e.target.value })}
+                  />
+                </Field>
+                <Field label={hi ? "पिता का व्यवसाय" : "Father's Occupation"}>
+                  <Input
+                    value={editStudent.father_occupation || ""}
+                    onChange={(e) => setEditStudent({ ...editStudent, father_occupation: e.target.value })}
+                  />
+                </Field>
+                <Field label={hi ? "माता का व्यवसाय" : "Mother's Occupation"}>
+                  <Input
+                    value={editStudent.mother_occupation || ""}
+                    onChange={(e) => setEditStudent({ ...editStudent, mother_occupation: e.target.value })}
+                  />
+                </Field>
+                <Field
+                  label={hi ? "अभिभावक ईमेल (पोर्टल)" : "Parent Email (Portal)"}
+                  hint={
+                    hi
+                      ? "अभिभावक इसी ईमेल से पोर्टल में प्रवेश करेंगे।"
+                      : "The parent will sign in to the portal with this email."
+                  }
+                >
+                  <Input
+                    type="email"
+                    value={editStudent.portal_email || ""}
+                    onChange={(e) => setEditStudent({ ...editStudent, portal_email: e.target.value })}
+                  />
+                </Field>
+                <Field label={hi ? "धर्म" : "Religion"}>
+                  <Select
+                    value={editStudent.religion || ""}
+                    onChange={(e) => setEditStudent({ ...editStudent, religion: e.target.value })}
+                  >
+                    <option value="">{hi ? "धर्म चुनिए" : "Select religion"}</option>
+                    {editStudent.religion &&
+                      !RELIGION_OPTIONS.some(([v]) => v === editStudent.religion) && (
+                        <option value={editStudent.religion}>
+                          {editStudent.religion}
+                        </option>
+                      )}
+                    {RELIGION_OPTIONS.map(([value, en]) => (
+                      <option key={value} value={value}>
+                        {hi ? value : en}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label={hi ? "वर्ग" : "Category"}>
+                  <Select
+                    value={editStudent.category || ""}
+                    onChange={(e) => setEditStudent({ ...editStudent, category: e.target.value })}
+                  >
+                    <option value="">{hi ? "वर्ग चुनिए" : "Select category"}</option>
+                    {editStudent.category &&
+                      !CATEGORY_OPTIONS.some(([v]) => v === editStudent.category) && (
+                        <option value={editStudent.category}>
+                          {editStudent.category}
+                        </option>
+                      )}
+                    {CATEGORY_OPTIONS.map(([value, en]) => (
+                      <option key={value} value={value}>
+                        {hi ? value : en}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label={hi ? "छूट (₹ / माह)" : "Discount (₹ / month)"}>
+                  <Input
+                    type="number"
+                    min={0}
+                    value={editStudent.discount ?? 0}
+                    onChange={(e) => setEditStudent({ ...editStudent, discount: Number(e.target.value || 0) })}
+                  />
+                </Field>
+              </div>
+            </details>
             <div className="sm:col-span-2">
               <Field label={hi ? "पता" : "Address"}>
                 <Textarea
@@ -2255,7 +2925,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             {profileStudent && isManager && (
               <Button
                 onClick={() => {
-                  setEditStudent(profileStudent);
+                  openEditStudent(profileStudent);
                   setProfileStudent(null);
                 }}
               >
@@ -2288,11 +2958,15 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 [hi ? "मोबाइल" : "Mobile", s.mobile],
                 [hi ? "पिता का मोबाइल" : "Father's Mobile", s.father_mobile],
                 [hi ? "माता का मोबाइल" : "Mother's Mobile", s.mother_mobile],
+                [hi ? "पिता का व्यवसाय" : "Father's Occupation", s.father_occupation],
+                [hi ? "माता का व्यवसाय" : "Mother's Occupation", s.mother_occupation],
+                [hi ? "अभिभावक ईमेल (पोर्टल)" : "Parent Email (Portal)", s.portal_email],
+                [hi ? "कक्षा" : "Class", s.class_name],
                 [
                   hi ? "जन्म तिथि" : "Date of Birth",
                   s.dob ? formatDate(s.dob, lang) : null,
                 ],
-                [hi ? "लिंग" : "Gender", s.gender],
+                [hi ? "लिंग" : "Gender", s.gender ? genderLabel(s.gender, hi) : null],
                 [hi ? "वर्ग" : "Category", s.category],
                 [hi ? "धर्म" : "Religion", s.religion],
                 [hi ? "पता" : "Address", s.address],
@@ -2439,6 +3113,23 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
 
                 {isManager && (
                   <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      onClick={() => goToFeesForStudent(s)}
+                    >
+                      <IndianRupee size={14} />{" "}
+                      {hi ? "फीस जमा कीजिए" : "Collect Fees"}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => goToFamilyForStudent(s)}
+                    >
+                      <Users size={14} />{" "}
+                      {hi
+                        ? "भाई-बहन / परिवार जोड़िए"
+                        : "Add Sibling / Family"}
+                    </Button>
                     {s.active ? (
                       <>
                         <Button
@@ -2667,7 +3358,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                           </div>
                           <div className="text-[11px] text-slate-500">
                             {[
-                              g.to_date
+                              !isManager && g.to_date
                                 ? feeModeLabel(g.fee_mode, hi)
                                 : null,
                               g.reason,
@@ -2675,6 +3366,46 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               .filter(Boolean)
                               .join(" · ")}
                           </div>
+                          {isManager && (
+                            <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                              <Select
+                                aria-label={
+                                  hi
+                                    ? "आधे महीने की फीस कैसे लगे"
+                                    : "Fee for the partial month"
+                                }
+                                value={g.fee_mode}
+                                disabled={profileActionBusy === g.id}
+                                onChange={(e) =>
+                                  changeGapFeeMode(
+                                    g,
+                                    e.target.value as GapFeeMode
+                                  )
+                                }
+                                className="w-auto min-h-[38px] text-xs"
+                              >
+                                <option value="days">
+                                  {feeModeLabel("days", hi)}
+                                </option>
+                                <option value="waived">
+                                  {feeModeLabel("waived", hi)}
+                                </option>
+                                <option value="full">
+                                  {feeModeLabel("full", hi)}
+                                </option>
+                              </Select>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                disabled={profileActionBusy === g.id}
+                                onClick={() => deleteGapRow(g)}
+                              >
+                                <Trash2 size={13} />{" "}
+                                {hi ? "अंतराल हटाइए" : "Delete Gap"}
+                              </Button>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -2725,6 +3456,20 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               .filter(Boolean)
                               .join(" · ")}
                           </div>
+                          {isManager && (
+                            <div className="mt-1.5">
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                disabled={profileActionBusy === c.id}
+                                onClick={() => deleteBatchChangeRow(c)}
+                              >
+                                <Trash2 size={13} />{" "}
+                                {hi ? "यह अभिलेख हटाइए" : "Delete Record"}
+                              </Button>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>

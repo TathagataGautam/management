@@ -1,10 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
-import { shareText } from "../lib/smsBridge";
+import { queueSmsBatch, shareText } from "../lib/smsBridge";
+import { downloadElementImage, shareElementImage } from "../lib/docImage";
 import { useI18n } from "../lib/i18n";
 import { useAppData } from "../lib/appContext";
 import {
   Award,
   Download,
+  ImageDown,
+  Medal,
+  Send,
   FileText,
   IdCard,
   MessageCircle,
@@ -22,14 +26,18 @@ import {
   downloadFile,
   formatDate,
   formatINR,
+  formatMonthLabel,
   todayISO,
   whatsappUrl,
 } from "../lib/utils";
 import { Button, Field, Input, Select, Sheet, useToast } from "./ui/Primitives";
 import { TimeSelect } from "./TimeSelect";
 import {
+  renderSmsTemplate,
   renderTemplate,
   renderTemplateText,
+  smsFirstName,
+  smsMobile,
   templateLines,
 } from "../lib/templates";
 
@@ -48,6 +56,15 @@ const DOC_TITLES: Record<StudentDocType, string> = {
   // प्रवेश पत्र (admission letter) से अलग साफ़ नाम
   admit: "परीक्षा प्रवेश-पत्र",
   id: "पहचान-पत्र",
+};
+
+export type DocLang = "hi" | "en";
+
+const DOC_TITLES_EN: Record<StudentDocType, string> = {
+  letter: "Admission Letter",
+  certificate: "Certificate",
+  admit: "Exam Admit Card",
+  id: "Identity Card",
 };
 
 /* परीक्षा प्रवेश-पत्र की एक पंक्ति — विषय / तारीख़ / समय।
@@ -99,6 +116,24 @@ const formatDateDayHi = (iso?: string | null): string => {
   return `${formatDate(iso, "hi")}, ${day}`;
 };
 
+const formatTimeDoc = (v: string | null | undefined, lang: DocLang): string => {
+  if (lang === "hi") return formatTimeHi(v);
+  const raw = (v || "").trim();
+  if (!raw) return "—";
+  const m = raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (!m) return raw;
+  const h24 = Number(m[1]);
+  return `${h24 % 12 === 0 ? 12 : h24 % 12}:${m[2]} ${h24 < 12 ? "AM" : "PM"}`;
+};
+
+const formatDateDayDoc = (iso: string | null | undefined, lang: DocLang): string => {
+  if (lang === "hi") return formatDateDayHi(iso);
+  if (!iso) return "—";
+  const d = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${formatDate(iso, "en")}, ${d.toLocaleDateString("en-IN", { weekday: "long" })}`;
+};
+
 /** तिथि-पत्रक का समय ("10:00 AM" / "14:30:00") time-input के "HH:MM" में। */
 const normalizeTimeInput = (v: unknown): string => {
   const raw = asText(v).trim();
@@ -124,6 +159,14 @@ export const CERT_TYPES = {
   other: "प्रमाण-पत्र",
 } as const;
 export type CertType = keyof typeof CERT_TYPES;
+
+export const CERT_TYPES_EN: Record<CertType, string> = {
+  merit: "Merit Certificate",
+  participation: "Participation Certificate",
+  completion: "Course Completion Certificate",
+  character: "Character Certificate",
+  other: "Certificate",
+};
 
 /* Letterhead का ढाँचा — पर्दे, छपाई और डाउनलोड तीनों में यही CSS चलती है। */
 const DOC_CSS = `
@@ -181,32 +224,53 @@ const parentMobileOf = (s: Student): string =>
   s.father_mobile || s.mother_mobile || s.mobile || "";
 
 /** महीने की फीस साफ़: अपनी तय फीस हो तो वही, वरना बैच की फीस − छूट। */
-const feeRowsOf = (s: Student, batch?: Batch): Array<[string, string]> => {
+const feeRowsOf = (
+  s: Student,
+  batch?: Batch,
+  lang: DocLang = "hi"
+): Array<[string, string]> => {
   const own = s.fee_amount != null && Number(s.fee_amount) > 0;
   const base = own
     ? Number(s.fee_amount)
     : Number(batch?.monthly_fee ?? batch?.fee_amount ?? 0);
   const discount = Number(s.discount || 0);
-  if (base <= 0) return [["मासिक फीस", "अकादमी में तय करके बता दी जाएगी"]];
+  if (base <= 0)
+    return [
+      lang === "hi"
+        ? ["मासिक फीस", "अकादमी में तय करके बता दी जाएगी"]
+        : ["Monthly Fee", "To be decided at the academy"],
+    ];
   const rows: Array<[string, string]> = [];
-  if (!own) rows.push(["बैच की मासिक फीस", formatINR(base)]);
-  if (discount > 0) rows.push(["छूट", formatINR(discount)]);
-  rows.push(["मासिक फीस (देय)", formatINR(Math.max(0, base - discount))]);
+  if (!own)
+    rows.push([
+      lang === "hi" ? "बैच की मासिक फीस" : "Batch Monthly Fee",
+      formatINR(base),
+    ]);
+  if (discount > 0)
+    rows.push([lang === "hi" ? "छूट" : "Discount", formatINR(discount)]);
+  rows.push([
+    lang === "hi" ? "मासिक फीस (देय)" : "Monthly Fee (Payable)",
+    formatINR(Math.max(0, base - discount)),
+  ]);
   return rows;
 };
 
-const Letterhead: React.FC<{ logoSrc: string; title: string; meta: string }> = ({
-  logoSrc,
-  title,
-  meta,
-}) => (
+const Letterhead: React.FC<{
+  logoSrc: string;
+  title: string;
+  meta: string;
+  lang?: DocLang;
+}> = ({ logoSrc, title, meta, lang = "hi" }) => (
   <>
     <div className="lh-head">
       <img className="lh-logo" src={absUrl(logoSrc)} alt="" />
       <div>
-        <div className="lh-name">{ACADEMY_INFO.nameHi}</div>
+        <div className="lh-name">
+          {lang === "hi" ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn}
+        </div>
         <div className="lh-sub">
-          {ACADEMY_INFO.addressHi} · फ़ोन {ACADEMY_INFO.phone}
+          {lang === "hi" ? ACADEMY_INFO.addressHi : ACADEMY_INFO.addressEn} ·{" "}
+          {lang === "hi" ? "फ़ोन" : "Phone"} {ACADEMY_INFO.phone}
         </div>
       </div>
     </div>
@@ -236,6 +300,148 @@ const Rows: React.FC<{ rows: Array<[string, string]> }> = ({ rows }) => (
   </>
 );
 
+
+/** Dastavej ki bhasha chunav — pravesh patra hamesha Hindi. */
+export const DocLangToggle: React.FC<{
+  value: DocLang;
+  onChange: (v: DocLang) => void;
+  hi: boolean;
+  disabled?: boolean;
+}> = ({ value, onChange, hi, disabled }) => (
+  <div className="flex items-center gap-1.5">
+    <span className="text-xs text-slate-500">
+      {hi ? "दस्तावेज़ की भाषा:" : "Document language:"}
+    </span>
+    {(["hi", "en"] as DocLang[]).map((l) => (
+      <Button
+        key={l}
+        size="sm"
+        variant={value === l ? "primary" : "secondary"}
+        disabled={disabled}
+        onClick={() => onChange(l)}
+      >
+        {l === "hi" ? "हिंदी" : "English"}
+      </Button>
+    ))}
+  </div>
+);
+
+/**
+ * Dastavej ki chhavi sajha/utaarna (docImage) + chhapai.
+ * Sajha na ho sake to chhavi utaar di jati hai.
+ */
+export const DocImageButtons: React.FC<{
+  targetRef: React.RefObject<HTMLDivElement | null>;
+  filename: string;
+  title: string;
+  hi: boolean;
+  onBefore?: () => boolean;
+}> = ({ targetRef, filename, title, hi, onBefore }) => {
+  const { toast } = useToast();
+  const [busy, setBusy] = useState(false);
+  const run = async (mode: "share" | "download") => {
+    if (onBefore && !onBefore()) return;
+    const el = targetRef.current;
+    if (!el || busy) return;
+    setBusy(true);
+    try {
+      if (mode === "share") {
+        const ok = await shareElementImage(el, filename, title);
+        if (!ok) {
+          await downloadElementImage(el, filename);
+          toast(
+            hi
+              ? "साझा नहीं हो सका, इसलिए छवि उतार दी गई है।"
+              : "Sharing was not available, so the image has been downloaded.",
+            { tone: "success" }
+          );
+        }
+      } else {
+        await downloadElementImage(el, filename);
+        toast(hi ? "छवि उतार दी गई है।" : "Image downloaded.", {
+          tone: "success",
+        });
+      }
+    } catch {
+      toast(
+        hi
+          ? "छवि नहीं बन सकी। कृपया छापिए या डाउनलोड कीजिए।"
+          : "The image could not be made. Please print or download instead.",
+        { tone: "error" }
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Button size="sm" variant="secondary" disabled={busy} onClick={() => run("share")}>
+        <Share2 size={13} />{" "}
+        {busy
+          ? hi ? "छवि बन रही है…" : "Making image…"
+          : hi ? "छवि साझा कीजिए" : "Share Image"}
+      </Button>
+      <Button size="sm" variant="secondary" disabled={busy} onClick={() => run("download")}>
+        <ImageDown size={13} /> {hi ? "छवि उतारिए" : "Download Image"}
+      </Button>
+    </>
+  );
+};
+
+/** Chhapai ke liye swatantra panna (ek ya kai dastavej, har ek alag panna). */
+export const printDocHtml = (
+  title: string,
+  bodyHtml: string,
+  hi: boolean,
+  onBlocked: () => void
+): void => {
+  const w = window.open("", "_blank");
+  if (!w) {
+    onBlocked();
+    return;
+  }
+  w.document.write(
+    `<!doctype html><html lang="${hi ? "hi" : "en"}"><head><meta charset="utf-8">` +
+      `<meta name="viewport" content="width=device-width, initial-scale=1">` +
+      `<title>${escapeHtml(title)}</title><style>body{margin:16px;background:#fff}${DOC_CSS}` +
+      `.tpa-page{break-after:page;page-break-after:always}.tpa-page:last-child{break-after:auto;page-break-after:auto}` +
+      `</style></head><body>${bodyHtml}</body></html>`
+  );
+  w.document.close();
+  w.focus();
+  setTimeout(() => w.print(), 350);
+};
+
+const parentSmsRows = (
+  students: Student[],
+  make: (s: Student) => { message: string; dedupeKey: string } | null,
+  kind: string,
+  createdBy?: string | null
+) =>
+  students
+    .filter((st) => st.active)
+    .map((st) => {
+      const mobile = smsMobile(parentMobileOf(st));
+      const made = mobile ? make(st) : null;
+      if (!mobile || !made) return null;
+      return {
+        kind,
+        mobile,
+        message: made.message,
+        studentId: st.id,
+        dedupeKey: made.dedupeKey,
+        createdBy: createdBy || null,
+      };
+    })
+    .filter(Boolean) as Array<{
+    kind: string;
+    mobile: string;
+    message: string;
+    studentId: string;
+    dedupeKey: string;
+    createdBy: string | null;
+  }>;
+
 export const StudentDocumentSheet: React.FC<{
   student: Student | null;
   batch?: Batch;
@@ -252,6 +458,11 @@ export const StudentDocumentSheet: React.FC<{
   const hi = lang === "hi";
   const docRef = useRef<HTMLDivElement>(null);
   const [type, setType] = useState<StudentDocType>(initialType);
+  // Dastavej ki bhasha alag se chuni jati hai; pravesh patra
+  // (admission letter) hamesha Hindi Devanagari rahega.
+  const [docLang, setDocLang] = useState<DocLang>("hi");
+  const dl: DocLang = type === "letter" ? "hi" : docLang;
+  const dhi = dl === "hi";
   const [certType, setCertType] = useState<CertType>("merit");
   const [certReason, setCertReason] = useState("");
   const [certDate, setCertDate] = useState(todayISO());
@@ -394,12 +605,21 @@ export const StudentDocumentSheet: React.FC<{
   if (!s) return null;
 
   const batchName = batch?.name || "—";
-  const todayHi = formatDate(todayISO(), "hi");
-  const certTitle = CERT_TYPES[certType];
-  const title = type === "certificate" ? certTitle : DOC_TITLES[type];
+  const certTitle = dhi ? CERT_TYPES[certType] : CERT_TYPES_EN[certType];
+  const title =
+    type === "certificate"
+      ? certTitle
+      : dhi
+        ? DOC_TITLES[type]
+        : DOC_TITLES_EN[type];
   const meta =
-    (s.admission_no ? `क्रमांक: ${s.admission_no} · ` : "") +
-    `दिनांक: ${type === "certificate" ? formatDate(certDate, "hi") : todayHi}`;
+    (s.admission_no
+      ? `${dhi ? "क्रमांक" : "No."}: ${s.admission_no} · `
+      : "") +
+    `${dhi ? "दिनांक" : "Date"}: ${formatDate(
+      type === "certificate" ? certDate : todayISO(),
+      dl
+    )}`;
 
   const feePayable = Math.max(
     0,
@@ -416,15 +636,19 @@ export const StudentDocumentSheet: React.FC<{
     amount: formatINR(feePayable),
     date:
       type === "certificate"
-        ? formatDate(certDate, "hi")
-        : formatDate(s.admission_date || todayISO(), "hi"),
+        ? formatDate(certDate, dl)
+        : formatDate(s.admission_date || todayISO(), dl),
     type: certTitle,
     test: admitTitle.trim(),
   };
-  const docFooter = renderTemplate(settings, "document_footer_hi", docValues);
+  const docFooter = renderTemplate(
+    settings,
+    dhi ? "document_footer_hi" : "document_footer_en",
+    docValues
+  );
   const admitInstructions = templateLines(
     settings,
-    "admit_card_instructions_hi"
+    dhi ? "admit_card_instructions_hi" : "admit_card_instructions_en"
   ).map((line) => renderTemplateText(line, docValues));
 
   const validAdmitRows = admitRows.filter((r) => r.subject.trim());
@@ -438,7 +662,13 @@ export const StudentDocumentSheet: React.FC<{
 
   /* साझा / WhatsApp के लिए वही दस्तावेज़ सादे अक्षरों में */
   const docText = (): string => {
-    const head = [`${ACADEMY_INFO.nameHi}, रामानुजगंज`, title, ""];
+    const head = [
+      dhi
+        ? `${ACADEMY_INFO.nameHi}, रामानुजगंज`
+        : `${ACADEMY_INFO.nameEn}, Ramanujganj`,
+      title,
+      "",
+    ];
     const foot = ["", docFooter];
     if (type === "letter") {
       return [
@@ -465,14 +695,20 @@ export const StudentDocumentSheet: React.FC<{
     if (type === "certificate") {
       return [
         ...head,
-        renderTemplate(settings, "certificate_body_hi", docValues),
-        `बैच: ${batchName}`,
-        ...(s.class_name ? [`कक्षा: ${s.class_name}`] : []),
-        `प्रवेश क्रमांक: ${s.admission_no || "—"}`,
+        renderTemplate(
+          settings,
+          dhi ? "certificate_body_hi" : "certificate_body_en",
+          docValues
+        ),
+        `${dhi ? "बैच" : "Batch"}: ${batchName}`,
+        ...(s.class_name
+          ? [`${dhi ? "कक्षा" : "Class"}: ${s.class_name}`]
+          : []),
+        `${dhi ? "प्रवेश क्रमांक" : "Admission No."}: ${s.admission_no || "—"}`,
         ...(certReason.trim() ? ["", certReason.trim()] : []),
         "",
-        `तारीख़: ${formatDate(certDate, "hi")}`,
-        `हस्ताक्षर: ${ACADEMY_INFO.nameHi}`,
+        `${dhi ? "तारीख़" : "Date"}: ${formatDate(certDate, dl)}`,
+        `${dhi ? "हस्ताक्षर" : "Signature"}: ${dhi ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn}`,
         ...foot,
       ].join("\n");
     }
@@ -480,40 +716,50 @@ export const StudentDocumentSheet: React.FC<{
       return [
         ...head,
         ...(admitTitle.trim() ? [admitTitle.trim(), ""] : []),
-        `नाम: ${s.name}`,
+        `${dhi ? "नाम" : "Name"}: ${s.name}`,
         ...(s.father_name || s.parent_name
-          ? [`पिता का नाम: ${s.father_name || s.parent_name}`]
+          ? [
+              `${dhi ? "पिता का नाम" : "Father's Name"}: ${s.father_name || s.parent_name}`,
+            ]
           : []),
-        `बैच: ${batchName}`,
-        ...(s.class_name ? [`कक्षा: ${s.class_name}`] : []),
-        `प्रवेश क्रमांक: ${s.admission_no || "—"}`,
+        `${dhi ? "बैच" : "Batch"}: ${batchName}`,
+        ...(s.class_name
+          ? [`${dhi ? "कक्षा" : "Class"}: ${s.class_name}`]
+          : []),
+        `${dhi ? "प्रवेश क्रमांक" : "Admission No."}: ${s.admission_no || "—"}`,
         "",
-        "परीक्षा का कार्यक्रम:",
+        dhi ? "परीक्षा का कार्यक्रम:" : "Exam Schedule:",
         ...validAdmitRows.map(
           (r, i) =>
-            `${i + 1}. ${r.subject.trim()} — ${formatDateDayHi(r.date)} — ${formatTimeHi(r.start_time)}${r.end_time ? ` से ${formatTimeHi(r.end_time)}` : ""}`
+            `${i + 1}. ${r.subject.trim()} — ${formatDateDayDoc(r.date, dl)} — ${formatTimeDoc(r.start_time, dl)}${r.end_time ? ` ${dhi ? "से" : "to"} ${formatTimeDoc(r.end_time, dl)}` : ""}`
         ),
         ...(admitNote.trim() ? ["", admitNote.trim()] : []),
         "",
-        "निर्देश:",
+        dhi ? "निर्देश:" : "Instructions:",
         ...admitInstructions.map((line, i) => `${i + 1}. ${line}`),
         ...foot,
       ].join("\n");
     }
     return [
-      `${ACADEMY_INFO.nameHi}, रामानुजगंज`,
-      "विद्यार्थी पहचान-पत्र",
-      `नाम: ${s.name}`,
-      `बैच: ${batchName}`,
-      `प्रवेश क्रमांक: ${s.admission_no || "—"}`,
-      `मोबाइल: ${parentMobileOf(s) || "—"}`,
-      renderTemplate(settings, "id_card_footer_hi", docValues),
+      dhi
+        ? `${ACADEMY_INFO.nameHi}, रामानुजगंज`
+        : `${ACADEMY_INFO.nameEn}, Ramanujganj`,
+      dhi ? "विद्यार्थी पहचान-पत्र" : "Student Identity Card",
+      `${dhi ? "नाम" : "Name"}: ${s.name}`,
+      `${dhi ? "बैच" : "Batch"}: ${batchName}`,
+      `${dhi ? "प्रवेश क्रमांक" : "Admission No."}: ${s.admission_no || "—"}`,
+      `${dhi ? "मोबाइल" : "Mobile"}: ${parentMobileOf(s) || "—"}`,
+      renderTemplate(
+        settings,
+        dhi ? "id_card_footer_hi" : "id_card_footer_en",
+        docValues
+      ),
     ].join("\n");
   };
 
   /* छपाई/डाउनलोड के लिए पूरा स्वतंत्र पन्ना (A4, एक पन्ना) */
   const standaloneHtml = (): string =>
-    `<!doctype html><html lang="hi"><head><meta charset="utf-8">` +
+    `<!doctype html><html lang="${dl}"><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width, initial-scale=1">` +
     `<title>${escapeHtml(title)} — ${escapeHtml(s.name)}</title><style>body{margin:16px;background:#fff}${DOC_CSS}</style></head>` +
     `<body>${docRef.current?.outerHTML || ""}</body></html>`;
@@ -612,6 +858,13 @@ export const StudentDocumentSheet: React.FC<{
           <Button variant="secondary" size="sm" onClick={whatsappDoc}>
             <MessageCircle size={13} /> {hi ? "WhatsApp पर भेजिए" : "Send on WhatsApp"}
           </Button>
+          <DocImageButtons
+            targetRef={docRef}
+            filename={`${type}-${s.name.replace(/[^\p{L}\p{N}]+/gu, "-") || "document"}.jpg`}
+            title={`${title} — ${s.name}`}
+            hi={hi}
+            onBefore={admitReady}
+          />
           <Button variant="secondary" size="sm" onClick={downloadDoc}>
             <Download size={13} /> {hi ? "डाउनलोड कीजिए" : "Download"}
           </Button>
@@ -652,6 +905,22 @@ export const StudentDocumentSheet: React.FC<{
         </Button>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        <DocLangToggle
+          value={dl}
+          onChange={setDocLang}
+          hi={hi}
+          disabled={type === "letter"}
+        />
+        {type === "letter" && (
+          <span className="text-xs text-slate-500">
+            {hi
+              ? "प्रवेश पत्र हमेशा हिंदी में रहेगा।"
+              : "The admission letter always stays in Hindi."}
+          </span>
+        )}
+      </div>
+
       {type === "certificate" && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
           <Field label={hi ? "प्रमाण-पत्र का प्रकार" : "Certificate type"}>
@@ -661,7 +930,7 @@ export const StudentDocumentSheet: React.FC<{
             >
               {(Object.keys(CERT_TYPES) as CertType[]).map((k) => (
                 <option key={k} value={k}>
-                  {CERT_TYPES[k]}
+                  {dhi ? CERT_TYPES[k] : CERT_TYPES_EN[k]}
                 </option>
               ))}
             </Select>
@@ -809,7 +1078,7 @@ export const StudentDocumentSheet: React.FC<{
       )}
 
       <div className="tpa-doc" ref={docRef}>
-        <Letterhead logoSrc={logoSrc} title={title} meta={meta} />
+        <Letterhead logoSrc={logoSrc} title={title} meta={meta} lang={dl} />
 
         {type === "letter" && (
           <>
@@ -823,7 +1092,7 @@ export const StudentDocumentSheet: React.FC<{
                 <Rows rows={letterRows} />
               </div>
               <div className="lh-photo">
-                {photoSrc ? <img src={photoSrc} alt="" onError={() => setFailedPhotoSrc(photoSrc)} /> : "फ़ोटो"}
+                {photoSrc ? <img src={photoSrc} alt="" onError={() => setFailedPhotoSrc(photoSrc)} /> : dhi ? "फ़ोटो" : "Photo"}
               </div>
             </div>
             <h3 style={{ margin: "14px 0 2px", color: "#14532d" }}>नियम और शर्तें</h3>
@@ -845,7 +1114,11 @@ export const StudentDocumentSheet: React.FC<{
         {type === "certificate" && (
           <>
             <div className="lh-center">
-              {renderTemplate(settings, "certificate_body_hi", docValues)
+              {renderTemplate(
+                settings,
+                dhi ? "certificate_body_hi" : "certificate_body_en",
+                docValues
+              )
                 .split("\n")
                 .map((line, i) => (
                   <p key={i} style={{ fontSize: 16 }}>
@@ -854,14 +1127,17 @@ export const StudentDocumentSheet: React.FC<{
                 ))}
               <p className="lh-muted">
                 {batchName}
-                {s.class_name ? ` · ${s.class_name}` : ""} · प्रवेश क्रमांक:{" "}
+                {s.class_name ? ` · ${s.class_name}` : ""} ·{" "}
+                {dhi ? "प्रवेश क्रमांक" : "Admission No."}:{" "}
                 {s.admission_no || "—"}
               </p>
               {certReason.trim() && <p>{certReason.trim()}</p>}
             </div>
             <div className="lh-sign">
-              <div>तारीख़: {formatDate(certDate, "hi")}</div>
-              <div>प्राचार्य / निदेशक</div>
+              <div>
+                {dhi ? "तारीख़" : "Date"}: {formatDate(certDate, dl)}
+              </div>
+              <div>{dhi ? "प्राचार्य / निदेशक" : "Principal / Director"}</div>
             </div>
           </>
         )}
@@ -877,30 +1153,36 @@ export const StudentDocumentSheet: React.FC<{
               <div className="lh-main">
                 <Rows
                   rows={[
-                    ["विद्यार्थी का नाम", s.name],
-                    ["पिता का नाम", s.father_name || s.parent_name || ""],
-                    ["बैच", batchName === "—" ? "" : batchName],
-                    ["कक्षा", s.class_name || ""],
-                    ["प्रवेश क्रमांक", s.admission_no || "—"],
+                    [dhi ? "विद्यार्थी का नाम" : "Student Name", s.name],
+                    [
+                      dhi ? "पिता का नाम" : "Father's Name",
+                      s.father_name || s.parent_name || "",
+                    ],
+                    [dhi ? "बैच" : "Batch", batchName === "—" ? "" : batchName],
+                    [dhi ? "कक्षा" : "Class", s.class_name || ""],
+                    [
+                      dhi ? "प्रवेश क्रमांक" : "Admission No.",
+                      s.admission_no || "—",
+                    ],
                   ]}
                 />
               </div>
               <div className="lh-photo">
-                {photoSrc ? <img src={photoSrc} alt="" onError={() => setFailedPhotoSrc(photoSrc)} /> : "फ़ोटो"}
+                {photoSrc ? <img src={photoSrc} alt="" onError={() => setFailedPhotoSrc(photoSrc)} /> : dhi ? "फ़ोटो" : "Photo"}
               </div>
             </div>
 
             <h3 style={{ margin: "14px 0 2px", color: "#14532d" }}>
-              परीक्षा का कार्यक्रम
+              {dhi ? "परीक्षा का कार्यक्रम" : "Exam Schedule"}
             </h3>
             {validAdmitRows.length ? (
               <table className="lh-table">
                 <thead>
                   <tr>
-                    <th style={{ textAlign: "center" }}>क्र.</th>
-                    <th>विषय</th>
-                    <th>तारीख़ और दिन</th>
-                    <th>समय</th>
+                    <th style={{ textAlign: "center" }}>{dhi ? "क्र." : "No."}</th>
+                    <th>{dhi ? "विषय" : "Subject"}</th>
+                    <th>{dhi ? "तारीख़ और दिन" : "Date and Day"}</th>
+                    <th>{dhi ? "समय" : "Time"}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -910,22 +1192,30 @@ export const StudentDocumentSheet: React.FC<{
                       <td>
                         <b>{r.subject.trim()}</b>
                       </td>
-                      <td>{formatDateDayHi(r.date)}</td>
+                      <td>{formatDateDayDoc(r.date, dl)}</td>
                       <td>
-                        {formatTimeHi(r.start_time)}
-                        {r.end_time ? ` से ${formatTimeHi(r.end_time)}` : ""}
+                        {formatTimeDoc(r.start_time, dl)}
+                        {r.end_time
+                          ? ` ${dhi ? "से" : "to"} ${formatTimeDoc(r.end_time, dl)}`
+                          : ""}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             ) : (
-              <p className="lh-muted">विषय और तारीख़ ऊपर भरिए, कार्यक्रम यहाँ आएगा।</p>
+              <p className="lh-muted">
+                {dhi
+                  ? "विषय और तारीख़ ऊपर भरिए, कार्यक्रम यहाँ आएगा।"
+                  : "Fill in the subjects and dates above; the schedule will appear here."}
+              </p>
             )}
 
             {admitNote.trim() && <p>{admitNote.trim()}</p>}
 
-            <h3 style={{ margin: "12px 0 2px", color: "#14532d" }}>निर्देश</h3>
+            <h3 style={{ margin: "12px 0 2px", color: "#14532d" }}>
+              {dhi ? "निर्देश" : "Instructions"}
+            </h3>
             <ol className="lh-terms">
               {admitInstructions.map((line, i) => (
                 <li key={i}>{line}</li>
@@ -933,34 +1223,45 @@ export const StudentDocumentSheet: React.FC<{
             </ol>
 
             <div className="lh-sign">
-              <div>विद्यार्थी के हस्ताक्षर</div>
-              <div>प्राचार्य / निदेशक</div>
+              <div>{dhi ? "विद्यार्थी के हस्ताक्षर" : "Student Signature"}</div>
+              <div>{dhi ? "प्राचार्य / निदेशक" : "Principal / Director"}</div>
             </div>
           </>
         )}
 
         {type === "id" && (
           <div className="id-box">
-            <div className="lh-center lh-muted">रामानुजगंज · विद्यार्थी पहचान-पत्र</div>
+            <div className="lh-center lh-muted">
+              {dhi
+                ? "रामानुजगंज · विद्यार्थी पहचान-पत्र"
+                : "Ramanujganj · Student Identity Card"}
+            </div>
             <div className="id-photo" style={{ marginTop: 10 }}>
-              {photoSrc ? <img src={photoSrc} alt="" onError={() => setFailedPhotoSrc(photoSrc)} /> : "फ़ोटो"}
+              {photoSrc ? <img src={photoSrc} alt="" onError={() => setFailedPhotoSrc(photoSrc)} /> : dhi ? "फ़ोटो" : "Photo"}
             </div>
             <Rows
               rows={[
-                ["नाम", s.name],
-                ["बैच", batchName],
-                ["प्रवेश क्रमांक", s.admission_no || "—"],
-                ["मोबाइल", parentMobileOf(s) || "—"],
+                [dhi ? "नाम" : "Name", s.name],
+                [dhi ? "बैच" : "Batch", batchName],
+                [
+                  dhi ? "प्रवेश क्रमांक" : "Admission No.",
+                  s.admission_no || "—",
+                ],
+                [dhi ? "मोबाइल" : "Mobile", parentMobileOf(s) || "—"],
               ]}
             />
             <div className="lh-sign" style={{ marginTop: 34 }}>
-              <div>प्राचार्य / निदेशक</div>
+              <div>{dhi ? "प्राचार्य / निदेशक" : "Principal / Director"}</div>
             </div>
             <p
               className="lh-muted lh-center"
               style={{ marginTop: 10, whiteSpace: "pre-line" }}
             >
-              {renderTemplate(settings, "id_card_footer_hi", docValues)}
+              {renderTemplate(
+                settings,
+                dhi ? "id_card_footer_hi" : "id_card_footer_en",
+                docValues
+              )}
             </p>
           </div>
         )}
@@ -972,3 +1273,930 @@ export const StudentDocumentSheet: React.FC<{
 };
 
 export default StudentDocumentSheet;
+
+/* ================================================================== */
+/* Fees raseed — bhasha chunav ke saath (Hindi/English)                */
+/* ================================================================== */
+
+export interface ReceiptPayment {
+  month: string;
+  amount_paid: number;
+  amount_due?: number | null;
+  late_fee?: number | null;
+  previous_balance?: number | null;
+  paid_on: string;
+  method?: string | null;
+  receipt_no?: string | null;
+  note?: string | null;
+}
+
+export const FeeReceiptSheet: React.FC<{
+  student: Student | null;
+  batch?: Batch;
+  logoSrc: string;
+  payment: ReceiptPayment | null;
+  balanceAfter?: number | null;
+  onClose: () => void;
+}> = ({ student: s, batch, logoSrc, payment, balanceAfter, onClose }) => {
+  const { lang } = useI18n();
+  const { settings } = useAppData();
+  const hi = lang === "hi";
+  const [docLang, setDocLang] = useState<DocLang>("hi");
+  const dhi = docLang === "hi";
+  const docRef = useRef<HTMLDivElement>(null);
+  if (!s || !payment) return null;
+  const title = dhi ? "फीस रसीद" : "Fee Receipt";
+  const values = {
+    name: s.name,
+    naam: s.name,
+    batch: batch?.name || "",
+    month: formatMonthLabel(payment.month, docLang),
+    amount: formatINR(payment.amount_paid),
+    receipt_no: payment.receipt_no || "",
+    date: formatDate(payment.paid_on, docLang),
+  };
+  const rows: Array<[string, string]> = [
+    [dhi ? "विद्यार्थी का नाम" : "Student Name", s.name],
+    [dhi ? "बैच" : "Batch", batch?.name || ""],
+    [dhi ? "कक्षा" : "Class", s.class_name || ""],
+    [dhi ? "प्रवेश क्रमांक" : "Admission No.", s.admission_no || ""],
+    [dhi ? "महीना" : "Month", formatMonthLabel(payment.month, docLang)],
+    ...(Number(payment.amount_due || 0) > 0
+      ? [[dhi ? "देय रकम" : "Amount Due", formatINR(payment.amount_due)] as [string, string]]
+      : []),
+    ...(Number(payment.previous_balance || 0) > 0
+      ? [[dhi ? "पिछला बकाया" : "Previous Balance", formatINR(payment.previous_balance)] as [string, string]]
+      : []),
+    ...(Number(payment.late_fee || 0) > 0
+      ? [[dhi ? "विलंब शुल्क" : "Late Fee", formatINR(payment.late_fee)] as [string, string]]
+      : []),
+    [dhi ? "जमा तारीख़" : "Paid On", formatDate(payment.paid_on, docLang)],
+    [dhi ? "माध्यम" : "Method", (payment.method || "").toUpperCase()],
+    ...(balanceAfter != null
+      ? [[dhi ? "शेष बकाया" : "Balance Remaining", formatINR(Math.max(0, balanceAfter))] as [string, string]]
+      : []),
+  ];
+  const text = [
+    dhi ? `${ACADEMY_INFO.nameHi}, रामानुजगंज` : `${ACADEMY_INFO.nameEn}, Ramanujganj`,
+    `${title}${payment.receipt_no ? ` · ${payment.receipt_no}` : ""}`,
+    ...rows.filter(([, v]) => !!v).map(([k, v]) => `${k}: ${v}`),
+    `${dhi ? "जमा रकम" : "Amount Paid"}: ${formatINR(payment.amount_paid)}`,
+  ].join("\n");
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={title}
+      subtitle={s.name}
+      size="md"
+      footer={
+        <>
+          <Button variant="secondary" size="sm" onClick={onClose}>
+            {hi ? "बंद कीजिए" : "Close"}
+          </Button>
+          <DocImageButtons
+            targetRef={docRef}
+            filename={`fees-receipt-${payment.receipt_no || payment.month}.jpg`}
+            title={`${title} — ${s.name}`}
+            hi={hi}
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              const mobile = parentMobileOf(s);
+              window.open(
+                mobile ? whatsappUrl(mobile, text) : `https://wa.me/?text=${encodeURIComponent(text)}`,
+                "_blank",
+                "noreferrer"
+              );
+            }}
+          >
+            <MessageCircle size={13} /> WhatsApp
+          </Button>
+          <Button
+            size="sm"
+            onClick={() =>
+              printDocHtml(title, docRef.current?.outerHTML || "", dhi, () => undefined)
+            }
+          >
+            <Printer size={13} /> {hi ? "छापिए" : "Print"}
+          </Button>
+        </>
+      }
+    >
+      <style>{DOC_CSS}</style>
+      <div className="mb-4">
+        <DocLangToggle value={docLang} onChange={setDocLang} hi={hi} />
+      </div>
+      <div className="tpa-doc" ref={docRef}>
+        <Letterhead
+          logoSrc={logoSrc}
+          title={title}
+          lang={docLang}
+          meta={`${payment.receipt_no ? `${dhi ? "रसीद क्रमांक" : "Receipt No."}: ${payment.receipt_no} · ` : ""}${dhi ? "दिनांक" : "Date"}: ${formatDate(payment.paid_on, docLang)}`}
+        />
+        <Rows rows={rows} />
+        <div className="lh-row" style={{ fontSize: 16 }}>
+          <span>{dhi ? "जमा रकम" : "Amount Paid"}</span>
+          <b style={{ color: "#14532d" }}>{formatINR(payment.amount_paid)}</b>
+        </div>
+        {payment.note && <p className="lh-muted">{payment.note}</p>}
+        <div className="lh-sign">
+          <div>{dhi ? "जमा करने वाले के हस्ताक्षर" : "Received By"}</div>
+          <div>{dhi ? "प्राचार्य / निदेशक" : "Principal / Director"}</div>
+        </div>
+        <DocFoot
+          text={renderTemplate(
+            settings,
+            dhi ? "fees_receipt_footer_hi" : "fees_receipt_footer_en",
+            values
+          )}
+        />
+      </div>
+    </Sheet>
+  );
+};
+
+/* ================================================================== */
+/* Medha suchi — poora dastavej                                       */
+/* ================================================================== */
+
+export interface MeritDocRow {
+  student: Student;
+  rank: number;
+  total: number;
+  pct: number;
+  absent?: boolean;
+}
+
+export const MeritListSheet: React.FC<{
+  testId: string;
+  testTitle: string;
+  testDate: string;
+  batchName: string;
+  maxTotal: number;
+  rows: MeritDocRow[];
+  absent: Student[];
+  logoSrc: string;
+  onClose: () => void;
+}> = ({ testId, testTitle, testDate, batchName, maxTotal, rows, absent, logoSrc, onClose }) => {
+  const { lang } = useI18n();
+  const { settings, profile } = useAppData();
+  const hi = lang === "hi";
+  const { toast } = useToast();
+  const docRef = useRef<HTMLDivElement>(null);
+  const [sending, setSending] = useState(false);
+  const top3 = rows.filter((r) => r.rank <= 3);
+  const medal = (rank: number) =>
+    rank === 1 ? "#c8a23a" : rank === 2 ? "#94a3b8" : "#b45309";
+
+  const sendSmsAll = async () => {
+    if (sending) return;
+    setSending(true);
+    try {
+      const today = todayISO();
+      const smsRows = parentSmsRows(
+        rows.map((r) => r.student),
+        (st) => {
+          const r = rows.find((x) => x.student.id === st.id);
+          if (!r) return null;
+          return {
+            message: renderSmsTemplate(settings, "merit_sms", {
+              name: smsFirstName(st.name),
+              naam: st.name,
+              marks: r.total,
+              percent: Math.round(r.pct),
+              rank: r.rank,
+              test: testTitle,
+              date: formatDate(testDate, "hi"),
+            }),
+            // Ek din me ek test ka sandesh dobara nahi jayega.
+            dedupeKey: `merit:${testId}:${st.id}:${today}`,
+          };
+        },
+        "merit_list",
+        profile?.id
+      );
+      if (smsRows.length === 0) {
+        toast(
+          hi
+            ? "मोबाइल नंबर वाले विद्यार्थी नहीं मिले।"
+            : "No students with a mobile number were found.",
+          { tone: "error" }
+        );
+        return;
+      }
+      const tally = await queueSmsBatch(smsRows);
+      toast(
+        hi
+          ? `${tally.queued} संदेश SMS कतार में डाल दिए गए हैं${tally.already ? `, ${tally.already} पहले से कतार में हैं` : ""}${tally.failed ? `, ${tally.failed} नहीं जा सके` : ""}।`
+          : `${tally.queued} message(s) added to the SMS queue${tally.already ? `, ${tally.already} already queued` : ""}${tally.failed ? `, ${tally.failed} failed` : ""}.`,
+        { tone: tally.failed ? "error" : "success" }
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={hi ? "मेधा सूची" : "Merit List"}
+      subtitle={`${testTitle} · ${batchName}`}
+      size="lg"
+      footer={
+        <>
+          <Button variant="secondary" size="sm" onClick={onClose}>
+            {hi ? "बंद कीजिए" : "Close"}
+          </Button>
+          <DocImageButtons
+            targetRef={docRef}
+            filename={`merit-list-${testDate}.jpg`}
+            title={`${hi ? "मेधा सूची" : "Merit List"} — ${testTitle}`}
+            hi={hi}
+          />
+          <Button size="sm" variant="secondary" disabled={sending || rows.length === 0} onClick={sendSmsAll}>
+            <Send size={13} />{" "}
+            {sending
+              ? hi ? "भेजा जा रहा है…" : "Sending…"
+              : hi ? "सभी को SMS भेजिए" : "SMS to All"}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() =>
+              printDocHtml(
+                hi ? "मेधा सूची" : "Merit List",
+                docRef.current?.outerHTML || "",
+                hi,
+                () =>
+                  toast(
+                    hi
+                      ? "छपाई का पन्ना नहीं खुल सका — छवि उतारकर छापिए।"
+                      : "The print page could not be opened — please download the image and print it.",
+                    { tone: "error" }
+                  )
+              )
+            }
+          >
+            <Printer size={13} /> {hi ? "छापिए" : "Print"}
+          </Button>
+        </>
+      }
+    >
+      <style>{DOC_CSS}</style>
+      <div className="tpa-doc" ref={docRef}>
+        <Letterhead
+          logoSrc={logoSrc}
+          title={hi ? "मेधा सूची" : "Merit List"}
+          lang={hi ? "hi" : "en"}
+          meta={`${batchName} · ${formatDate(testDate, lang)}`}
+        />
+        <div className="lh-center lh-big" style={{ fontSize: 17 }}>
+          {testTitle}
+        </div>
+        <p className="lh-center lh-muted">
+          {hi ? "पूर्णांक" : "Maximum marks"}: {maxTotal}
+        </p>
+
+        {top3.length > 0 && (
+          <div
+            style={{
+              display: "flex",
+              gap: 10,
+              flexWrap: "wrap",
+              justifyContent: "center",
+              margin: "12px 0",
+            }}
+          >
+            {top3.map((r) => (
+              <div
+                key={r.student.id}
+                style={{
+                  flex: "1 1 140px",
+                  maxWidth: 200,
+                  border: `2px solid ${medal(r.rank)}`,
+                  borderRadius: 12,
+                  padding: "10px 8px",
+                  textAlign: "center",
+                  background: "#fdfaf0",
+                }}
+              >
+                <Medal size={26} color={medal(r.rank)} style={{ margin: "0 auto" }} />
+                <div style={{ fontWeight: 800, color: "#14532d" }}>
+                  {hi ? `स्थान ${r.rank}` : `Rank ${r.rank}`}
+                </div>
+                <div style={{ fontWeight: 700 }}>{r.student.name}</div>
+                <div className="lh-muted">
+                  {r.total} / {maxTotal} · {Math.round(r.pct)}%
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <table className="lh-table">
+          <thead>
+            <tr>
+              <th style={{ textAlign: "center" }}>{hi ? "स्थान" : "Rank"}</th>
+              <th>{hi ? "विद्यार्थी" : "Student"}</th>
+              <th>{hi ? "प्रवेश क्रमांक" : "Admission No."}</th>
+              <th style={{ textAlign: "right" }}>{hi ? "अंक" : "Marks"}</th>
+              <th style={{ textAlign: "right" }}>{hi ? "प्रतिशत" : "Percentage"}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.student.id}>
+                <td className="num">
+                  <b>{r.rank}</b>
+                </td>
+                <td>
+                  <b>{r.student.name}</b>
+                </td>
+                <td>{r.student.admission_no || "—"}</td>
+                <td style={{ textAlign: "right" }}>
+                  {r.total} / {maxTotal}
+                </td>
+                <td style={{ textAlign: "right" }}>{Math.round(r.pct)}%</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        {absent.length > 0 && (
+          <>
+            <h3 style={{ margin: "14px 0 2px", color: "#14532d" }}>
+              {hi ? "अनुपस्थित विद्यार्थी" : "Absent Students"}
+            </h3>
+            <p>{absent.map((st) => st.name).join(", ")}</p>
+          </>
+        )}
+
+        <div className="lh-sign">
+          <div>{hi ? "कक्षा शिक्षक" : "Class Teacher"}</div>
+          <div>{hi ? "प्राचार्य / निदेशक" : "Principal / Director"}</div>
+        </div>
+        <DocFoot
+          text={renderTemplate(settings, hi ? "document_footer_hi" : "document_footer_en", {
+            test: testTitle,
+          })}
+        />
+      </div>
+    </Sheet>
+  );
+};
+
+/* ================================================================== */
+/* Parinaam patra — ek vidyarthi, ek test                             */
+/* ================================================================== */
+
+export const ResultCardSheet: React.FC<{
+  student: Student | null;
+  batchName: string;
+  testTitle: string;
+  testDate: string;
+  subjects: Array<{ name: string; max: number }>;
+  marks: Record<string, number> | null;
+  total: number;
+  pct: number;
+  rank?: number | null;
+  absent?: boolean;
+  logoSrc: string;
+  onClose: () => void;
+}> = ({ student: s, batchName, testTitle, testDate, subjects, marks, total, pct, rank, absent, logoSrc, onClose }) => {
+  const { lang } = useI18n();
+  const { settings } = useAppData();
+  const hi = lang === "hi";
+  const [docLang, setDocLang] = useState<DocLang>("hi");
+  const dhi = docLang === "hi";
+  const docRef = useRef<HTMLDivElement>(null);
+  if (!s) return null;
+  const maxTotal = subjects.reduce((sum, x) => sum + Number(x.max || 0), 0);
+  const title = dhi ? "परिणाम पत्र" : "Result Card";
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={title}
+      subtitle={`${s.name} · ${testTitle}`}
+      size="md"
+      footer={
+        <>
+          <Button variant="secondary" size="sm" onClick={onClose}>
+            {hi ? "बंद कीजिए" : "Close"}
+          </Button>
+          <DocImageButtons
+            targetRef={docRef}
+            filename={`result-card-${s.name.replace(/[^\p{L}\p{N}]+/gu, "-")}.jpg`}
+            title={`${title} — ${s.name}`}
+            hi={hi}
+          />
+          <Button
+            size="sm"
+            onClick={() =>
+              printDocHtml(title, docRef.current?.outerHTML || "", dhi, () => undefined)
+            }
+          >
+            <Printer size={13} /> {hi ? "छापिए" : "Print"}
+          </Button>
+        </>
+      }
+    >
+      <style>{DOC_CSS}</style>
+      <div className="mb-4">
+        <DocLangToggle value={docLang} onChange={setDocLang} hi={hi} />
+      </div>
+      <div className="tpa-doc" ref={docRef}>
+        <Letterhead
+          logoSrc={logoSrc}
+          title={title}
+          lang={docLang}
+          meta={`${dhi ? "दिनांक" : "Date"}: ${formatDate(testDate, docLang)}`}
+        />
+        <div className="lh-center lh-big" style={{ fontSize: 17 }}>
+          {testTitle}
+        </div>
+        <Rows
+          rows={[
+            [dhi ? "विद्यार्थी का नाम" : "Student Name", s.name],
+            [dhi ? "बैच" : "Batch", batchName],
+            [dhi ? "कक्षा" : "Class", s.class_name || ""],
+            [dhi ? "प्रवेश क्रमांक" : "Admission No.", s.admission_no || ""],
+            ...(rank
+              ? [[dhi ? "स्थान" : "Rank", String(rank)] as [string, string]]
+              : []),
+          ]}
+        />
+        {absent ? (
+          <p style={{ marginTop: 12, fontWeight: 700, color: "#b91c1c" }}>
+            {dhi ? "इस टेस्ट में अनुपस्थित रहे।" : "Absent in this test."}
+          </p>
+        ) : (
+          <>
+            <table className="lh-table">
+              <thead>
+                <tr>
+                  <th style={{ textAlign: "center" }}>{dhi ? "क्र." : "No."}</th>
+                  <th>{dhi ? "विषय" : "Subject"}</th>
+                  <th style={{ textAlign: "right" }}>{dhi ? "प्राप्तांक" : "Marks Obtained"}</th>
+                  <th style={{ textAlign: "right" }}>{dhi ? "पूर्णांक" : "Max Marks"}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {subjects.map((sub, i) => (
+                  <tr key={sub.name}>
+                    <td className="num">{i + 1}</td>
+                    <td>
+                      <b>{sub.name}</b>
+                    </td>
+                    <td style={{ textAlign: "right" }}>{marks?.[sub.name] ?? "—"}</td>
+                    <td style={{ textAlign: "right" }}>{sub.max}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="lh-row" style={{ fontSize: 16 }}>
+              <span>{dhi ? "कुल अंक" : "Total"}</span>
+              <b style={{ color: "#14532d" }}>
+                {total} / {maxTotal} · {Math.round(pct)}%
+              </b>
+            </div>
+          </>
+        )}
+        <div className="lh-sign">
+          <div>{dhi ? "अभिभावक के हस्ताक्षर" : "Parent Signature"}</div>
+          <div>{dhi ? "प्राचार्य / निदेशक" : "Principal / Director"}</div>
+        </div>
+        <DocFoot
+          text={renderTemplate(settings, dhi ? "document_footer_hi" : "document_footer_en", {
+            name: s.name,
+            test: testTitle,
+          })}
+        />
+      </div>
+    </Sheet>
+  );
+};
+
+/* ================================================================== */
+/* Pariksha tithi-patrak dastavej + bhejna                            */
+/* ================================================================== */
+
+export interface DateSheetDoc {
+  id: string;
+  title: string;
+  rows: AdmitRow[];
+  note?: string | null;
+}
+
+export const ExamDateSheetDocSheet: React.FC<{
+  sheet: DateSheetDoc | null;
+  batchName: string;
+  students: Student[];
+  logoSrc: string;
+  onClose: () => void;
+}> = ({ sheet, batchName, students, logoSrc, onClose }) => {
+  const { lang } = useI18n();
+  const { settings, profile } = useAppData();
+  const hi = lang === "hi";
+  const { toast } = useToast();
+  const docRef = useRef<HTMLDivElement>(null);
+  const [sending, setSending] = useState(false);
+  const [showWhatsapp, setShowWhatsapp] = useState(false);
+  if (!sheet) return null;
+  const title = hi ? "परीक्षा तिथि-पत्रक" : "Exam Date Sheet";
+  const text = [
+    hi ? `${ACADEMY_INFO.nameHi}, रामानुजगंज` : `${ACADEMY_INFO.nameEn}, Ramanujganj`,
+    `${title} — ${sheet.title}`,
+    `${hi ? "बैच" : "Batch"}: ${batchName}`,
+    ...sheet.rows
+      .filter((r) => r.subject.trim())
+      .map(
+        (r, i) =>
+          `${i + 1}. ${r.subject.trim()} — ${formatDateDayDoc(r.date, hi ? "hi" : "en")} — ${formatTimeDoc(r.start_time, hi ? "hi" : "en")}${r.end_time ? ` ${hi ? "से" : "to"} ${formatTimeDoc(r.end_time, hi ? "hi" : "en")}` : ""}`
+      ),
+    ...(sheet.note ? [sheet.note] : []),
+  ].join("\n");
+
+  const sendSmsAll = async () => {
+    if (sending) return;
+    setSending(true);
+    try {
+      const today = todayISO();
+      const smsRows = parentSmsRows(
+        students,
+        (st) => ({
+          message: renderSmsTemplate(settings, "exam_sheet_sms", {
+            name: smsFirstName(st.name),
+            naam: st.name,
+            test: sheet.title,
+            batch: batchName,
+            date: formatDate(today, "hi"),
+          }),
+          dedupeKey: `exam-sheet:${sheet.id}:${st.id}:${today}`,
+        }),
+        "exam_sheet",
+        profile?.id
+      );
+      if (smsRows.length === 0) {
+        toast(
+          hi
+            ? "मोबाइल नंबर वाले विद्यार्थी नहीं मिले।"
+            : "No students with a mobile number were found.",
+          { tone: "error" }
+        );
+        return;
+      }
+      const tally = await queueSmsBatch(smsRows);
+      toast(
+        hi
+          ? `${tally.queued} संदेश SMS कतार में डाल दिए गए हैं${tally.already ? `, ${tally.already} पहले से कतार में हैं` : ""}${tally.failed ? `, ${tally.failed} नहीं जा सके` : ""}।`
+          : `${tally.queued} message(s) added to the SMS queue${tally.already ? `, ${tally.already} already queued` : ""}${tally.failed ? `, ${tally.failed} failed` : ""}.`,
+        { tone: tally.failed ? "error" : "success" }
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const whatsappList = students
+    .filter((st) => st.active && smsMobile(parentMobileOf(st)))
+    .filter(
+      (st, i, arr) =>
+        arr.findIndex(
+          (x) => smsMobile(parentMobileOf(x)) === smsMobile(parentMobileOf(st))
+        ) === i
+    );
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={title}
+      subtitle={`${sheet.title} · ${batchName}`}
+      size="lg"
+      footer={
+        <>
+          <Button variant="secondary" size="sm" onClick={onClose}>
+            {hi ? "बंद कीजिए" : "Close"}
+          </Button>
+          <DocImageButtons
+            targetRef={docRef}
+            filename={`exam-date-sheet-${todayISO()}.jpg`}
+            title={`${title} — ${sheet.title}`}
+            hi={hi}
+          />
+          <Button size="sm" variant="secondary" onClick={() => setShowWhatsapp((v) => !v)}>
+            <MessageCircle size={13} /> WhatsApp
+          </Button>
+          <Button size="sm" variant="secondary" disabled={sending} onClick={sendSmsAll}>
+            <Send size={13} />{" "}
+            {sending
+              ? hi ? "भेजा जा रहा है…" : "Sending…"
+              : hi ? "सभी अभिभावकों को SMS" : "SMS to All Parents"}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() =>
+              printDocHtml(title, docRef.current?.outerHTML || "", hi, () => undefined)
+            }
+          >
+            <Printer size={13} /> {hi ? "छापिए" : "Print"}
+          </Button>
+        </>
+      }
+    >
+      <style>{DOC_CSS}</style>
+      {showWhatsapp && (
+        <div className="mb-4 space-y-1.5">
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+            {hi
+              ? "WhatsApp पर एक-एक करके भेजिए (एक नंबर पर एक ही बार):"
+              : "Send on WhatsApp one by one (once per number):"}
+          </div>
+          {whatsappList.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              {hi ? "मोबाइल नंबर वाले विद्यार्थी नहीं मिले।" : "No students with a mobile number."}
+            </p>
+          ) : (
+            whatsappList.map((st) => (
+              <a
+                key={st.id}
+                href={whatsappUrl(parentMobileOf(st), text)}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-[#1F2F47] px-3 py-2 text-sm hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <span className="font-medium">{st.name}</span>
+                <span className="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                  <MessageCircle size={13} /> WhatsApp
+                </span>
+              </a>
+            ))
+          )}
+        </div>
+      )}
+      <div className="tpa-doc" ref={docRef}>
+        <Letterhead
+          logoSrc={logoSrc}
+          title={title}
+          lang={hi ? "hi" : "en"}
+          meta={`${batchName} · ${formatDate(todayISO(), lang)}`}
+        />
+        <div className="lh-center lh-big" style={{ fontSize: 17 }}>
+          {sheet.title}
+        </div>
+        <table className="lh-table">
+          <thead>
+            <tr>
+              <th style={{ textAlign: "center" }}>{hi ? "क्र." : "No."}</th>
+              <th>{hi ? "विषय" : "Subject"}</th>
+              <th>{hi ? "तारीख़ और दिन" : "Date and Day"}</th>
+              <th>{hi ? "समय" : "Time"}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sheet.rows
+              .filter((r) => r.subject.trim())
+              .map((r, i) => (
+                <tr key={`${r.subject}-${r.date}-${i}`}>
+                  <td className="num">{i + 1}</td>
+                  <td>
+                    <b>{r.subject.trim()}</b>
+                  </td>
+                  <td>{formatDateDayDoc(r.date, hi ? "hi" : "en")}</td>
+                  <td>
+                    {formatTimeDoc(r.start_time, hi ? "hi" : "en")}
+                    {r.end_time
+                      ? ` ${hi ? "से" : "to"} ${formatTimeDoc(r.end_time, hi ? "hi" : "en")}`
+                      : ""}
+                  </td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
+        {sheet.note && <p>{sheet.note}</p>}
+        <div className="lh-sign">
+          <div>{hi ? "कक्षा शिक्षक" : "Class Teacher"}</div>
+          <div>{hi ? "प्राचार्य / निदेशक" : "Principal / Director"}</div>
+        </div>
+        <DocFoot
+          text={renderTemplate(settings, hi ? "document_footer_hi" : "document_footer_en", {
+            test: sheet.title,
+          })}
+        />
+      </div>
+    </Sheet>
+  );
+};
+
+/* ================================================================== */
+/* Pravesh-patra (admit card) — poora batch                           */
+/* ================================================================== */
+
+export const AdmitBatchSheet: React.FC<{
+  sourceId: string;
+  examTitle: string;
+  rows: AdmitRow[];
+  note?: string | null;
+  batchName: string;
+  students: Student[];
+  logoSrc: string;
+  onClose: () => void;
+}> = ({ sourceId, examTitle, rows, note, batchName, students, logoSrc, onClose }) => {
+  const { lang } = useI18n();
+  const { settings, profile } = useAppData();
+  const hi = lang === "hi";
+  const { toast } = useToast();
+  const [docLang, setDocLang] = useState<DocLang>("hi");
+  const dhi = docLang === "hi";
+  const [sending, setSending] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const active = students
+    .filter((st) => st.active)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const validRows = rows.filter((r) => r.subject.trim());
+  const instructions = templateLines(
+    settings,
+    dhi ? "admit_card_instructions_hi" : "admit_card_instructions_en"
+  );
+
+  const cardHtml = (st: Student): string => {
+    const esc = escapeHtml;
+    const rowsHtml = validRows
+      .map(
+        (r, i) =>
+          `<tr><td class="num">${i + 1}</td><td><b>${esc(r.subject.trim())}</b></td>` +
+          `<td>${esc(formatDateDayDoc(r.date, docLang))}</td>` +
+          `<td>${esc(formatTimeDoc(r.start_time, docLang))}${r.end_time ? ` ${dhi ? "से" : "to"} ${esc(formatTimeDoc(r.end_time, docLang))}` : ""}</td></tr>`
+      )
+      .join("");
+    return (
+      `<div class="tpa-doc tpa-page">` +
+      `<div class="lh-head"><img class="lh-logo" src="${esc(absUrl(logoSrc))}" alt="" />` +
+      `<div><div class="lh-name">${esc(dhi ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn)}</div>` +
+      `<div class="lh-sub">${esc(dhi ? ACADEMY_INFO.addressHi : ACADEMY_INFO.addressEn)} · ${dhi ? "फ़ोन" : "Phone"} ${ACADEMY_INFO.phone}</div></div></div>` +
+      `<div class="lh-title"><h2>${dhi ? "परीक्षा प्रवेश-पत्र" : "Exam Admit Card"}</h2>` +
+      `<div class="lh-meta">${esc(batchName)} · ${formatDate(todayISO(), docLang)}</div></div>` +
+      (examTitle.trim()
+        ? `<div class="lh-center lh-big" style="font-size:17px">${esc(examTitle.trim())}</div>`
+        : "") +
+      `<div class="lh-row"><span>${dhi ? "विद्यार्थी का नाम" : "Student Name"}</span><b>${esc(st.name)}</b></div>` +
+      (st.father_name || st.parent_name
+        ? `<div class="lh-row"><span>${dhi ? "पिता का नाम" : "Father's Name"}</span><b>${esc(st.father_name || st.parent_name || "")}</b></div>`
+        : "") +
+      `<div class="lh-row"><span>${dhi ? "बैच" : "Batch"}</span><b>${esc(batchName)}</b></div>` +
+      (st.class_name
+        ? `<div class="lh-row"><span>${dhi ? "कक्षा" : "Class"}</span><b>${esc(st.class_name)}</b></div>`
+        : "") +
+      `<div class="lh-row"><span>${dhi ? "प्रवेश क्रमांक" : "Admission No."}</span><b>${esc(st.admission_no || "—")}</b></div>` +
+      `<h3 style="margin:14px 0 2px;color:#14532d">${dhi ? "परीक्षा का कार्यक्रम" : "Exam Schedule"}</h3>` +
+      `<table class="lh-table"><thead><tr><th style="text-align:center">${dhi ? "क्र." : "No."}</th>` +
+      `<th>${dhi ? "विषय" : "Subject"}</th><th>${dhi ? "तारीख़ और दिन" : "Date and Day"}</th>` +
+      `<th>${dhi ? "समय" : "Time"}</th></tr></thead><tbody>${rowsHtml}</tbody></table>` +
+      (note?.trim() ? `<p>${esc(note.trim())}</p>` : "") +
+      `<h3 style="margin:12px 0 2px;color:#14532d">${dhi ? "निर्देश" : "Instructions"}</h3>` +
+      `<ol class="lh-terms">${instructions.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` +
+      `<div class="lh-sign"><div>${dhi ? "विद्यार्थी के हस्ताक्षर" : "Student Signature"}</div>` +
+      `<div>${dhi ? "प्राचार्य / निदेशक" : "Principal / Director"}</div></div>` +
+      `</div>`
+    );
+  };
+
+  const printAll = () => {
+    if (validRows.length === 0) {
+      toast(
+        hi
+          ? "पहले कम से कम एक विषय जोड़िए।"
+          : "Please add at least one subject first.",
+        { tone: "error" }
+      );
+      return;
+    }
+    printDocHtml(
+      dhi ? "परीक्षा प्रवेश-पत्र" : "Exam Admit Cards",
+      active.map(cardHtml).join(""),
+      dhi,
+      () =>
+        toast(
+          hi
+            ? "छपाई का पन्ना नहीं खुल सका।"
+            : "The print page could not be opened.",
+          { tone: "error" }
+        )
+    );
+  };
+
+  const sendSmsAll = async () => {
+    if (sending) return;
+    setSending(true);
+    try {
+      const today = todayISO();
+      const smsRows = parentSmsRows(
+        active,
+        (st) => ({
+          message: renderSmsTemplate(settings, "admit_card_sms", {
+            name: smsFirstName(st.name),
+            naam: st.name,
+            test: examTitle,
+            class_name: st.class_name || "",
+            admission_no: st.admission_no || "",
+          }),
+          // Dedupe me tithi-patrak/test ki pehchan bhi hai —
+          // do alag parikshaon ka sandesh alag-alag jayega.
+          dedupeKey: `admit:${sourceId}:${st.id}:${today}`,
+        }),
+        "admit_card",
+        profile?.id
+      );
+      if (smsRows.length === 0) {
+        toast(
+          hi
+            ? "मोबाइल नंबर वाले विद्यार्थी नहीं मिले।"
+            : "No students with a mobile number were found.",
+          { tone: "error" }
+        );
+        return;
+      }
+      const tally = await queueSmsBatch(smsRows);
+      toast(
+        hi
+          ? `${tally.queued} संदेश SMS कतार में डाल दिए गए हैं${tally.already ? `, ${tally.already} पहले से कतार में हैं` : ""}${tally.failed ? `, ${tally.failed} नहीं जा सके` : ""}।`
+          : `${tally.queued} message(s) added to the SMS queue${tally.already ? `, ${tally.already} already queued` : ""}${tally.failed ? `, ${tally.failed} failed` : ""}.`,
+        { tone: tally.failed ? "error" : "success" }
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={hi ? "परीक्षा प्रवेश-पत्र — पूरा बैच" : "Exam Admit Cards — Whole Batch"}
+      subtitle={`${examTitle} · ${batchName} · ${active.length} ${hi ? "विद्यार्थी" : "students"}`}
+      size="lg"
+      footer={
+        <>
+          <Button variant="secondary" size="sm" onClick={onClose}>
+            {hi ? "बंद कीजिए" : "Close"}
+          </Button>
+          <Button size="sm" variant="secondary" disabled={sending || active.length === 0} onClick={sendSmsAll}>
+            <Send size={13} />{" "}
+            {sending
+              ? hi ? "भेजा जा रहा है…" : "Sending…"
+              : hi ? "सभी अभिभावकों को SMS" : "SMS to All Parents"}
+          </Button>
+          <Button size="sm" disabled={active.length === 0} onClick={printAll}>
+            <Printer size={13} />{" "}
+            {hi ? "सभी छापिए (हर एक अलग पन्ना)" : "Print All (one per page)"}
+          </Button>
+        </>
+      }
+    >
+      <style>{DOC_CSS}</style>
+      <div className="mb-4">
+        <DocLangToggle value={docLang} onChange={setDocLang} hi={hi} />
+      </div>
+      <div ref={listRef} className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+        {active.length === 0 ? (
+          <p className="text-sm text-slate-500 py-4">
+            {hi ? "इस बैच में कोई सक्रिय विद्यार्थी नहीं है।" : "No active students in this batch."}
+          </p>
+        ) : (
+          active.map((st, i) => (
+            <div key={st.id} className="py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-slate-900 dark:text-white">
+                  {i + 1}. {st.name}
+                </div>
+                <div className="text-xs text-slate-500 tabular-nums">
+                  {[st.admission_no, st.class_name, parentMobileOf(st)]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  printDocHtml(
+                    dhi ? "परीक्षा प्रवेश-पत्र" : "Exam Admit Card",
+                    cardHtml(st),
+                    dhi,
+                    () => undefined
+                  )
+                }
+              >
+                <Printer size={13} /> {hi ? "छापिए" : "Print"}
+              </Button>
+            </div>
+          ))
+        )}
+      </div>
+    </Sheet>
+  );
+};

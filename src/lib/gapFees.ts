@@ -20,7 +20,14 @@
 //   hain (dohra din ek hi baar). Mode me sabse adhik chhoot wala
 //   lagta hai: waived > days > full.
 import { sb } from "./supabase";
-import type { FeePayment, GapFeeMode, StudentGap } from "./types";
+import type {
+  Batch,
+  FeePayment,
+  GapFeeMode,
+  Student,
+  StudentBatchChange,
+  StudentGap,
+} from "./types";
 
 export interface GapFeeResult {
   /** Is mahine ki gap ke baad wali fees. */
@@ -206,4 +213,354 @@ export const paymentExtraOf = (p: FeePayment): number => {
     );
   }
   return late + headsTotal;
+};
+
+/* ------------------------------------------------------------------ */
+/* Mahine ki asal fees (feeDueForMonth) + purana bakaya khata        */
+/* (previousBalanceLedger) — purane manage system ke niyam, ek jagah */
+/* taaki collect, bakayadar, report aur profile sab ek jaise ginein.*/
+/* ------------------------------------------------------------------ */
+
+export interface FeeDueOptions {
+  batches?: Batch[];
+  gaps?: StudentGap[];
+  batchChanges?: StudentBatchChange[];
+  /** Manager ki haath se tay rakam (due override); din-hisab isi par lagega. */
+  rawDue?: number | null;
+}
+
+export interface FeeDueResult {
+  /** Is mahine ki asal dey fees (din-hisab ke baad). */
+  due: number;
+  /** Din-hisab se pehle ki poori tay fees (chhoot ghata kar). */
+  baseDue: number;
+  base: number;
+  discount: number;
+  batchId: string | null;
+  ownFee: boolean;
+  factor: number;
+  daysInMonth: number;
+  enrolledDays: number;
+  gapDays: number;
+  chargeableDays: number;
+  present: boolean;
+  joinedMid: boolean;
+  leftMid: boolean;
+  beforeAdmission: boolean;
+  afterLeft: boolean;
+  /** Band hai par band hone ki tithi darj nahi hai. */
+  unknownLeft: boolean;
+  fullGap: boolean;
+  mode: GapFeeMode | null;
+  admissionDate: string | null;
+  leftDate: string | null;
+}
+
+const isISODate = (v?: string | null): v is string =>
+  !!v && /^\d{4}-\d{2}-\d{2}/.test(v);
+
+/** 'YYYY-MM' me mahine jodna/ghatana. */
+export const addMonthsYM = (ym: string, n: number): string => {
+  const [y, m] = (ym || "").slice(0, 7).split("-").map(Number);
+  const d = new Date(Date.UTC(y || 2000, (m || 1) - 1 + n, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+};
+
+/** Batch-change ke hisab se us mahine ki fees kis batch ki lagegi. */
+export const batchIdForFeeMonth = (
+  student: Student,
+  month: string,
+  batchChanges: StudentBatchChange[] = []
+): string | null => {
+  const changes = batchChanges
+    .filter((c) => c.student_id === student.id && !c.deleted_at)
+    .sort((a, b) =>
+      (a.fee_from_month || "").localeCompare(b.fee_from_month || "")
+    );
+  let bid: string | null = changes.length
+    ? changes[0].from_batch_id || student.batch_id || null
+    : student.batch_id || null;
+  for (const c of changes) {
+    if ((c.fee_from_month || "") <= month) bid = c.to_batch_id || bid;
+  }
+  return bid;
+};
+
+/** Us mahine ki tay fees: apni tay fees ho to wahi, warna batch ki. */
+export const studentFeeForMonth = (
+  student: Student,
+  month: string,
+  batches: Batch[] = [],
+  batchChanges: StudentBatchChange[] = []
+): { base: number; discount: number; due: number; batchId: string | null; ownFee: boolean } => {
+  const batchId = batchIdForFeeMonth(student, month, batchChanges);
+  const batch = batches.find((b) => b.id === batchId);
+  const ownFee = student.fee_amount != null && Number(student.fee_amount) > 0;
+  const base = ownFee
+    ? Number(student.fee_amount)
+    : Number(batch?.monthly_fee ?? batch?.fee_amount ?? 0);
+  const discount = Math.min(Math.max(Number(student.discount || 0), 0), Math.max(base, 0));
+  return {
+    base: Math.max(0, base),
+    discount,
+    due: Math.max(0, base - discount),
+    batchId,
+    ownFee,
+  };
+};
+
+/**
+ * Ek mahine ki asal fees:
+ * * batch fee_from_month ke hisab se (batch badla ho to purane mahine
+ *   purani fees, fee_from_month se nayi),
+ * * beech mahine pravesh (admission_date) / chhodna (left_date) par
+ *   din ke hisab se,
+ * * gap ke din fee_mode ke hisab se (days/waived/full); poora
+ *   enrolled samay band ho to fees 0,
+ * * rawDue (manager ki tay rakam) diya ho to din-hisab usi par.
+ */
+export const feeDueForMonth = (
+  student: Student,
+  month: string,
+  options: FeeDueOptions = {}
+): FeeDueResult => {
+  const ym = (month || "").slice(0, 7);
+  const [y, m] = ym.split("-").map(Number);
+  const daysInMonth = y && m ? new Date(Date.UTC(y, m, 0)).getUTCDate() : 30;
+  const monthStart = Math.floor(Date.UTC(y || 2000, (m || 1) - 1, 1) / DAY_MS);
+  const monthEnd = monthStart + daysInMonth;
+  const gaps = (options.gaps || []).filter(
+    (g) => g.student_id === student.id && !g.deleted_at
+  );
+  const calc = studentFeeForMonth(
+    student,
+    ym,
+    options.batches || [],
+    options.batchChanges || []
+  );
+  const baseDue =
+    options.rawDue != null ? Math.max(0, Number(options.rawDue || 0)) : calc.due;
+
+  const admissionDate = isISODate(student.admission_date)
+    ? student.admission_date.slice(0, 10)
+    : null;
+  const openGap = gaps.find((g) => !g.to_date);
+  const leftDate = !student.active
+    ? isISODate(student.left_date)
+      ? student.left_date.slice(0, 10)
+      : openGap
+        ? openGap.from_date.slice(0, 10)
+        : null
+    : null;
+  const unknownLeft = !student.active && !leftDate;
+
+  const admDay = admissionDate ? dayNumber(admissionDate) : null;
+  const leftDay = leftDate ? dayNumber(leftDate) : null;
+  const from = admDay !== null && admDay > monthStart ? admDay : monthStart;
+  const to = leftDay !== null && leftDay < monthEnd ? leftDay : monthEnd;
+  const enrolledDays = unknownLeft
+    ? 0
+    : Math.max(0, Math.min(daysInMonth, to - from));
+
+  // Gap ke din sirf enrolled samay ke andar, dohra din ek baar.
+  const gapDaySet = new Set<number>();
+  const modes = new Set<GapFeeMode>();
+  if (enrolledDays > 0) {
+    for (const g of gaps) {
+      const gFrom = dayNumber(g.from_date);
+      if (gFrom === null) continue;
+      const gTo = g.to_date ? dayNumber(g.to_date) : null;
+      const start = Math.max(gFrom, from);
+      const stop = Math.min(gTo === null ? to : gTo, to);
+      if (stop <= start) continue;
+      for (let d = start; d < stop; d++) gapDaySet.add(d);
+      modes.add(g.fee_mode || "days");
+    }
+  }
+  const gapDays = Math.min(gapDaySet.size, enrolledDays);
+  const fullGap = enrolledDays > 0 && gapDays >= enrolledDays;
+  const mode: GapFeeMode | null =
+    gapDays === 0 || fullGap
+      ? null
+      : modes.has("waived")
+        ? "waived"
+        : modes.has("days")
+          ? "days"
+          : "full";
+  const chargeableDays = fullGap
+    ? 0
+    : mode === "waived"
+      ? 0
+      : mode === "full"
+        ? enrolledDays
+        : enrolledDays - gapDays;
+  const factor = daysInMonth ? chargeableDays / daysInMonth : 0;
+  return {
+    due: Math.round(baseDue * factor),
+    baseDue,
+    base: calc.base,
+    discount: calc.discount,
+    batchId: calc.batchId,
+    ownFee: calc.ownFee,
+    factor,
+    daysInMonth,
+    enrolledDays,
+    gapDays,
+    chargeableDays,
+    present: enrolledDays > 0,
+    joinedMid: admDay !== null && admDay > monthStart && admDay < monthEnd,
+    leftMid: leftDay !== null && leftDay > monthStart && leftDay < monthEnd,
+    beforeAdmission: admDay !== null && admDay >= monthEnd,
+    afterLeft: leftDay !== null && leftDay <= monthStart,
+    unknownLeft,
+    fullGap,
+    mode,
+    admissionDate,
+    leftDate,
+  };
+};
+
+/**
+ * Vilamb shulk (₹100): mahina beet gaya ho ya is mahine 7 taareekh
+ * beet gayi ho aur bakaya bacha ho. Gap/maaf mahina (fees 0),
+ * 7 ke baad pravesh, ya pehle se darj vilamb shulk par nahi lagega;
+ * darj ho to jama rakam se ghata hua bacha hua hissa lagega.
+ */
+export const lateFeeForDue = (input: {
+  month: string;
+  today: string;
+  due: number;
+  previousBalance?: number;
+  paid?: number;
+  recordedLate?: number;
+  admittedAfterSeventh?: boolean;
+}): number => {
+  const ym = (input.month || "").slice(0, 7);
+  const paid = Number(input.paid || 0);
+  const totalDue = Number(input.due || 0) + Math.max(0, Number(input.previousBalance || 0));
+  const recorded = Math.max(0, Number(input.recordedLate || 0));
+  if (recorded > 0) {
+    return Math.max(0, recorded - Math.max(0, paid - totalDue));
+  }
+  const thisMonth = (input.today || "").slice(0, 7);
+  const day = Number((input.today || "").slice(8, 10) || 0);
+  const pastDue = ym < thisMonth || (ym === thisMonth && day > 7);
+  if (!pastDue || input.due <= 0 || input.admittedAfterSeventh) return 0;
+  return paid < totalDue ? 100 : 0;
+};
+
+export interface LedgerRow {
+  month: string;
+  /** Us mahine ki dey rakam (entry ho to entry se, na ho to din-hisab fees). */
+  expected: number;
+  paid: number;
+  /** Mahine ke ant me kul bakaya (negative = aage ka credit). */
+  balanceAfter: number;
+  hasEntry: boolean;
+}
+
+export interface PreviousBalanceResult {
+  /** Kul bakaya; negative ho to aage ke mahine me ghatega (credit). */
+  balance: number;
+  rows: LedgerRow[];
+  startMonth: string | null;
+}
+
+/**
+ * Purana bakaya mahina-dar-mahina khata (manage previousBalance):
+ * pravesh mahine se (system me fees entry usse baad shuru hui ho to
+ * system-start mahine se — usse pehle ka andaza nahi), har mahina:
+ * entry ho to uski apni dey rakam (amount_due me se juda purana
+ * bakaya ghata kar, gap/left din-hisab se seemit, agrim chhoot
+ * ghata kar), entry na ho to din-hisab wali fees. Zyada jama
+ * (credit) aage ke mahino me ghatta hai.
+ * payments me sabhi विद्यार्थियों ki entry ho sakti hain (system
+ * start wahi se nikalta hai); deleted chhod di jati hain.
+ */
+export const previousBalanceLedger = (
+  student: Student,
+  beforeMonth: string,
+  payments: FeePayment[],
+  options: FeeDueOptions & { systemStartMonth?: string | null } = {}
+): PreviousBalanceResult => {
+  const ym = (beforeMonth || "").slice(0, 7);
+  const all = (payments || []).filter((p) => !p.deleted_at && p.month);
+  const prior = all.filter(
+    (p) => p.student_id === student.id && (p.month || "").slice(0, 7) < ym
+  );
+  let startMonth: string | null = prior.length
+    ? prior.map((p) => (p.month || "").slice(0, 7)).sort()[0]
+    : null;
+  if (isISODate(student.admission_date)) {
+    const admMonth = student.admission_date.slice(0, 7);
+    if (!startMonth || admMonth < startMonth) startMonth = admMonth;
+  }
+  const systemStart =
+    options.systemStartMonth ||
+    (all.length
+      ? all.map((p) => (p.month || "").slice(0, 7)).sort()[0]
+      : null);
+  if (!startMonth) startMonth = systemStart;
+  // System me entry baad me shuru hui ho to usse pehle ke mahino ka
+  // andaza nahi lagega (import hue विद्यार्थी par bada bakaya nahi).
+  if (startMonth && systemStart && startMonth < systemStart) {
+    startMonth = systemStart;
+  }
+  if (!startMonth || startMonth >= ym) {
+    return { balance: 0, rows: [], startMonth: startMonth || null };
+  }
+  const rows: LedgerRow[] = [];
+  let balance = 0;
+  for (let i = 0, mth = startMonth; i < 240 && mth < ym; i++, mth = addMonthsYM(mth, 1)) {
+    const monthRows = prior.filter((p) => (p.month || "").slice(0, 7) === mth);
+    let expected: number;
+    let paid = 0;
+    if (monthRows.length) {
+      let ownDue = Math.max(
+        0,
+        ...monthRows.map(
+          (p) => Number(p.amount_due || 0) - Number(p.previous_balance || 0)
+        )
+      );
+      const info = feeDueForMonth(student, mth, options);
+      if (info.factor < 1) {
+        const extra = Math.max(0, ...monthRows.map((p) => paymentExtraOf(p)));
+        ownDue = Math.min(ownDue, info.due + extra);
+      }
+      const advDisc = Math.max(
+        0,
+        ...monthRows.map((p) => Number(p.advance_discount || 0))
+      );
+      expected = Math.max(0, ownDue - advDisc);
+      paid = monthRows.reduce((sum, p) => sum + Number(p.amount_paid || 0), 0);
+    } else {
+      expected = feeDueForMonth(student, mth, options).due;
+    }
+    balance += expected - paid;
+    rows.push({
+      month: mth,
+      expected,
+      paid,
+      balanceAfter: balance,
+      hasEntry: monthRows.length > 0,
+    });
+  }
+  return { balance, rows, startMonth };
+};
+
+/** Saare batch-change ek saath; table na bani ho to khali suchi. */
+export const loadAllBatchChanges = async (): Promise<StudentBatchChange[]> => {
+  const { data, error } = await sb
+    .from("student_batch_changes")
+    .select("*")
+    .is("deleted_at", null)
+    .order("change_date", { ascending: true })
+    .limit(5000);
+  if (error) {
+    if (!isMissingTable(error)) {
+      console.warn("student_batch_changes load nahi hue:", error.message);
+    }
+    return [];
+  }
+  return (data as StudentBatchChange[]) || [];
 };

@@ -11,6 +11,8 @@ import {
   Search,
   Save,
   X,
+  Pencil,
+  FileText,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -39,6 +41,8 @@ import {
   ExamSheetsPanel,
   ResultSmsButtons,
 } from "../components/port/AcademicsExtras";
+import { MeritListSheet, ResultCardSheet } from "../components/Documents";
+import { logActivity } from "../lib/activity";
 
 /* ------------------------------------------------------------------ */
 /* Types & helpers                                                     */
@@ -224,6 +228,15 @@ const STR = {
     errSaveSlot: "Could not add slot",
     loadFailed: "Could not load tests. The test tables may not be set up yet.",
     retry: "Retry",
+    editTest: "Edit Test",
+    testUpdated: "Test updated. Entered marks are unchanged.",
+    editWarn:
+      "Marks already entered will stay as they are. If you rename a subject, its old marks will not show under the new name — please re-enter them if needed.",
+    editSlot: "Edit Slot",
+    slotUpdated: "Class slot updated",
+    slotNote: "Note (room / special point)",
+    meritDoc: "Merit List Document",
+    resultCard: "Result Card",
   },
   hi: {
     testsTab: "परीक्षा और परिणाम",
@@ -324,6 +337,15 @@ const STR = {
     errSaveSlot: "समय जोड़ा नहीं जा सका",
     loadFailed: "परीक्षाएँ लोड नहीं हो सकीं। संभव है परीक्षा की तालिकाएँ अभी बनी न हों।",
     retry: "पुनः प्रयास करें",
+    editTest: "परीक्षा बदलिए",
+    testUpdated: "परीक्षा बदल दी गई है। भरे गए अंक जैसे थे वैसे ही हैं।",
+    editWarn:
+      "पहले से भरे गए अंक वैसे ही रहेंगे। विषय का नाम बदलने पर पुराने अंक नए नाम के नीचे नहीं दिखेंगे — ज़रूरत हो तो अंक फिर से भरिए।",
+    editSlot: "समय बदलिए",
+    slotUpdated: "कक्षा का समय बदल दिया गया है",
+    slotNote: "टिप्पणी (कमरा / ख़ास बात)",
+    meritDoc: "मेधा सूची दस्तावेज़",
+    resultCard: "परिणाम पत्र",
   },
 } as const;
 
@@ -332,7 +354,7 @@ const STR = {
 /* ------------------------------------------------------------------ */
 
 export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
-  const { batches, students, teachers, profile, isManager, myBatchIds, loadingCore } =
+  const { batches, students, teachers, profile, isManager, myBatchIds, loadingCore, logoSrc } =
     useAppData();
   const { lang } = useI18n();
   const hi = lang === "hi";
@@ -354,6 +376,7 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
   const [marksLoading, setMarksLoading] = useState(false);
 
   const [testForm, setTestForm] = useState<{
+    id?: string;
     title: string;
     batch_id: string;
     test_date: string;
@@ -369,6 +392,15 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
   const [entrySearch, setEntrySearch] = useState("");
   const [entryErrors, setEntryErrors] = useState<string[]>([]);
   const [savingMarks, setSavingMarks] = useState(false);
+  const [meritDocOpen, setMeritDocOpen] = useState(false);
+  const [resultCard, setResultCard] = useState<{
+    student: Student;
+    rank: number | null;
+    total: number;
+    pct: number;
+    absent: boolean;
+    marks: Record<string, number> | null;
+  } | null>(null);
 
   /** Manager: all batches. Teacher/staff: only ticked batches (myBatchIds). */
   const visibleBatches = useMemo(
@@ -570,8 +602,29 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
     });
   };
 
+  const openEditTest = (test: TestItem) => {
+    setFormError(null);
+    setTestForm({
+      id: test.id,
+      title: test.title,
+      batch_id: test.batch_id,
+      test_date: test.test_date,
+      note: test.note || "",
+      subjects: testSubjects(test).map((x) => ({
+        name: x.name,
+        max: String(x.max),
+      })),
+    });
+  };
+
   const onTestBatchChange = (batchId: string) => {
     if (!testForm) return;
+    // Badalte samay vishay jaise hain vaise rahenge — batch badalne
+    // par purane vishay/ank nahi udenge.
+    if (testForm.id) {
+      setTestForm({ ...testForm, batch_id: batchId });
+      return;
+    }
     const prefill = batchSubjectRows(batches.find((b) => b.id === batchId));
     setTestForm({
       ...testForm,
@@ -605,6 +658,41 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
     setFormError(null);
     setSaving(true);
     try {
+      if (testForm.id) {
+        const before = tests.find((x) => x.id === testForm.id);
+        const { error } = await sb
+          .from("tests")
+          .update({
+            title,
+            batch_id: testForm.batch_id,
+            test_date: testForm.test_date || todayISO(),
+            note: testForm.note.trim() || null,
+            subjects,
+          })
+          .eq("id", testForm.id);
+        if (error) throw error;
+        await logActivity({
+          actor: profile,
+          action: "update",
+          tableName: "tests",
+          recordId: testForm.id,
+          description: `Test updated: ${title}`,
+          beforeData: before
+            ? {
+                title: before.title,
+                batch_id: before.batch_id,
+                test_date: before.test_date,
+                note: before.note ?? null,
+                subjects: before.subjects ?? null,
+              }
+            : null,
+          afterData: { title, batch_id: testForm.batch_id, subjects },
+        });
+        toast(L.testUpdated, { tone: "success" });
+        setTestForm(null);
+        await load();
+        return;
+      }
       const { data, error } = await sb
         .from("tests")
         .insert({
@@ -639,7 +727,23 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
       toast(error.message, { tone: "error" });
       return;
     }
-    toast(L.testDeleted);
+    toast(L.testDeleted, {
+      undoLabel: hi ? "वापस लीजिए" : "Undo",
+      onUndo: async () => {
+        const { error: undoError } = await sb
+          .from("tests")
+          .update({ deleted_at: null })
+          .eq("id", test.id);
+        if (undoError) {
+          toast(undoError.message, { tone: "error" });
+          return;
+        }
+        toast(hi ? "परीक्षा वापस आ गई है।" : "Test restored.", {
+          tone: "success",
+        });
+        await load();
+      },
+    });
     setSelectedTestId(null);
     await load();
   };
@@ -845,17 +949,48 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
     }
     setSaving(true);
     try {
-      const { error } = await sb.from("timetable").insert({
+      const payload = {
         batch_id: newSlot.batch_id,
         day_of_week: Number(newSlot.day_of_week ?? 1),
         start_time: newSlot.start_time || "08:00",
         end_time: newSlot.end_time || "09:00",
         subject: String(newSlot.subject).trim(),
         teacher_id: newSlot.teacher_id || null,
+        note: (newSlot.note || "").trim() || null,
         active: true,
-      });
-      if (error) throw error;
-      toast(L.slotAdded, { tone: "success" });
+      };
+      if (newSlot.id) {
+        const before = slots.find((x) => x.id === newSlot.id);
+        const { error } = await sb
+          .from("timetable")
+          .update(payload)
+          .eq("id", newSlot.id);
+        if (error) throw error;
+        await logActivity({
+          actor: profile,
+          action: "update",
+          tableName: "timetable",
+          recordId: newSlot.id,
+          description: `Timetable slot updated: ${payload.subject}`,
+          beforeData: before
+            ? {
+                batch_id: before.batch_id,
+                day_of_week: before.day_of_week,
+                start_time: before.start_time,
+                end_time: before.end_time,
+                subject: before.subject,
+                teacher_id: before.teacher_id ?? null,
+                note: before.note ?? null,
+              }
+            : null,
+          afterData: payload,
+        });
+        toast(L.slotUpdated, { tone: "success" });
+      } else {
+        const { error } = await sb.from("timetable").insert(payload);
+        if (error) throw error;
+        toast(L.slotAdded, { tone: "success" });
+      }
       setNewSlot(null);
       await load();
     } catch (err) {
@@ -881,7 +1016,23 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
       toast(error.message, { tone: "error" });
       return;
     }
-    toast(L.slotRemoved);
+    toast(L.slotRemoved, {
+      undoLabel: hi ? "वापस लीजिए" : "Undo",
+      onUndo: async () => {
+        const { error: undoError } = await sb
+          .from("timetable")
+          .update({ deleted_at: null })
+          .eq("id", id);
+        if (undoError) {
+          toast(undoError.message, { tone: "error" });
+          return;
+        }
+        toast(hi ? "समय वापस आ गया है।" : "Slot restored.", {
+          tone: "success",
+        });
+        await load();
+      },
+    });
     await load();
   };
 
@@ -927,6 +1078,16 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
               <Save size={14} /> {L.enterMarks}
             </Button>
           )}
+          {canManage && (
+            <Button variant="secondary" size="sm" onClick={() => openEditTest(selectedTest)}>
+              <Pencil size={14} /> {L.editTest}
+            </Button>
+          )}
+          {hasMarks && result.ranked.length > 0 && (
+            <Button variant="secondary" size="sm" onClick={() => setMeritDocOpen(true)}>
+              <FileText size={14} /> {L.meritDoc}
+            </Button>
+          )}
           <Button variant="secondary" size="sm" onClick={() => window.print()}>
             <Printer size={14} /> {L.print}
           </Button>
@@ -938,7 +1099,7 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
               testId={selectedTest.id}
               testTitle={selectedTest.title}
               batchId={selectedTest.batch_id}
-              merit={result.merit.map((r) => ({
+              merit={result.ranked.map((r) => ({
                 student: r.student,
                 rank: r.rank,
                 total: Number(r.mark.total),
@@ -1102,7 +1263,8 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
                         </th>
                       ))}
                       <th className="py-2 px-3 text-right">{L.total}</th>
-                      <th className="py-2 pl-3 text-right">{L.percentage}</th>
+                      <th className="py-2 px-3 text-right">{L.percentage}</th>
+                      <th className="py-2 pl-3 text-right no-print">{L.resultCard}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-[#1A2940]">
@@ -1125,8 +1287,26 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
                         <td className="py-2.5 px-3 text-right font-semibold tabular-nums">
                           {fmtNum(Number(r.mark.total))}
                         </td>
-                        <td className="py-2.5 pl-3 text-right tabular-nums">
+                        <td className="py-2.5 px-3 text-right tabular-nums">
                           {fmtNum(Number(r.mark.percentage))}%
+                        </td>
+                        <td className="py-2.5 pl-3 text-right no-print">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              setResultCard({
+                                student: r.student,
+                                rank: r.rank,
+                                total: Number(r.mark.total),
+                                pct: Number(r.mark.percentage),
+                                absent: false,
+                                marks: r.mark.marks || null,
+                              })
+                            }
+                          >
+                            <FileText size={13} /> {L.resultCard}
+                          </Button>
                         </td>
                       </tr>
                     ))}
@@ -1137,8 +1317,26 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
                         {result.subjects.map((s) => (
                           <td key={s.name} className="py-2.5 px-3 text-right">—</td>
                         ))}
-                        <td className="py-2.5 px-3 text-right" colSpan={2}>
+                        <td className="py-2.5 px-3 text-right">
                           <StatusText tone="danger">{L.absent}</StatusText>
+                        </td>
+                        <td className="py-2.5 pl-3 text-right no-print">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              setResultCard({
+                                student: r.student,
+                                rank: null,
+                                total: 0,
+                                pct: 0,
+                                absent: true,
+                                marks: null,
+                              })
+                            }
+                          >
+                            <FileText size={13} /> {L.resultCard}
+                          </Button>
                         </td>
                       </tr>
                     ))}
@@ -1149,9 +1347,10 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
                         {result.subjects.map((s) => (
                           <td key={s.name} className="py-2.5 px-3 text-right">—</td>
                         ))}
-                        <td className="py-2.5 px-3 text-right" colSpan={2}>
+                        <td className="py-2.5 px-3 text-right">
                           <StatusText tone="warning">{L.pending}</StatusText>
                         </td>
+                        <td className="py-2.5 pl-3" />
                       </tr>
                     ))}
                   </tbody>
@@ -1266,10 +1465,14 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
                   const maxTotal = subjects.reduce((sum, s) => sum + s.max, 0);
                   const summary = marksSummary[tItem.id];
                   return (
-                    <button
+                    <div
                       key={tItem.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => setSelectedTestId(tItem.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") setSelectedTestId(tItem.id);
+                      }}
                       className="w-full py-3 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 rounded-lg px-2 -mx-2 transition-colors"
                     >
                       <div className="min-w-0">
@@ -1291,10 +1494,24 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
                           )}
                         </div>
                       </div>
-                      <span className="text-xs font-medium text-navy-700 dark:text-gold-400 shrink-0">
-                        {L.viewResult}
+                      <span className="flex items-center gap-1 shrink-0">
+                        {canManageBatch(tItem.batch_id) && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditTest(tItem);
+                            }}
+                          >
+                            <Pencil size={13} /> {L.editTest}
+                          </Button>
+                        )}
+                        <span className="text-xs font-medium text-navy-700 dark:text-gold-400">
+                          {L.viewResult}
+                        </span>
                       </span>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -1321,6 +1538,7 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
                     <th className="py-2 px-3">{L.subject}</th>
                     <th className="py-2 px-3">{L.batch}</th>
                     <th className="py-2 px-3">{L.faculty}</th>
+                    <th className="py-2 px-3">{L.slotNote}</th>
                     {isManager && <th className="py-2 pl-3 text-right">{L.action}</th>}
                   </tr>
                 </thead>
@@ -1338,8 +1556,32 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
                       <td className="py-2.5 px-3 text-xs text-slate-500">
                         {teachers.find((t) => t.id === s.teacher_id)?.name || "—"}
                       </td>
+                      <td className="py-2.5 px-3 text-xs text-slate-500">{s.note || "—"}</td>
                       {isManager && (
-                        <td className="py-2.5 pl-3 text-right">
+                        <td className="py-2.5 pl-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewSlot({
+                                id: s.id,
+                                batch_id: s.batch_id,
+                                day_of_week:
+                                  typeof s.day_of_week === "number"
+                                    ? s.day_of_week
+                                    : DAY_NAMES_EN.indexOf(String(s.day_of_week)),
+                                start_time: String(s.start_time || "08:00").slice(0, 5),
+                                end_time: String(s.end_time || "09:00").slice(0, 5),
+                                subject: s.subject,
+                                teacher_id: s.teacher_id || "",
+                                note: s.note || "",
+                              })
+                            }
+                            className="p-1.5 text-slate-600 dark:text-slate-300 cursor-pointer"
+                            aria-label={L.editSlot}
+                            title={L.editSlot}
+                          >
+                            <Pencil size={14} />
+                          </button>
                           <button
                             type="button"
                             onClick={() => deleteSlot(s.id)}
@@ -1363,7 +1605,7 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
       <Sheet
         open={!!testForm}
         onClose={() => setTestForm(null)}
-        title={L.createTitle}
+        title={testForm?.id ? L.editTest : L.createTitle}
         size="md"
         footer={
           <>
@@ -1379,6 +1621,11 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
         {testForm && (
           <form id="test-form" onSubmit={saveTest} className="space-y-3.5">
             {formError && <ErrorBanner message={formError} />}
+            {testForm.id && (marksSummary[testForm.id]?.entered || 0) > 0 && (
+              <p className="text-xs rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200 px-3 py-2">
+                {L.editWarn}
+              </p>
+            )}
             <Field label={L.testTitle} required>
               <Input
                 required
@@ -1663,11 +1910,46 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
         )}
       </Sheet>
 
+      {meritDocOpen && selectedTest && result && (
+        <MeritListSheet
+          testId={selectedTest.id}
+          testTitle={selectedTest.title}
+          testDate={selectedTest.test_date}
+          batchName={batchNameOf(selectedTest.batch_id)}
+          maxTotal={result.maxTotal}
+          rows={result.ranked.map((r) => ({
+            student: r.student,
+            rank: r.rank,
+            total: Number(r.mark.total),
+            pct: Number(r.mark.percentage),
+          }))}
+          absent={result.absentRows.map((r) => r.student)}
+          logoSrc={logoSrc}
+          onClose={() => setMeritDocOpen(false)}
+        />
+      )}
+      {resultCard && selectedTest && result && (
+        <ResultCardSheet
+          student={resultCard.student}
+          batchName={batchNameOf(selectedTest.batch_id)}
+          testTitle={selectedTest.title}
+          testDate={selectedTest.test_date}
+          subjects={result.subjects}
+          marks={resultCard.marks}
+          total={resultCard.total}
+          pct={resultCard.pct}
+          rank={resultCard.rank}
+          absent={resultCard.absent}
+          logoSrc={logoSrc}
+          onClose={() => setResultCard(null)}
+        />
+      )}
+
       {/* ---------- Timetable slot sheet (existing) ---------- */}
       <Sheet
         open={!!newSlot}
         onClose={() => setNewSlot(null)}
-        title={L.addSlotTitle}
+        title={newSlot?.id ? L.editSlot : L.addSlotTitle}
         size="sm"
         footer={
           <>
@@ -1737,6 +2019,13 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
                     </option>
                   ))}
               </Select>
+            </Field>
+            <Field label={L.slotNote}>
+              <Input
+                value={newSlot.note || ""}
+                placeholder={hi ? "जैसे — कमरा 2" : "e.g. Room 2"}
+                onChange={(e) => setNewSlot({ ...newSlot, note: e.target.value })}
+              />
             </Field>
           </form>
         )}

@@ -34,6 +34,9 @@ export interface Student {
   mobile?: string | null;
   father_mobile?: string | null;
   mother_mobile?: string | null;
+  father_occupation?: string | null;
+  mother_occupation?: string | null;
+  portal_email?: string | null;
   class_name?: string | null;
   batch_id?: string | null;
   admission_no?: string | null;

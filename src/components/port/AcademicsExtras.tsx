@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { CalendarRange, Plus, Printer, Send, Trash2 } from "lucide-react";
+import { CalendarRange, FileText, Pencil, Plus, Send, Trash2 } from "lucide-react";
 import { sb } from "../../lib/supabase";
 import { useAppData } from "../../lib/appContext";
 import { useI18n } from "../../lib/i18n";
@@ -8,6 +8,10 @@ import { formatDate, todayISO } from "../../lib/utils";
 import type { Batch, Student } from "../../lib/types";
 import { TimeSelect } from "../TimeSelect";
 import { renderSmsTemplate, smsFirstName, smsMobile } from "../../lib/templates";
+import {
+  AdmitBatchSheet,
+  ExamDateSheetDocSheet,
+} from "../Documents";
 import {
   Button,
   Card,
@@ -59,11 +63,54 @@ const normRows = (raw: unknown): SheetRow[] =>
 const mobileOf = (s: Student): string =>
   smsMobile(s.father_mobile || s.mother_mobile || s.mobile);
 
+/** Batch ke vishay (jsonb / string / string[]) se naam nikaalna. */
+const batchSubjectNames = (batch?: Batch): string[] => {
+  let v: unknown = batch?.subjects;
+  if (typeof v === "string") {
+    const txt = v;
+    try {
+      v = JSON.parse(txt);
+    } catch {
+      v = txt.split(",").map((x) => x.trim()).filter(Boolean);
+    }
+  }
+  if (!Array.isArray(v)) return [];
+  return v
+    .map((x) =>
+      typeof x === "string"
+        ? x.trim()
+        : String((x as { name?: unknown })?.name || "").trim()
+    )
+    .filter(Boolean);
+};
+
+/**
+ * Batch badalne par vishay pehle se bharna. Jo taarikh/sam ay
+ * pehle se bhara hai woh vishay ke naam se, na mile to kram se,
+ * bacha rehta hai.
+ */
+const prefillRows = (batch: Batch | undefined, existing: SheetRow[]): SheetRow[] => {
+  const names = batchSubjectNames(batch);
+  if (names.length === 0) return existing;
+  return names.map((name, i) => {
+    const byName = existing.find(
+      (r) => r.subject.trim().toLowerCase() === name.toLowerCase()
+    );
+    const prev = byName || existing[i];
+    return {
+      subject: name,
+      date: prev?.date || todayISO(),
+      start_time: prev?.start_time || "10:00",
+      end_time: prev?.end_time || "",
+    };
+  });
+};
+
 export const ExamSheetsPanel: React.FC<{
   batches: Batch[];
   canManageBatch: (batchId?: string | null) => boolean;
 }> = ({ batches, canManageBatch }) => {
-  const { profile } = useAppData();
+  const { profile, students, logoSrc } = useAppData();
   const { lang, tx } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
@@ -71,12 +118,15 @@ export const ExamSheetsPanel: React.FC<{
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
   const [form, setForm] = useState<{
+    id?: string;
     batch_id: string;
     title: string;
     note: string;
     rows: SheetRow[];
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [docSheet, setDocSheet] = useState<ExamSheet | null>(null);
+  const [admitSheet, setAdmitSheet] = useState<ExamSheet | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -134,23 +184,61 @@ export const ExamSheetsPanel: React.FC<{
     }
     setSaving(true);
     try {
-      const { error } = await sb.from("exam_sheets").insert({
-        batch_id: form.batch_id,
-        title: form.title.trim(),
-        rows,
-        note: form.note.trim() || null,
-        created_by: profile?.id || null,
-      });
-      if (error) throw error;
-      await logActivity({
-        actor: profile,
-        action: "create",
-        tableName: "exam_sheets",
-        description: `Exam date sheet: ${form.title.trim()}`,
-      });
-      toast(tx("Exam date sheet saved.", "परीक्षा तिथि-पत्रक सहेज दी गई है।"), {
-        tone: "success",
-      });
+      if (form.id) {
+        const before = sheets.find((x) => x.id === form.id);
+        const { error } = await sb
+          .from("exam_sheets")
+          .update({
+            batch_id: form.batch_id,
+            title: form.title.trim(),
+            rows,
+            note: form.note.trim() || null,
+          })
+          .eq("id", form.id);
+        if (error) throw error;
+        await logActivity({
+          actor: profile,
+          action: "update",
+          tableName: "exam_sheets",
+          recordId: form.id,
+          description: `Exam date sheet updated: ${form.title.trim()}`,
+          beforeData: before
+            ? {
+                batch_id: before.batch_id,
+                title: before.title,
+                rows: before.rows,
+                note: before.note ?? null,
+              }
+            : null,
+          afterData: {
+            batch_id: form.batch_id,
+            title: form.title.trim(),
+            rows,
+            note: form.note.trim() || null,
+          },
+        });
+        toast(tx("Exam date sheet updated.", "परीक्षा तिथि-पत्रक बदल दी गई है।"), {
+          tone: "success",
+        });
+      } else {
+        const { error } = await sb.from("exam_sheets").insert({
+          batch_id: form.batch_id,
+          title: form.title.trim(),
+          rows,
+          note: form.note.trim() || null,
+          created_by: profile?.id || null,
+        });
+        if (error) throw error;
+        await logActivity({
+          actor: profile,
+          action: "create",
+          tableName: "exam_sheets",
+          description: `Exam date sheet: ${form.title.trim()}`,
+        });
+        toast(tx("Exam date sheet saved.", "परीक्षा तिथि-पत्रक सहेज दी गई है।"), {
+          tone: "success",
+        });
+      }
       setForm(null);
       await load();
     } catch (err) {
@@ -178,6 +266,18 @@ export const ExamSheetsPanel: React.FC<{
     if (error) return toast(error.message, { tone: "error" });
     toast(tx("Date sheet deleted.", "तिथि-पत्रक हटा दी गई है।"), {
       tone: "success",
+      undoLabel: tx("Undo", "वापस लीजिए"),
+      onUndo: async () => {
+        const { error: undoError } = await sb
+          .from("exam_sheets")
+          .update({ deleted_at: null })
+          .eq("id", sheet.id);
+        if (undoError) return toast(undoError.message, { tone: "error" });
+        toast(tx("Date sheet restored.", "तिथि-पत्रक वापस आ गई है।"), {
+          tone: "success",
+        });
+        await load();
+      },
     });
     await load();
   };
@@ -207,9 +307,9 @@ export const ExamSheetsPanel: React.FC<{
                   batch_id: batches[0].id,
                   title: "",
                   note: "",
-                  rows: [
+                  rows: prefillRows(batches[0], [
                     { subject: "", date: todayISO(), start_time: "10:00", end_time: "" },
-                  ],
+                  ]),
                 })
               }
             >
@@ -249,10 +349,39 @@ export const ExamSheetsPanel: React.FC<{
                     {sh.note ? ` · ${sh.note}` : ""}
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0 no-print">
-                  <Button size="sm" variant="secondary" onClick={() => window.print()}>
-                    <Printer size={13} /> {tx("Print", "छापिए")}
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0 no-print">
+                  <Button size="sm" variant="secondary" onClick={() => setDocSheet(sh)}>
+                    <FileText size={13} /> {tx("Document / Send", "दस्तावेज़ / भेजिए")}
                   </Button>
+                  <Button size="sm" variant="secondary" onClick={() => setAdmitSheet(sh)}>
+                    <FileText size={13} /> {tx("Admit Cards", "प्रवेश-पत्र")}
+                  </Button>
+                  {canManageBatch(sh.batch_id) && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        setForm({
+                          id: sh.id,
+                          batch_id: sh.batch_id,
+                          title: sh.title,
+                          note: sh.note || "",
+                          rows: sh.rows.length
+                            ? sh.rows.map((r) => ({ ...r }))
+                            : [
+                                {
+                                  subject: "",
+                                  date: todayISO(),
+                                  start_time: "10:00",
+                                  end_time: "",
+                                },
+                              ],
+                        })
+                      }
+                    >
+                      <Pencil size={13} /> {tx("Edit", "बदलिए")}
+                    </Button>
+                  )}
                   {canManageBatch(sh.batch_id) && (
                     <Button
                       size="sm"
@@ -288,7 +417,11 @@ export const ExamSheetsPanel: React.FC<{
       <Sheet
         open={!!form}
         onClose={() => setForm(null)}
-        title={tx("Create Exam Date Sheet", "परीक्षा तिथि-पत्रक बनाइए")}
+        title={
+          form?.id
+            ? tx("Edit Exam Date Sheet", "परीक्षा तिथि-पत्रक बदलिए")
+            : tx("Create Exam Date Sheet", "परीक्षा तिथि-पत्रक बनाइए")
+        }
         size="md"
         footer={
           <>
@@ -307,7 +440,20 @@ export const ExamSheetsPanel: React.FC<{
               <Select
                 required
                 value={form.batch_id}
-                onChange={(e) => setForm({ ...form, batch_id: e.target.value })}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    batch_id: e.target.value,
+                    // Nayi tithi-patrak me batch ke vishay pehle se
+                    // bhar jayenge; badalte samay bhare vishay rahenge.
+                    rows: form.id
+                      ? form.rows
+                      : prefillRows(
+                          batches.find((b) => b.id === e.target.value),
+                          form.rows
+                        ),
+                  })
+                }
               >
                 {batches.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -436,6 +582,33 @@ export const ExamSheetsPanel: React.FC<{
           </form>
         )}
       </Sheet>
+
+      {docSheet && (
+        <ExamDateSheetDocSheet
+          sheet={{
+            id: docSheet.id,
+            title: docSheet.title,
+            rows: docSheet.rows,
+            note: docSheet.note,
+          }}
+          batchName={batches.find((b) => b.id === docSheet.batch_id)?.name || ""}
+          students={students.filter((st) => st.batch_id === docSheet.batch_id)}
+          logoSrc={logoSrc}
+          onClose={() => setDocSheet(null)}
+        />
+      )}
+      {admitSheet && (
+        <AdmitBatchSheet
+          sourceId={admitSheet.id}
+          examTitle={admitSheet.title}
+          rows={admitSheet.rows}
+          note={admitSheet.note}
+          batchName={batches.find((b) => b.id === admitSheet.batch_id)?.name || ""}
+          students={students.filter((st) => st.batch_id === admitSheet.batch_id)}
+          logoSrc={logoSrc}
+          onClose={() => setAdmitSheet(null)}
+        />
+      )}
     </Card>
   );
 };
@@ -460,6 +633,7 @@ export const ResultSmsButtons: React.FC<{
   const { tx } = useI18n();
   const { toast } = useToast();
   const [busy, setBusy] = useState<"merit" | "admit" | null>(null);
+  void batchId;
 
   const queue = async (
     kind: "merit_list" | "admit_card",
@@ -517,11 +691,11 @@ export const ResultSmsButtons: React.FC<{
             name: smsFirstName(r.student.name),
             naam: r.student.name,
             marks: r.total,
-            percent: r.pct,
+            percent: Math.round(r.pct),
             rank: r.rank,
             test: testTitle,
           }),
-          dedupe_key: `merit:${testId}:${r.student.id}`,
+          dedupe_key: `merit:${testId}:${r.student.id}:${todayISO()}`,
           status: "pending",
           created_by: profile?.id || null,
         };
@@ -544,7 +718,7 @@ export const ResultSmsButtons: React.FC<{
             class_name: s.class_name || "",
             admission_no: s.admission_no || "",
           }),
-          dedupe_key: `admit:${batchId}:${todayISO()}:${s.id}`,
+          dedupe_key: `admit:${testId}:${s.id}:${todayISO()}`,
           status: "pending",
           created_by: profile?.id || null,
         };

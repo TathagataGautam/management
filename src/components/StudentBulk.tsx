@@ -170,9 +170,9 @@ const parseDateCell = (v: string): string | null => {
 const parseGender = (v: string): string | null => {
   const s = v.trim().toLowerCase();
   if (!s) return null;
-  if (["m", "male", "boy", "लड़का", "पुरुष"].includes(s)) return "Male";
-  if (["f", "female", "girl", "लड़की", "महिला"].includes(s)) return "Female";
-  if (["other", "अन्य"].includes(s)) return "Other";
+  if (["m", "male", "boy", "लड़का", "पुरुष"].includes(s)) return "male";
+  if (["f", "female", "girl", "लड़की", "महिला"].includes(s)) return "female";
+  if (["other", "अन्य"].includes(s)) return "other";
   return v.trim();
 };
 
@@ -675,6 +675,9 @@ export const NewSessionSheet: React.FC<{
   const [fromBatchId, setFromBatchId] = useState("");
   const [toBatchId, setToBatchId] = useState("");
   const [moveDate, setMoveDate] = useState(todayISO());
+  const [feeFromMonth, setFeeFromMonth] = useState(todayISO().slice(0, 7));
+  const [feeMonthTouched, setFeeMonthTouched] = useState(false);
+  const [moveReason, setMoveReason] = useState("");
   const [classPlus, setClassPlus] = useState(true);
   const [untickedAlumni, setUntickedAlumni] = useState(false);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
@@ -693,6 +696,9 @@ export const NewSessionSheet: React.FC<{
     setStartDate(`${baseYear}-04-01`);
     setEndDate(`${baseYear + 1}-03-31`);
     setMoveDate(`${baseYear}-04-01`);
+    setFeeFromMonth(`${baseYear}-04`);
+    setFeeMonthTouched(false);
+    setMoveReason("");
     setMakeCurrent(true);
     setClassPlus(true);
     setUntickedAlumni(false);
@@ -831,7 +837,12 @@ export const NewSessionSheet: React.FC<{
     setBusy(true);
     let historyIds: string[] = [];
     try {
-      const feeFromMonth = (moveDate || todayISO()).slice(0, 7);
+      const feeMonth = /^\d{4}-\d{2}$/.test(feeFromMonth)
+        ? feeFromMonth
+        : (moveDate || todayISO()).slice(0, 7);
+      const reasonText =
+        moveReason.trim() ||
+        (hi ? `नया सत्र ${sessionName.trim()}` : `New session ${sessionName.trim()}`);
       if (moving.length) {
         const { data, error } = await sb
           .from("student_batch_changes")
@@ -843,10 +854,8 @@ export const NewSessionSheet: React.FC<{
               from_batch_name: fromBatch.name,
               to_batch_name: toBatch.name,
               change_date: moveDate || todayISO(),
-              fee_from_month: feeFromMonth,
-              reason: hi
-                ? `नया सत्र ${sessionName.trim()}`
-                : `New session ${sessionName.trim()}`,
+              fee_from_month: feeMonth,
+              reason: reasonText,
               created_by: profile?.id || null,
             }))
           )
@@ -978,6 +987,8 @@ export const NewSessionSheet: React.FC<{
                   onChange={(e) => {
                     setStartDate(e.target.value);
                     setMoveDate(e.target.value);
+                    if (!feeMonthTouched && e.target.value)
+                      setFeeFromMonth(e.target.value.slice(0, 7));
                   }}
                 />
               </Field>
@@ -1084,8 +1095,8 @@ export const NewSessionSheet: React.FC<{
               label={hi ? "किस तिथि से नया बैच" : "New Batch From"}
               hint={
                 hi
-                  ? "इस तिथि से उपस्थिति और फीस नए बैच की लगेगी।"
-                  : "Attendance and fees apply to the new batch from this date."
+                  ? "इस तिथि से उपस्थिति नए बैच की लगेगी। फीस का महीना नीचे अलग से चुनिए।"
+                  : "Attendance applies to the new batch from this date. Choose the fee month separately below."
               }
             >
               <Input
@@ -1093,8 +1104,45 @@ export const NewSessionSheet: React.FC<{
                 value={moveDate}
                 onChange={(e) => {
                   setMoveDate(e.target.value);
+                  if (!feeMonthTouched && e.target.value)
+                    setFeeFromMonth(e.target.value.slice(0, 7));
                   setConfirming(false);
                 }}
+              />
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field
+              label={hi ? "नए बैच की फीस किस महीने से" : "New Batch Fee From Month"}
+              hint={
+                hi
+                  ? "इस महीने से नए बैच की फीस लगेगी।"
+                  : "The new batch fee applies from this month."
+              }
+            >
+              <Input
+                type="month"
+                value={feeFromMonth}
+                onChange={(e) => {
+                  setFeeFromMonth(e.target.value);
+                  setFeeMonthTouched(true);
+                  setConfirming(false);
+                }}
+              />
+            </Field>
+            <Field label={hi ? "कारण (चाहें तो)" : "Reason (optional)"}>
+              <Input
+                value={moveReason}
+                onChange={(e) => {
+                  setMoveReason(e.target.value);
+                  setConfirming(false);
+                }}
+                placeholder={
+                  hi
+                    ? "खाली छोड़ने पर नया सत्र लिखा जाएगा"
+                    : "Leave blank to record the new session"
+                }
               />
             </Field>
           </div>
@@ -1227,8 +1275,8 @@ export const NewSessionSheet: React.FC<{
               </p>
               <p>
                 {hi
-                  ? `${moving.length} विद्यार्थी ${fromBatch.name} से ${toBatch.name} में जाएँगे, ${formatDate(moveDate, lang)} से${classPlus ? ", कक्षा एक आगे बढ़ेगी" : ""}। पुरानी उपस्थिति/फीस पुराने बैच में ही रहेगी।`
-                  : `${moving.length} students will move from ${fromBatch.name} to ${toBatch.name} from ${formatDate(moveDate, lang)}${classPlus ? ", with class moved one ahead" : ""}. Past attendance/fees stay with the old batch.`}
+                  ? `${moving.length} विद्यार्थी ${fromBatch.name} से ${toBatch.name} में जाएँगे, ${formatDate(moveDate, lang)} से${classPlus ? ", कक्षा एक आगे बढ़ेगी" : ""}। नए बैच की फीस ${feeFromMonth} से लगेगी${moveReason.trim() ? ` · कारण: ${moveReason.trim()}` : ""}। पुरानी उपस्थिति/फीस पुराने बैच में ही रहेगी।`
+                  : `${moving.length} students will move from ${fromBatch.name} to ${toBatch.name} from ${formatDate(moveDate, lang)}${classPlus ? ", with class moved one ahead" : ""}. The new batch fee applies from ${feeFromMonth}${moveReason.trim() ? ` · Reason: ${moveReason.trim()}` : ""}. Past attendance/fees stay with the old batch.`}
               </p>
               {untickedAlumni && staying.length > 0 && (
                 <p>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Wallet,
   Printer,
@@ -9,6 +9,8 @@ import {
   Users,
   Tags,
   XCircle,
+  Share2,
+  UserPlus,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -28,19 +30,24 @@ import {
   whatsappUrl,
 } from "../lib/utils";
 import type {
-  Batch,
   FeeHead,
   FeePayment,
   Student,
+  StudentBatchChange,
   StudentGap,
 } from "../lib/types";
 import {
-  capOwedForGap,
-  paymentExtraOf,
-  gapFeeForMonth,
-  gapsByStudent,
+  feeDueForMonth,
+  lateFeeForDue,
+  loadAllBatchChanges,
   loadAllGaps,
+  paymentExtraOf,
+  previousBalanceLedger,
 } from "../lib/gapFees";
+import {
+  downloadElementImage,
+  shareElementImage,
+} from "../lib/docImage";
 
 // families table (schema_portal_family_payment.sql)
 interface Family {
@@ -84,15 +91,22 @@ const addMonths = (ym: string, n: number): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 };
 
-const expectedFeeOf = (s: Student, batch?: Batch): number =>
-  Math.max(
-    0,
-    Number(s.fee_amount ?? batch?.monthly_fee ?? batch?.fee_amount ?? 0) -
-      Number(s.discount || 0)
-  );
-
 const mobileOf = (s: Student): string =>
   s.father_mobile || s.mother_mobile || s.mobile || "";
+
+// Band / purane विद्यार्थी ka darja — picker aur suchiyon me saaf dikhe.
+const statusLabel = (s: Student, hi: boolean): string =>
+  s.active
+    ? hi
+      ? "सक्रिय"
+      : "Active"
+    : s.left_reason && /alumni|पूर्व|pass/i.test(s.left_reason)
+      ? hi
+        ? "पूर्व विद्यार्थी"
+        : "Alumni"
+      : hi
+        ? "बंद"
+        : "Inactive";
 
 // Bhugtan ka tareeka, dono bhashaon me (raseed par hamesha Hindi)
 const methodLabel = (method: string, hi: boolean): string => {
@@ -130,7 +144,7 @@ import {
   smsMobile,
   smsMonth,
 } from "../lib/templates";
-import { queueTemplateSms } from "../lib/smsBridge";
+import { autoSmsEnabled, isAndroidApp, queueTemplateSms } from "../lib/smsBridge";
 import {
   FamilyEditButton,
   FeeCollectionReportPanel,
@@ -174,7 +188,25 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const [loading, setLoading] = useState(false);
   // Gap (antaral) record — fees ginati me lagte hain
   const [gaps, setGaps] = useState<StudentGap[]>([]);
-  const gapsMap = useMemo(() => gapsByStudent(gaps), [gaps]);
+  const [batchChanges, setBatchChanges] = useState<StudentBatchChange[]>([]);
+  // Sabhi kistein — swatah smaran ke liye
+  const [allInstallments, setAllInstallments] = useState<
+    Array<{
+      id: string;
+      student_id: string;
+      amount: number;
+      due_date: string;
+      paid_amount?: number | null;
+      status?: string | null;
+    }>
+  >([]);
+  const autoReminderDone = useRef(false);
+  const [paymentsLoaded, setPaymentsLoaded] = useState(false);
+  // Tay rakam (manager due override) — khali ho to hisab wali fees.
+  const [dueOverride, setDueOverride] = useState("");
+  // Raseed samooh: advance/family ki saari entry ek saath
+  const [receiptGroup, setReceiptGroup] = useState<FeePayment[]>([]);
+  const receiptRef = useRef<HTMLDivElement | null>(null);
 
   // Collect form
   const [studentId, setStudentId] = useState("");
@@ -293,21 +325,27 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const loadPayments = async () => {
     setLoading(true);
     try {
-      const [payRes, monthRes, reqRes, histRes, famRes, headRes, gapRows] =
-        await Promise.all([
-          sb
+      // Purana bakaya mahina-dar-mahina khate se banta hai, isliye
+      // saari fees entry chahiye (page-page karke).
+      const fetchAllPayments = async (): Promise<FeePayment[]> => {
+        const all: FeePayment[] = [];
+        for (let from = 0; from < 30000; from += 1000) {
+          const { data, error } = await sb
             .from("fees_payments")
             .select("*")
             .is("deleted_at", null)
-            .order("created_at", { ascending: false })
-            .limit(300),
-          // Chune mahine ki saari entry alag se — purana mahina
-          // chune par bhi defaulter/family hisaab poora rahe.
-          sb
-            .from("fees_payments")
-            .select("*")
-            .eq("month", month)
-            .is("deleted_at", null),
+            .order("month", { ascending: true })
+            .range(from, from + 999);
+          if (error) break;
+          const page = (data as FeePayment[]) || [];
+          all.push(...page);
+          if (page.length < 1000) break;
+        }
+        return all;
+      };
+      const [allPayments, reqRes, histRes, famRes, headRes, gapRows, changeRows, instRes] =
+        await Promise.all([
+          fetchAllPayments(),
           sb
             .from("online_payment_requests")
             .select("*")
@@ -332,12 +370,18 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
             .is("deleted_at", null)
             .order("head"),
           loadAllGaps(),
+          loadAllBatchChanges(),
+          sb
+            .from("fee_installments")
+            .select("id,student_id,amount,due_date,paid_amount,status")
+            .is("deleted_at", null)
+            .order("due_date", { ascending: true })
+            .limit(2000),
         ]);
       setGaps(gapRows);
-      const merged = new Map<string, FeePayment>();
-      ((payRes.data as FeePayment[]) || []).forEach((p) => merged.set(p.id, p));
-      ((monthRes.data as FeePayment[]) || []).forEach((p) => merged.set(p.id, p));
-      setPayments([...merged.values()]);
+      setBatchChanges(changeRows);
+      setPayments(allPayments);
+      setAllInstallments(instRes.error ? [] : instRes.data || []);
       setOnlineReqs((reqRes.data as OnlineRequest[]) || []);
       setOnlineHistory((histRes.data as OnlineRequest[]) || []);
       if (famRes.error) {
@@ -356,8 +400,40 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
       }
     } finally {
       setLoading(false);
+      setPaymentsLoaded(true);
     }
   };
+
+  // Student profile se aana: localStorage me rakha विद्यार्थी
+  // pehle se chuna hua milega (collect / family tab), phir kunji
+  // saaf ho jayegi taaki purana chunav dobara na lage.
+  useEffect(() => {
+    try {
+      const feeStudent = localStorage.getItem("tpa_fee_student_id");
+      const familyStudent = localStorage.getItem("tpa_family_student_id");
+      if (feeStudent) {
+        localStorage.removeItem("tpa_fee_student_id");
+        if (students.some((x) => x.id === feeStudent)) {
+          setStudentId(feeStudent);
+          setTab("collect");
+        }
+      }
+      if (familyStudent) {
+        localStorage.removeItem("tpa_family_student_id");
+        const stu = students.find((x) => x.id === familyStudent);
+        if (stu) {
+          setLinkStudentId(stu.id);
+          if (stu.family_id) setSelectedFamilyId(stu.family_id);
+          setTab("family");
+        }
+      }
+    } catch {
+      // localStorage na mile to aam screen khulegi
+    }
+    // Sirf pehli baar (students load hone par) — tab badalne par
+    // dobara nahi, kunji pehle hi saaf ho chuki hai.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [students.length > 0, tab]);
 
   useEffect(() => {
     loadPayments();
@@ -367,26 +443,44 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   }, [month]);
 
   const selectedStudent = studentMap.get(studentId);
-  const selectedBatch = selectedStudent?.batch_id
-    ? batchMap.get(selectedStudent.batch_id)
-    : undefined;
-  const baseFee = Number(
-    selectedStudent?.fee_amount ?? selectedBatch?.monthly_fee ?? selectedBatch?.fee_amount ?? 0
-  );
-  const discount = Number(selectedStudent?.discount || 0);
-  const fullNetTuition = Math.max(0, baseFee - discount);
-  // Chune mahine ki fees gap ke hisab se: poora mahina band = 0,
-  // aadha mahina fee_mode ke hisab se (din / maaf / poori).
-  const monthGap = useMemo(
+  const systemStartMonth = useMemo(
     () =>
-      gapFeeForMonth(
-        fullNetTuition,
-        month,
-        selectedStudent ? gapsMap.get(selectedStudent.id) || [] : []
-      ),
-    [fullNetTuition, month, selectedStudent, gapsMap]
+      payments.length
+        ? payments.map((x) => (x.month || "").slice(0, 7)).filter(Boolean).sort()[0]
+        : null,
+    [payments]
   );
-  const netTuition = monthGap.fee;
+  const feeOpts = useMemo(
+    () => ({ batches, gaps, batchChanges, systemStartMonth }),
+    [batches, gaps, batchChanges, systemStartMonth]
+  );
+  // Chune mahine ki asal fees: batch fee_from_month, beech mahine
+  // pravesh/chhodna din-hisab, gap fee_mode — sab feeDueForMonth se.
+  const monthFee = useMemo(
+    () =>
+      selectedStudent
+        ? feeDueForMonth(selectedStudent, month, feeOpts)
+        : null,
+    [selectedStudent, month, feeOpts]
+  );
+  const baseFee = monthFee?.base ?? 0;
+  const discount = monthFee?.discount ?? 0;
+  const fullNetTuition = monthFee?.baseDue ?? 0;
+  const monthGap = {
+    fee: monthFee?.due ?? 0,
+    gapDays: monthFee?.gapDays ?? 0,
+    activeDays: monthFee?.chargeableDays ?? 0,
+    fullMonthGap: monthFee?.fullGap ?? false,
+    mode: monthFee?.mode ?? null,
+  };
+  // Manager ki tay rakam ho to is mahine ki fees wahi (din-hisab sahit)
+  const netTuition =
+    selectedStudent && dueOverride.trim() !== "" && Number(dueOverride) >= 0
+      ? feeDueForMonth(selectedStudent, month, {
+          ...feeOpts,
+          rawDue: Number(dueOverride),
+        }).due
+      : monthGap.fee;
   const alreadyPaidForMonth = useMemo(() => {
     if (!studentId) return 0;
     return payments
@@ -446,44 +540,16 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [studentId]);
 
-  // Previous balance: unpaid amount of earlier months
-  // (amount_due - amount_paid, grouped month-wise so partial entries
-  // of one month are not counted twice; a carried-forward balance
-  // recorded in previous_balance is not counted again).
-  const previousBalance = useMemo(() => {
-    if (!studentId) return 0;
-    const byMonth = new Map<
-      string,
-      { due: number; carried: number; paid: number; extra: number; advDisc: number }
-    >();
-    studentPayments.forEach((p) => {
-      const m = (p.month || "").slice(0, 7);
-      if (!m || m >= month) return;
-      const row = byMonth.get(m) || { due: 0, carried: 0, paid: 0, extra: 0, advDisc: 0 };
-      row.due = Math.max(row.due, Number(p.amount_due || 0));
-      row.carried = Math.max(row.carried, Number(p.previous_balance || 0));
-      row.extra = Math.max(row.extra, paymentExtraOf(p));
-      row.advDisc = Math.max(row.advDisc, Number(p.advance_discount || 0));
-      row.paid += Number(p.amount_paid || 0);
-      byMonth.set(m, row);
-    });
-    let owed = 0;
-    let paid = 0;
-    const studentGaps = gapsMap.get(studentId) || [];
-    byMonth.forEach((r, m) => {
-      // Gap wala mahina: poora band = fees 0, aadha mahina mode ke
-      // hisab se; vilamb shulk/heads alag rahenge.
-      owed += Math.max(0, capOwedForGap(
-        Math.max(0, r.due - r.carried),
-        fullNetTuition,
-        m,
-        studentGaps,
-        r.extra
-      ) - r.advDisc);
-      paid += r.paid;
-    });
-    return Math.max(0, owed - paid);
-  }, [studentPayments, studentId, month, gapsMap, fullNetTuition]);
+  // Purana bakaya: pravesh (ya system-start) se mahina-dar-mahina
+  // khata — bina entry wale mahine bhi, credit aage ghatega.
+  const previousLedger = useMemo(
+    () =>
+      selectedStudent
+        ? previousBalanceLedger(selectedStudent, month, payments, feeOpts)
+        : { balance: 0, rows: [], startMonth: null },
+    [selectedStudent, month, payments, feeOpts]
+  );
+  const previousBalance = previousLedger.balance;
 
   // ---- Fee heads (collect me lagane ke liye) ----
   const applicableHeads = useMemo(
@@ -511,7 +577,8 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   // Student badle to chune heads saaf ho jayen
   useEffect(() => {
     setSelectedHeads({});
-  }, [studentId]);
+    setDueOverride("");
+  }, [studentId, month]);
 
   // ---- Advance fees ka hisaab ----
   // Har mahine ki alag entry banti hai, advance_group se judi hui.
@@ -548,18 +615,23 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         i === 0
           ? Math.round((totalDiscount - perShare * (advanceMonths - 1)) * 100) / 100
           : perShare;
-      // Har mahine ki fees us mahine ke gap ke hisab se
-      const tuition = gapFeeForMonth(
-        fullNetTuition,
-        m,
-        studentId ? gapsMap.get(studentId) || [] : []
-      ).fee;
+      // Har mahine ki fees us mahine ke batch/gap/pravesh hisab se;
+      // pehle mahine manager ki tay rakam lagegi.
+      const tuition =
+        i === 0
+          ? netTuition
+          : selectedStudent
+            ? feeDueForMonth(selectedStudent, m, feeOpts).due
+            : 0;
       const freshDue =
         tuition +
         (i === 0
           ? previousBalance + (waiveLate ? 0 : Number(lateFee || 0)) + headsTotal
           : 0);
-      const due = Math.max(freshDue, recordedDue + (i === 0 ? previousBalance : 0));
+      const due =
+        i === 0 && dueOverride.trim() !== ""
+          ? freshDue
+          : Math.max(freshDue, recordedDue + (i === 0 ? previousBalance : 0));
       const payable = Math.max(
         0,
         due - paidAlready - discountShare - recordedDisc
@@ -571,9 +643,10 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     advanceDiscount,
     month,
     studentPayments,
-    fullNetTuition,
-    studentId,
-    gapsMap,
+    selectedStudent,
+    feeOpts,
+    netTuition,
+    dueOverride,
     previousBalance,
     waiveLate,
     lateFee,
@@ -630,32 +703,33 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     }
   };
 
-  // Late fee: 7 tarikh ke baad jama ho aur us mahine ka bakaya
-  // bacha ho to 100. Poora gap mahina (fees 0), 7 ke baad pravesh
-  // lene wale, ya pehle se late fee darj ho to nahi lagega.
+  // Vilamb shulk ₹100: 7 taareekh ke baad jama ho aur bakaya bacha
+  // ho. Gap/maaf mahina, 7 ke baad pravesh, ya pehle darj ho to nahi.
   useEffect(() => {
     if (!studentId) return;
-    const dueDate = `${month}-07`;
-    const admittedAfterDue =
-      !!selectedStudent?.admission_date &&
-      selectedStudent.admission_date.slice(0, 7) === month &&
-      selectedStudent.admission_date > dueDate;
-    const lateAlreadyRecorded = studentPayments.some(
-      (p) =>
-        (p.month || "").slice(0, 7) === month && Number(p.late_fee || 0) > 0
+    const recordedLate = Math.max(
+      0,
+      ...studentPayments
+        .filter((p) => (p.month || "").slice(0, 7) === month)
+        .map((p) => (p.late_fee_waived ? 0 : Number(p.late_fee || 0)))
     );
-    const lf =
-      paidOn > dueDate &&
-      netTuition > 0 &&
-      alreadyPaidForMonth < netTuition &&
-      !admittedAfterDue &&
-      !lateAlreadyRecorded
-        ? 100
-        : 0;
+    const lf = lateFeeForDue({
+      month,
+      today: paidOn,
+      due: netTuition,
+      previousBalance,
+      paid: alreadyPaidForMonth,
+      recordedLate,
+      admittedAfterSeventh: Boolean(
+        selectedStudent?.admission_date &&
+          selectedStudent.admission_date.slice(0, 7) === month &&
+          selectedStudent.admission_date > `${month}-07`
+      ),
+    });
     setLateFee(String(lf));
     setWaiveLate(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studentId, month, paidOn, alreadyPaidForMonth, netTuition]);
+  }, [studentId, month, paidOn, alreadyPaidForMonth, netTuition, previousBalance]);
 
   // Amount pre-fill: kul dey (purana bakaya + late fee + heads +
   // advance mahine − advance discount − pehle se jama)
@@ -688,14 +762,8 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         { tone: "error" }
       );
     }
-    if (paid > totalPayable + 0.01) {
-      return toast(
-        hi
-          ? `रकम कुल देय ${formatINR(totalPayable)} से अधिक है। अग्रिम महीनों की संख्या बढ़ाइए या रकम ठीक कीजिए।`
-          : `Amount is more than the total payable ${formatINR(totalPayable)}. Increase advance months or correct the amount.`,
-        { tone: "error" }
-      );
-    }
+    // Kul dey se zyada jama ho to adhik rakam credit banegi —
+    // aakhri mahine ki entry me judegi, agle mahine ghategi.
     setSaving(true);
     try {
       const lf = waiveLate ? 0 : Number(lateFee || 0);
@@ -705,14 +773,21 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
       // Jama rakam pehle mahine se kram se bharti hai; har mahine
       // ki alag entry, advance_group se judi hui.
       let remaining = paid;
-      const rows = advanceRows
-        .map((r, i) => {
-          const share = Math.min(remaining, r.payable);
-          remaining -= share;
-          return { r, i, share };
-        })
+      const allocations = advanceRows.map((r, i) => {
+        const share = Math.min(remaining, r.payable);
+        remaining -= share;
+        return { r, i, share, credit: 0 };
+      });
+      const creditExtra = Math.max(0, remaining);
+      if (creditExtra > 0) {
+        // Adhik rakam aakhri mahine ki entry me credit ke roop me
+        const last = allocations[allocations.length - 1];
+        last.share += creditExtra;
+        last.credit = creditExtra;
+      }
+      const rows = allocations
         .filter(({ share }) => share > 0)
-        .map(({ r, i, share }) => ({
+        .map(({ r, i, share, credit }) => ({
           student_id: studentId,
           month: r.month,
           amount_due: r.due,
@@ -734,6 +809,16 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                 ? hi
                   ? `अग्रिम फीस ${advanceMonths} महीने (${i + 1}/${advanceMonths})`
                   : `Advance fees ${advanceMonths} months (${i + 1}/${advanceMonths})`
+                : "",
+              credit > 0
+                ? hi
+                  ? `अधिक जमा ${formatINR(credit)} — अगले महीने में घटेगा (जमा अधिक)`
+                  : `Extra paid ${formatINR(credit)} — credit for next month`
+                : "",
+              i === 0 && dueOverride.trim() !== ""
+                ? hi
+                  ? `तय रकम ${formatINR(Number(dueOverride))}`
+                  : `Agreed amount ${formatINR(Number(dueOverride))}`
                 : "",
             ]
               .filter(Boolean)
@@ -791,8 +876,10 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
           : `Fee recorded — ${baseReceipt}${isAdvance ? ` (${rows.length} monthly entries)` : ""}`,
         { tone: "success" }
       );
+      setReceiptGroup((data as FeePayment[]) || []);
       setReceipt((data?.[0] as FeePayment) || null);
       setNote("");
+      setDueOverride("");
       setSelectedHeads({});
       await loadPayments();
       // Student ki poori history bhi taaza ho (advance bakaya sahi dikhe)
@@ -893,7 +980,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const familyMembers = useMemo(() => {
     const map = new Map<string, Student[]>();
     students
-      .filter((s) => s.active && s.family_id)
+      .filter((s) => s.family_id)
       .forEach((s) => {
         const list = map.get(s.family_id as string) || [];
         list.push(s);
@@ -902,43 +989,66 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     return map;
   }, [students]);
 
-  const memberDue = (s: Student) => {
-    const fullExpected = expectedFeeOf(
-      s,
-      s.batch_id ? batchMap.get(s.batch_id) : undefined
-    );
-    const gap = gapFeeForMonth(fullExpected, month, gapsMap.get(s.id) || []);
-    const expected = gap.fee;
+  // Ek विद्यार्थी ka is mahine ka kul bakaya: is mahine ki fees
+  // (batch/gap/pravesh hisab) + purana bakaya (khata) + vilamb
+  // shulk − is mahine jama. Band विद्यार्थी ka bakaya bhi aayega.
+  const memberDue = (s: Student, forMonth: string = month) => {
+    const fee = feeDueForMonth(s, forMonth, feeOpts);
+    const prev = previousBalanceLedger(s, forMonth, payments, feeOpts).balance;
     const rows = payments.filter(
-      (p) => p.student_id === s.id && (p.month || "").slice(0, 7) === month
+      (p) => p.student_id === s.id && (p.month || "").slice(0, 7) === forMonth
     );
     const paid = rows.reduce((sum, p) => sum + Number(p.amount_paid || 0), 0);
-    let dueBase = Math.max(
-      expected,
-      ...rows.map((p) => Number(p.amount_due || 0)),
-      0
+    const recordedLate = Math.max(
+      0,
+      ...rows.map((p) => (p.late_fee_waived ? 0 : Number(p.late_fee || 0)))
     );
-    if (gap.gapDays > 0) {
-      // Gap se pehle likhi poori fees ab nahi lagegi; purana bakaya,
-      // vilamb shulk aur heads waise hi rahenge.
-      const carried = Math.max(
-        0,
-        ...rows.map((p) => Number(p.previous_balance || 0))
-      );
-      const extra = Math.max(0, ...rows.map((p) => paymentExtraOf(p)));
-      dueBase = Math.min(dueBase, expected + carried + extra);
-    }
+    const extra = Math.max(0, ...rows.map((p) => paymentExtraOf(p)));
+    const ownRecorded = Math.max(
+      0,
+      ...rows.map(
+        (p) => Number(p.amount_due || 0) - Number(p.previous_balance || 0)
+      )
+    );
+    const expected = Math.max(fee.due + (recordedLate > 0 ? 0 : extra), ownRecorded);
+    const late =
+      recordedLate > 0
+        ? 0
+        : lateFeeForDue({
+            month: forMonth,
+            today: todayISO(),
+            due: fee.due,
+            previousBalance: prev,
+            paid,
+            admittedAfterSeventh: Boolean(
+              s.admission_date &&
+                s.admission_date.slice(0, 7) === forMonth &&
+                s.admission_date > `${forMonth}-07`
+            ),
+          });
     const advDisc = Math.max(
       0,
       ...rows.map((p) => Number(p.advance_discount || 0))
     );
+    const unknownDue =
+      fee.unknownLeft && !expected && prev <= 0 && !paid ? fee.baseDue : 0;
+    const totalDue = expected + unknownDue + Math.max(0, prev) + late - advDisc;
     return {
-      expected,
+      expected: fee.due + unknownDue,
+      prev,
+      late,
       paid,
-      due: Math.max(0, dueBase - advDisc - paid),
-      gap,
+      due: Math.max(0, totalDue - paid),
+      totalDue,
+      gap: fee,
     };
   };
+
+  // Parivaar ke sadasya: sakriya sab, band sirf bakaya ho to.
+  const familyDueMembers = (familyId: string) =>
+    (familyMembers.get(familyId) || [])
+      .map((s) => ({ s, ...memberDue(s) }))
+      .filter((d) => d.s.active || d.due > 0);
 
   const createFamily = async () => {
     if (!isManager || savingFamily) return;
@@ -1027,27 +1137,18 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   // family_group se judi hui — personal profile me apna hissa dikhega.
   const collectFamily = async (fam: Family) => {
     if (!isManager || savingFamPay) return;
-    const members = familyMembers.get(fam.id) || [];
-    const shares = members
-      .map((s) => {
-        const d = memberDue(s);
-        const raw = famShares[s.id];
+    // Sakriya sab + band sadasya bakaya ho to; hissa tay rakam ke
+    // roop me badla ja sakta hai, zyada jama credit banega.
+    const shares = familyDueMembers(fam.id)
+      .map((d) => {
+        const raw = famShares[d.s.id];
         const share = raw === undefined ? d.due : Math.max(0, Number(raw || 0));
-        return { s, ...d, share };
+        return { ...d, share };
       })
       .filter((x) => x.share > 0);
     if (shares.length === 0) {
       return toast(
         hi ? "कृपया कम से कम एक हिस्से की रकम भरिए।" : "Enter at least one share amount.",
-        { tone: "error" }
-      );
-    }
-    const over = shares.find((x) => x.share > x.due + 0.01);
-    if (over) {
-      return toast(
-        hi
-          ? `${over.s.name} का हिस्सा बाकी ${formatINR(over.due)} से अधिक है।`
-          : `${over.s.name}'s share is more than the balance ${formatINR(over.due)}.`,
         { tone: "error" }
       );
     }
@@ -1058,19 +1159,28 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
       const rows = shares.map((x, i) => ({
         student_id: x.s.id,
         month,
-        amount_due: Math.max(x.expected, x.paid + x.due),
-        previous_balance: 0,
+        amount_due: x.paid + x.due,
+        previous_balance: Math.max(0, x.prev),
         amount_paid: x.share,
-        late_fee: 0,
+        late_fee: x.late,
         late_fee_waived: false,
         heads: [],
         family_group: group,
         paid_on: famPaidOn,
         method: famMethod,
         receipt_no: shares.length > 1 ? `${baseReceipt}-${i + 1}` : baseReceipt,
-        note: hi
-          ? `परिवार की एक साथ फीस (${i + 1}/${shares.length})`
-          : `Family combined fees (${i + 1}/${shares.length})`,
+        note: [
+          hi
+            ? `परिवार की एक साथ फीस (${i + 1}/${shares.length})`
+            : `Family combined fees (${i + 1}/${shares.length})`,
+          x.share > x.due
+            ? hi
+              ? `अधिक जमा ${formatINR(x.share - x.due)} — अगले महीने में घटेगा (जमा अधिक)`
+              : `Extra paid ${formatINR(x.share - x.due)} — credit for next month`
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
         collected_by: profile?.id || null,
       }));
       const { data, error } = await sb
@@ -1107,6 +1217,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         { tone: "success" }
       );
       setFamShares({});
+      setReceiptGroup((data as FeePayment[]) || []);
       setReceipt((data?.[0] as FeePayment) || null);
       await loadPayments();
     } catch (err) {
@@ -1178,66 +1289,37 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     }
   };
 
-  // Mahina-vaar bakayadar: expected fees ya entry me likha kul dey
-  // (heads/late fee/purana bakaya sahit), jo zyada ho, minus jama.
+  // Bakayadar: is mahine ki fees + purana bakaya (khata) + vilamb
+  // shulk − jama. Band/purane विद्यार्थी bhi, bakaya ho to.
   const defaulters = useMemo(() => {
-    const byStudent = new Map<
-      string,
-      { paid: number; dueBase: number; carried: number; extra: number; advDisc: number }
-    >();
-    payments
-      .filter((p) => (p.month || "").slice(0, 7) === month)
-      .forEach((p) => {
-        const row = byStudent.get(p.student_id) || {
-          paid: 0,
-          dueBase: 0,
-          carried: 0,
-          extra: 0,
-          advDisc: 0,
-        };
-        row.paid += Number(p.amount_paid || 0);
-        row.dueBase = Math.max(row.dueBase, Number(p.amount_due || 0));
-        row.carried = Math.max(row.carried, Number(p.previous_balance || 0));
-        row.extra = Math.max(row.extra, paymentExtraOf(p));
-        row.advDisc = Math.max(row.advDisc, Number(p.advance_discount || 0));
-        byStudent.set(p.student_id, row);
-      });
     return students
-      .filter((s) => s.active)
-      .filter((s) => !defaulterBatch || s.batch_id === defaulterBatch)
+      .filter(
+        (s) =>
+          !defaulterBatch ||
+          s.batch_id === defaulterBatch ||
+          feeDueForMonth(s, month, feeOpts).batchId === defaulterBatch
+      )
       .map((s) => {
-        const b = s.batch_id ? batchMap.get(s.batch_id) : undefined;
-        // Gap: poora mahina band = fees 0 (suchi me nahi aayega),
-        // aadha mahina fee_mode ke hisab se.
-        const gap = gapFeeForMonth(
-          expectedFeeOf(s, b),
-          month,
-          gapsMap.get(s.id) || []
-        );
-        const agg = byStudent.get(s.id) || {
-          paid: 0,
-          dueBase: 0,
-          carried: 0,
-          extra: 0,
-          advDisc: 0,
-        };
-        let dueBase = Math.max(gap.fee, agg.dueBase);
-        if (gap.gapDays > 0) {
-          dueBase = Math.min(dueBase, gap.fee + agg.carried + agg.extra);
-        }
-        const due = Math.max(0, dueBase - agg.advDisc - agg.paid);
+        const d = memberDue(s, month);
+        const b = d.gap.batchId ? batchMap.get(d.gap.batchId) : undefined;
         return {
           student: s,
           batchName: b?.name || "—",
-          expected: dueBase,
-          paid: agg.paid,
-          due,
-          gap,
+          expected: d.expected,
+          prev: d.prev,
+          late: d.late,
+          paid: d.paid,
+          due: d.due,
+          gap: d.gap,
         };
       })
-      .filter((r) => r.due > 0)
+      .filter(
+        (r) =>
+          (r.gap.present || r.prev > 0 || r.gap.unknownLeft) && r.due > 0
+      )
       .sort((a, b) => b.due - a.due);
-  }, [students, payments, month, batchMap, defaulterBatch, gapsMap]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [students, payments, month, batchMap, defaulterBatch, feeOpts]);
 
   const defaultersTotalDue = defaulters.reduce((s, d) => s + d.due, 0);
 
@@ -1320,30 +1402,287 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     }
   };
 
+  // Swatah smaran (purana manage checkFeeAutoReminder /
+  // checkInstallmentReminder): Admin, swatah-SMS chalu ho tabhi.
+  // Fees smaran 5–7 taareekh, kist due/overdue (2 din pehle se);
+  // dedupe_key se ek hi smaran dobara nahi jayega. App ke bahar
+  // (browser) din me ek baar poochha jayega.
+  useEffect(() => {
+    if (!paymentsLoaded || autoReminderDone.current) return;
+    if (!isAdmin || !autoSmsEnabled()) return;
+    autoReminderDone.current = true;
+    const today = todayISO();
+    const day = Number(today.slice(8, 10));
+    const curMonth = today.slice(0, 7);
+    void (async () => {
+      try {
+        const jobs: Array<() => Promise<boolean>> = [];
+        if (day >= 5 && day <= 7) {
+          students
+            .filter((st) => st.active && smsMobile(mobileOf(st)))
+            .forEach((st) => {
+              const d = memberDue(st, curMonth);
+              if (d.due <= 0) return;
+              jobs.push(async () => {
+                const { error } = await sb.from("sms_queue").insert({
+                  kind: "fees_reminder",
+                  student_id: st.id,
+                  family_id: st.family_id || null,
+                  mobile: smsMobile(mobileOf(st)),
+                  message: renderSmsTemplate(settings, "fees_reminder_sms", {
+                    name: smsFirstName(st.name),
+                    naam: st.name,
+                    due: smsAmount(d.due),
+                    amount: smsAmount(d.due),
+                    month: smsMonth(curMonth),
+                    batch: st.batch_id
+                      ? batchMap.get(st.batch_id)?.name || ""
+                      : "",
+                    class_name: st.class_name || "",
+                  }),
+                  month: curMonth,
+                  dedupe_key: `reminder-auto:${st.id}:${curMonth}`,
+                  created_by: profile?.id || null,
+                });
+                return !error;
+              });
+            });
+        }
+        const soon = new Date(Date.now() + 2 * 86400000)
+          .toISOString()
+          .slice(0, 10);
+        const week = Math.floor(Date.now() / (7 * 86400000));
+        allInstallments
+          .filter(
+            (x) =>
+              x.status !== "waived" &&
+              Number(x.amount || 0) - Number(x.paid_amount || 0) > 0 &&
+              x.due_date <= soon
+          )
+          .forEach((x) => {
+            const st = studentMap.get(x.student_id);
+            if (!st || !smsMobile(mobileOf(st))) return;
+            const bal = Number(x.amount || 0) - Number(x.paid_amount || 0);
+            const dedupe =
+              x.due_date < today
+                ? `inst-over:${x.id}:${week}`
+                : `inst-due:${x.id}:${x.due_date}`;
+            jobs.push(async () => {
+              const { error } = await sb.from("sms_queue").insert({
+                kind: "installment_reminder",
+                student_id: st.id,
+                family_id: st.family_id || null,
+                mobile: smsMobile(mobileOf(st)),
+                message: renderSmsTemplate(
+                  settings,
+                  "installment_reminder_sms",
+                  {
+                    name: smsFirstName(st.name),
+                    naam: st.name,
+                    amount: smsAmount(bal),
+                    due: smsAmount(bal),
+                    due_date: smsDate(x.due_date),
+                    month: smsMonth((x.due_date || today).slice(0, 7)),
+                  }
+                ),
+                month: (x.due_date || today).slice(0, 7),
+                dedupe_key: dedupe,
+                created_by: profile?.id || null,
+              });
+              return !error;
+            });
+          });
+        if (jobs.length === 0) return;
+        if (!isAndroidApp()) {
+          const key = `fee-auto-asked-${today}`;
+          try {
+            if (localStorage.getItem(key)) return;
+            localStorage.setItem(key, "1");
+          } catch {
+            return;
+          }
+          if (
+            !window.confirm(
+              hi
+                ? `${jobs.length} विद्यार्थियों की फीस/किस्त बाकी है — अभिभावकों को स्मरण संदेश भेजूँ?`
+                : `Fees/instalments are due for ${jobs.length} students — send reminder messages to parents?`
+            )
+          )
+            return;
+        }
+        let made = 0;
+        for (const job of jobs) {
+          if (await job()) made += 1;
+        }
+        if (made > 0) {
+          toast(
+            hi
+              ? `${made} स्मरण संदेश बन गए हैं।`
+              : `${made} reminder messages queued.`,
+            { tone: "success" }
+          );
+        }
+      } catch {
+        // Swatah smaran na bane to fees screen nahi rukegi
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paymentsLoaded, isAdmin]);
+
   const monthReceipts = useMemo(
     () => payments.filter((p) => (p.month || "").slice(0, 7) === month),
     [payments, month]
   );
 
-  // Receipt balance: total due minus everything paid for that month
-  // (so a partial payment does not show the full amount as balance).
-  const receiptBalance = useMemo(() => {
-    if (!receipt) return 0;
-    const due = Number(receipt.amount_due ?? receipt.amount_paid);
-    const paidForMonth = payments
-      .filter(
-        (p) =>
-          p.student_id === receipt.student_id &&
-          (p.month || "").slice(0, 7) === (receipt.month || "").slice(0, 7)
-      )
-      .reduce((s, p) => s + Number(p.amount_paid || 0), 0);
-    return Math.max(
-      0,
-      due -
-        Number(receipt.advance_discount || 0) -
-        Math.max(paidForMonth, Number(receipt.amount_paid || 0))
+  // Raseed samooh: advance/family ki saari judi entry ek raseed me.
+  const receiptRows = useMemo<FeePayment[]>(() => {
+    if (!receipt) return [];
+    if (receiptGroup.length > 0) return receiptGroup;
+    const groupId = receipt.advance_group || receipt.family_group;
+    if (groupId) {
+      const rows = payments.filter(
+        (x) => x.advance_group === groupId || x.family_group === groupId
+      );
+      if (rows.length > 0)
+        return rows.sort(
+          (a, b) =>
+            (a.month || "").localeCompare(b.month || "") ||
+            (a.receipt_no || "").localeCompare(b.receipt_no || "")
+        );
+    }
+    return [receipt];
+  }, [receipt, receiptGroup, payments]);
+
+  const receiptTotals = useMemo(() => {
+    const paid = receiptRows.reduce((sum, r) => sum + Number(r.amount_paid || 0), 0);
+    const due = receiptRows.reduce(
+      (sum, r) => sum + Number(r.amount_due ?? r.amount_paid ?? 0),
+      0
     );
-  }, [receipt, payments]);
+    const advDisc = receiptRows.reduce(
+      (sum, r) => sum + Number(r.advance_discount || 0),
+      0
+    );
+    // Bakaya: har entry ke mahine ki kul jama ghata kar
+    let balance = 0;
+    receiptRows.forEach((r) => {
+      const paidMonth = payments
+        .filter(
+          (x) =>
+            x.student_id === r.student_id &&
+            (x.month || "").slice(0, 7) === (r.month || "").slice(0, 7)
+        )
+        .reduce((sum, x) => sum + Number(x.amount_paid || 0), 0);
+      balance += Math.max(
+        0,
+        Number(r.amount_due ?? r.amount_paid ?? 0) -
+          Number(r.advance_discount || 0) -
+          Math.max(paidMonth, Number(r.amount_paid || 0))
+      );
+    });
+    return { paid, due, advDisc, balance };
+  }, [receiptRows, payments]);
+  const receiptBalance = receiptTotals.balance;
+
+  const receiptStudent = receipt ? studentMap.get(receipt.student_id) : undefined;
+  const receiptMobile = receiptStudent ? mobileOf(receiptStudent) : "";
+  const receiptText = receipt
+    ? [
+        `फीस रसीद (${receipt.receipt_no || ""}) — ${ACADEMY_INFO.nameHi}`,
+        ...receiptRows.map(
+          (r) =>
+            `${studentMap.get(r.student_id)?.name || ""} · ${formatMonthLabel(r.month, "hi")} · जमा ${formatINR(r.amount_paid)}`
+        ),
+        `कुल जमा: ${formatINR(receiptTotals.paid)}`,
+        `बाकी: ${formatINR(receiptBalance)}`,
+        `तिथि: ${formatDate(receipt.paid_on, "hi")}`,
+        renderTemplate(settings, "fees_receipt_footer_hi", {
+          name: receiptStudent?.name || "",
+          amount: formatINR(receiptTotals.paid),
+          balance: formatINR(receiptBalance),
+          month: formatMonthLabel(receipt.month, "hi"),
+          receipt_no: receipt.receipt_no || "",
+          date: formatDate(receipt.paid_on, "hi"),
+        }),
+      ].join("\n")
+    : "";
+
+  const receiptImage = async (mode: "share" | "download") => {
+    const el = receiptRef.current;
+    if (!el || !receipt) return;
+    const filename = `raseed-${receipt.receipt_no || receipt.id}.jpg`;
+    try {
+      if (mode === "share") {
+        const ok = await shareElementImage(
+          el,
+          filename,
+          hi ? "फीस रसीद" : "Fee receipt"
+        );
+        if (!ok) {
+          await downloadElementImage(el, filename);
+          toast(
+            hi
+              ? "साझा करना उपलब्ध नहीं है — रसीद की छवि डाउनलोड हो गई है।"
+              : "Sharing is not available — the receipt image was downloaded.",
+            { tone: "info" }
+          );
+        }
+      } else {
+        await downloadElementImage(el, filename);
+        toast(
+          hi ? "रसीद की छवि डाउनलोड हो गई है।" : "Receipt image downloaded.",
+          { tone: "success" }
+        );
+      }
+    } catch (err) {
+      toast(
+        hi
+          ? `रसीद की छवि नहीं बन सकी: ${err instanceof Error ? err.message : String(err)}`
+          : `Could not create the receipt image: ${err instanceof Error ? err.message : String(err)}`,
+        { tone: "error" }
+      );
+    }
+  };
+
+  const queueReceiptSms = async () => {
+    if (!receipt || !receiptStudent) return;
+    if (smsMobile(receiptMobile).length !== 10) {
+      return toast(
+        hi ? "मोबाइल नंबर दर्ज नहीं है।" : "No mobile number is recorded.",
+        { tone: "error" }
+      );
+    }
+    const { error } = await sb.from("sms_queue").insert({
+      kind: "fees_receipt",
+      student_id: receipt.student_id,
+      family_id: receiptStudent.family_id || null,
+      mobile: smsMobile(receiptMobile),
+      message: renderSmsTemplate(
+        settings,
+        receiptBalance > 0 ? "fees_partial_sms" : "fees_paid_sms",
+        {
+          name: smsFirstName(receiptStudent.name),
+          naam: receiptStudent.name,
+          amount: smsAmount(receiptTotals.paid),
+          balance: smsAmount(receiptBalance),
+          month: smsMonth((receipt.month || "").slice(0, 7)),
+          receipt_no: receipt.receipt_no || "",
+          date: smsDate(receipt.paid_on),
+        }
+      ),
+      month: (receipt.month || "").slice(0, 7),
+      dedupe_key: `receipt-sms:${receipt.receipt_no || receipt.id}:${Date.now()}`,
+      created_by: profile?.id || null,
+    });
+    toast(
+      error
+        ? error.message
+        : hi
+          ? "रसीद SMS भेजने की सूची में डाल दिया गया है।"
+          : "Receipt SMS queued.",
+      { tone: error ? "error" : "success" }
+    );
+  };
 
   const exportFeesCSV = () => {
     downloadFile(
@@ -1403,9 +1742,9 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
               count: onlineReqs.length,
             },
             { id: "installments", label: hi ? "किस्तें" : "Instalments" },
-            // Sangrah report = kul sangrah, sirf Admin
-            ...(isAdmin
-              ? [{ id: "report", label: hi ? "संग्रह रिपोर्ट" : "Collection Report" }]
+            // Report Admin+Principal; kul yog panel me sirf Admin ko
+            ...(isManager
+              ? [{ id: "report", label: hi ? "फीस रिपोर्ट" : "Fees Report" }]
               : []),
           ]}
         />
@@ -1428,7 +1767,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
       </div>
 
       {tab === "installments" && <GlobalInstallmentsPanel />}
-      {tab === "report" && isAdmin && <FeeCollectionReportPanel />}
+      {tab === "report" && isManager && <FeeCollectionReportPanel />}
 
       {tab === "collect" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -1447,15 +1786,18 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                   value={studentId}
                   onChange={setStudentId}
                   placeholder={hi ? "विद्यार्थी का नाम, प्रवेश क्रमांक या मोबाइल लिखिए…" : "Type student name, admission no., or phone..."}
-                  options={students
-                    .filter((s) => s.active)
-                    .map((s) => ({
-                      id: s.id,
-                      label: s.name,
-                      sub: [batchMap.get(s.batch_id || "")?.name, s.admission_no, s.mobile]
-                        .filter(Boolean)
-                        .join(" · "),
-                    }))}
+                  options={students.map((s) => ({
+                    id: s.id,
+                    label: s.active ? s.name : `${s.name} (${statusLabel(s, hi)})`,
+                    sub: [
+                      batchMap.get(s.batch_id || "")?.name,
+                      s.admission_no,
+                      s.mobile,
+                      s.active ? "" : statusLabel(s, hi),
+                    ]
+                      .filter(Boolean)
+                      .join(" · "),
+                  }))}
                 />
               </Field>
 
@@ -1490,7 +1832,9 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                       {hi ? "पुराना बकाया" : "Previous Balance"}
                     </div>
                     <div className="font-mono font-semibold text-rose-700 dark:text-rose-400 mt-0.5">
-                      {formatINR(previousBalance)}
+                      {previousBalance < 0
+                        ? `${hi ? "जमा अधिक" : "Credit"} ${formatINR(-previousBalance)}`
+                        : formatINR(previousBalance)}
                     </div>
                   </div>
                   <div>
@@ -1501,6 +1845,29 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                       {formatINR(totalPayable)}
                     </div>
                   </div>
+                </div>
+              )}
+
+              {selectedStudent && previousLedger.rows.length > 0 && (
+                <div className="text-xs text-slate-500 space-y-1 tabular-nums">
+                  <div className="font-semibold text-slate-700 dark:text-slate-200">
+                    {hi ? "पुराना बकाया — महीना-वार खाता" : "Previous balance — month-wise ledger"}
+                  </div>
+                  {previousLedger.rows.slice(-12).map((r) => (
+                    <div key={r.month} className="flex justify-between gap-2">
+                      <span>
+                        {formatMonthLabel(r.month, lang)}
+                        {r.hasEntry ? "" : hi ? " (प्रविष्टि नहीं)" : " (no entry)"}
+                      </span>
+                      <span className="font-mono">
+                        {hi ? "देय" : "Due"} {formatINR(r.expected)} · {hi ? "जमा" : "Paid"}{" "}
+                        {formatINR(r.paid)} · {hi ? "बाकी" : "Balance"}{" "}
+                        {r.balanceAfter < 0
+                          ? `−${formatINR(-r.balanceAfter)}`
+                          : formatINR(r.balanceAfter)}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               )}
 
@@ -1526,7 +1893,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
 
               {/* Parivaar se juda student: bhai-behen aur kul baki */}
               {selectedStudent?.family_id &&
-                (familyMembers.get(selectedStudent.family_id) || []).length > 1 && (
+                familyDueMembers(selectedStudent.family_id).length > 1 && (
                   <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47] text-xs space-y-1.5">
                     <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
                       <Users size={14} />
@@ -1535,11 +1902,14 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                         · {formatMonthLabel(month, lang)}
                       </span>
                     </div>
-                    {(familyMembers.get(selectedStudent.family_id) || []).map((s) => {
-                      const d = memberDue(s);
+                    {familyDueMembers(selectedStudent.family_id).map((d) => {
+                      const s = d.s;
                       return (
                         <div key={s.id} className="flex justify-between tabular-nums">
-                          <span className="text-slate-600 dark:text-slate-300">{s.name}</span>
+                          <span className="text-slate-600 dark:text-slate-300">
+                            {s.name}
+                            {s.active ? "" : ` (${statusLabel(s, hi)})`}
+                          </span>
                           <span className="font-mono">
                             {d.due > 0
                               ? `${hi ? "बाकी" : "Due"} ${formatINR(d.due)}`
@@ -1554,8 +1924,8 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                       <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
                         {hi ? "परिवार का कुल बाकी" : "Family total due"}:{" "}
                         {formatINR(
-                          (familyMembers.get(selectedStudent.family_id) || []).reduce(
-                            (sum, s) => sum + memberDue(s).due,
+                          familyDueMembers(selectedStudent.family_id).reduce(
+                            (sum, d) => sum + d.due,
                             0
                           )
                         )}
@@ -1698,6 +2068,22 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Field
+                  label={
+                    hi
+                      ? "तय रकम — इस महीने की फीस (₹, चाहें तो बदलिए)"
+                      : "Agreed amount — this month's fee (₹, editable)"
+                  }
+                >
+                  <Input
+                    type="number"
+                    min="0"
+                    value={dueOverride}
+                    placeholder={String(Math.round(fullNetTuition))}
+                    onChange={(e) => setDueOverride(e.target.value)}
+                    className="font-mono tabular-nums"
+                  />
+                </Field>
                 <Field label={hi ? "प्राप्त रकम (₹)" : "Amount Received (₹)"} required>
                   <Input
                     type="number"
@@ -1708,6 +2094,13 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                     className="font-mono tabular-nums"
                   />
                 </Field>
+                {Number(amountPaid || 0) > totalPayable && (
+                  <p className="text-xs text-emerald-700 dark:text-emerald-400 sm:col-span-2">
+                    {hi
+                      ? `कुल देय से ${formatINR(Number(amountPaid || 0) - totalPayable)} अधिक जमा होगा — यह अगले महीने में घटेगा (जमा अधिक)।`
+                      : `${formatINR(Number(amountPaid || 0) - totalPayable)} more than the total payable — it will be adjusted next month (credit).`}
+                  </p>
+                )}
                 <Field label={hi ? "विलंब शुल्क (₹)" : "Late Fee (₹)"}>
                   <div className="flex items-center gap-2">
                     <Input
@@ -1882,7 +2275,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setReceipt(p)}
+                    onClick={() => { setReceiptGroup([]); setReceipt(p); }}
                     className="w-full py-2.5 flex items-center justify-between gap-2 text-left hover:opacity-80 cursor-pointer"
                   >
                     <div className="min-w-0">
@@ -1959,11 +2352,9 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                       value={linkStudentId}
                       onChange={setLinkStudentId}
                       placeholder={hi ? "विद्यार्थी का नाम लिखिए…" : "Type student name..."}
-                      options={students
-                        .filter((s) => s.active)
-                        .map((s) => ({
+                      options={students.map((s) => ({
                           id: s.id,
-                          label: s.name,
+                          label: s.active ? s.name : `${s.name} (${statusLabel(s, hi)})`,
                           sub: [
                             batchMap.get(s.batch_id || "")?.name,
                             s.family_id
@@ -2028,8 +2419,10 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
             </Card>
           ) : (
             families.map((fam) => {
-              const members = familyMembers.get(fam.id) || [];
-              const dues = members.map((s) => ({ s, ...memberDue(s) }));
+              const allMembers = familyMembers.get(fam.id) || [];
+              // Band sadasya sirf bakaya ho to dikhega
+              const dues = familyDueMembers(fam.id);
+              const members = dues.map((d) => d.s);
               const familyTotalDue = dues.reduce((sum, d) => sum + d.due, 0);
               const sharesTotal = dues.reduce((sum, d) => {
                 const raw = famShares[d.s.id];
@@ -2072,7 +2465,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                       >
                         {hi ? "फीस जमा" : "Collect"}
                       </Button>
-                      {isAdmin && members.length === 0 && (
+                      {isAdmin && allMembers.length === 0 && (
                         <Button
                           type="button"
                           size="sm"
@@ -2101,11 +2494,18 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                           <div className="min-w-0 flex-1">
                             <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
                               {d.s.name}
+                              {d.s.active ? "" : ` (${statusLabel(d.s, hi)})`}
                             </div>
                             <div className="text-[11px] text-slate-500 tabular-nums">
                               {batchMap.get(d.s.batch_id || "")?.name || "—"} ·{" "}
-                              {hi ? "अपेक्षित" : "Expected"} {formatINR(d.expected)} ·{" "}
-                              {hi ? "जमा" : "Paid"} {formatINR(d.paid)} ·{" "}
+                              {hi ? "इस माह" : "This month"} {formatINR(d.expected)}
+                              {d.prev > 0
+                                ? ` · ${hi ? "पुराना बकाया" : "Previous"} ${formatINR(d.prev)}`
+                                : ""}
+                              {d.late > 0
+                                ? ` · ${hi ? "विलंब शुल्क" : "Late fee"} ${formatINR(d.late)}`
+                                : ""}{" "}
+                              · {hi ? "जमा" : "Paid"} {formatINR(d.paid)} ·{" "}
                               {hi ? "बाकी" : "Due"}{" "}
                               <span className="font-mono font-semibold text-rose-700 dark:text-rose-400">
                                 {formatINR(d.due)}
@@ -2434,15 +2834,26 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                             ? "जमा नहीं"
                             : "Unpaid"}
                       </StatusText>
+                      {!d.student.active && (
+                        <StatusText tone="neutral">
+                          {statusLabel(d.student, hi)}
+                        </StatusText>
+                      )}
                     </div>
                     <div className="text-xs text-slate-500 tabular-nums">
-                      {d.batchName} · {hi ? "अपेक्षित" : "Expected"}{" "}
-                      {formatINR(d.expected)} · {hi ? "जमा" : "Paid"}{" "}
-                      {formatINR(d.paid)}
+                      {d.batchName} · {hi ? "इस माह" : "This month"}{" "}
+                      {formatINR(d.expected)}
+                      {d.prev > 0
+                        ? ` · ${hi ? "पुराना बकाया" : "Previous"} ${formatINR(d.prev)}`
+                        : ""}
+                      {d.late > 0
+                        ? ` · ${hi ? "विलंब शुल्क" : "Late fee"} ${formatINR(d.late)}`
+                        : ""}{" "}
+                      · {hi ? "जमा" : "Paid"} {formatINR(d.paid)}
                       {d.gap.gapDays > 0 &&
                         (hi
-                          ? ` · अंतराल ${d.gap.gapDays} दिन, ${d.gap.activeDays} दिन की फीस`
-                          : ` · Gap ${d.gap.gapDays} days, fee for ${d.gap.activeDays} days`)}
+                          ? ` · अंतराल ${d.gap.gapDays} दिन, ${d.gap.chargeableDays} दिन की फीस`
+                          : ` · Gap ${d.gap.gapDays} days, fee for ${d.gap.chargeableDays} days`)}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -2537,7 +2948,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                         {formatINR(p.amount_paid)}
                       </td>
                       <td className="py-2.5 pl-3 text-right">
-                        <Button size="sm" variant="secondary" onClick={() => setReceipt(p)}>
+                        <Button size="sm" variant="secondary" onClick={() => { setReceiptGroup([]); setReceipt(p); }}>
                           <Printer size={13} /> {hi ? "देखिए" : "View"}
                         </Button>
                       </td>
@@ -2713,45 +3124,59 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         </div>
       )}
 
-      {/* Printable Receipt Modal */}
+      {/* Raseed — advance/family samooh ek saath */}
       <Sheet
         open={!!receipt}
-        onClose={() => setReceipt(null)}
+        onClose={() => {
+          setReceipt(null);
+          setReceiptGroup([]);
+        }}
         title={hi ? "फीस रसीद" : "Fee Receipt"}
         subtitle={receipt?.receipt_no || undefined}
         size="sm"
         footer={
           <>
-            {receipt &&
-              studentMap.get(receipt.student_id) &&
-              mobileOf(studentMap.get(receipt.student_id) as Student) && (
+            {receipt && receiptMobile && (
               <a
-                href={whatsappUrl(
-                  mobileOf(studentMap.get(receipt.student_id) as Student),
-                  `फीस रसीद (${receipt.receipt_no}) — ${ACADEMY_INFO.nameHi}\nनाम: ${studentMap.get(receipt.student_id)?.name}\nमाह: ${formatMonthLabel(receipt.month, "hi")}\nजमा: ${formatINR(receipt.amount_paid)}\nबाकी: ${formatINR(receiptBalance)}\nतिथि: ${formatDate(receipt.paid_on, "hi")}\n${renderTemplate(settings, "fees_receipt_footer_hi", {
-                    name: studentMap.get(receipt.student_id)?.name || "",
-                    amount: formatINR(receipt.amount_paid),
-                    balance: formatINR(receiptBalance),
-                    month: formatMonthLabel(receipt.month, "hi"),
-                    receipt_no: receipt.receipt_no || "",
-                    date: formatDate(receipt.paid_on, "hi"),
-                  })}`
-                )}
+                href={whatsappUrl(receiptMobile, receiptText)}
                 target="_blank"
                 rel="noreferrer"
-                className="min-h-[40px] px-4 rounded-lg bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                className="min-h-[40px] px-3 rounded-lg bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
               >
                 <MessageCircle size={14} /> WhatsApp
               </a>
             )}
-            <Button onClick={() => window.print()}>
+            <Button variant="secondary" onClick={queueReceiptSms}>
+              {hi ? "SMS भेजिए" : "Send SMS"}
+            </Button>
+            <Button variant="secondary" onClick={() => receiptImage("share")}>
+              <Share2 size={14} /> {hi ? "छवि साझा कीजिए" : "Share image"}
+            </Button>
+            <Button variant="secondary" onClick={() => receiptImage("download")}>
+              <Download size={14} /> {hi ? "छवि डाउनलोड" : "Download image"}
+            </Button>
+            <Button variant="secondary" onClick={() => window.print()}>
               <Printer size={14} /> {t("print")}
+            </Button>
+            <Button
+              onClick={() => {
+                setReceipt(null);
+                setReceiptGroup([]);
+                setStudentId("");
+                setAmountPaid("");
+                setTab("collect");
+              }}
+            >
+              <UserPlus size={14} /> {hi ? "अगला विद्यार्थी" : "Next student"}
             </Button>
           </>
         }
       >
         {receipt && (
-          <div className="print-card border border-slate-300 rounded-xl p-5 bg-white text-slate-900 space-y-3">
+          <div
+            ref={receiptRef}
+            className="print-card border border-slate-300 rounded-xl p-5 bg-white text-slate-900 space-y-3"
+          >
             <div className="flex items-center gap-3 pb-3 border-b border-slate-200">
               <img src={logoSrc} alt={hi ? "अकादमी का चिह्न" : "Academy logo"} className="w-10 h-10 rounded-lg object-cover" />
               <div>
@@ -2763,58 +3188,73 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
             </div>
             <div className="space-y-1.5 text-xs tabular-nums">
               <div className="flex justify-between"><span className="text-slate-500">रसीद क्रमांक</span><span className="font-mono font-semibold">{receipt.receipt_no}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">नाम</span><span className="font-semibold">{studentMap.get(receipt.student_id)?.name}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">माह</span><span>{formatMonthLabel(receipt.month, "hi")}</span></div>
               <div className="flex justify-between"><span className="text-slate-500">जमा तिथि</span><span>{formatDate(receipt.paid_on, "hi")}</span></div>
               <div className="flex justify-between"><span className="text-slate-500">भुगतान का तरीका</span><span>{methodLabel(receipt.method, true)}</span></div>
-              {Number(receipt.late_fee || 0) > 0 && (
-                <div className="flex justify-between"><span className="text-slate-500">विलंब शुल्क</span><span className="font-mono">{formatINR(receipt.late_fee)}</span></div>
-              )}
-              {(Array.isArray(receipt.heads)
-                ? (receipt.heads as unknown as Array<{ head?: string; amount?: number }>)
-                : []
-              ).map((h, i) => (
-                <div key={i} className="flex justify-between">
-                  <span className="text-slate-500">{h.head}</span>
-                  <span className="font-mono">{formatINR(h.amount)}</span>
+            </div>
+            <div className="border-t border-slate-200 pt-2 space-y-2 text-xs tabular-nums">
+              {receiptRows.map((r) => (
+                <div key={r.id} className="space-y-0.5">
+                  <div className="flex justify-between gap-2">
+                    <span className="font-semibold">
+                      {studentMap.get(r.student_id)?.name || "विद्यार्थी"}
+                      <span className="font-normal text-slate-500">
+                        {" · "}
+                        {formatMonthLabel(r.month, "hi")}
+                        {r.receipt_no && r.receipt_no !== receipt.receipt_no
+                          ? ` · ${r.receipt_no}`
+                          : ""}
+                      </span>
+                    </span>
+                    <span className="font-mono font-semibold">{formatINR(r.amount_paid)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-500">
+                    <span>कुल देय</span>
+                    <span className="font-mono">
+                      {formatINR(r.amount_due ?? r.amount_paid)}
+                      {Number(r.previous_balance || 0) > 0
+                        ? ` (पुराना बकाया ${formatINR(r.previous_balance)} सहित)`
+                        : ""}
+                    </span>
+                  </div>
+                  {Number(r.late_fee || 0) > 0 && (
+                    <div className="flex justify-between text-slate-500">
+                      <span>विलंब शुल्क</span>
+                      <span className="font-mono">{formatINR(r.late_fee)}</span>
+                    </div>
+                  )}
+                  {(Array.isArray(r.heads)
+                    ? (r.heads as unknown as Array<{ head?: string; amount?: number }>)
+                    : []
+                  ).map((h, i) => (
+                    <div key={i} className="flex justify-between text-slate-500">
+                      <span>{h.head}</span>
+                      <span className="font-mono">{formatINR(h.amount)}</span>
+                    </div>
+                  ))}
+                  {Number(r.advance_discount || 0) > 0 && (
+                    <div className="flex justify-between text-slate-500">
+                      <span>अग्रिम छूट</span>
+                      <span className="font-mono">−{formatINR(r.advance_discount)}</span>
+                    </div>
+                  )}
+                  {r.note && <div className="text-slate-500">{r.note}</div>}
                 </div>
               ))}
-              {Number(receipt.advance_months || 0) > 1 && (
-                <div className="flex justify-between">
-                  <span className="text-slate-500">
-                    अग्रिम फीस
-                  </span>
-                  <span>
-                    {receipt.advance_months} महीने
-                    {Number(receipt.advance_discount || 0) > 0
-                      ? ` · छूट ${formatINR(receipt.advance_discount)}`
-                      : ""}
-                  </span>
-                </div>
-              )}
-              {receipt.family_group && (
-                <div className="flex justify-between">
-                  <span className="text-slate-500">
-                    परिवार की एक साथ फीस
-                  </span>
-                  <span>यह हिस्सा</span>
-                </div>
-              )}
-              {Number(receipt.previous_balance || 0) > 0 && (
-                <div className="flex justify-between">
-                  <span className="text-slate-500">पुराना बकाया</span>
-                  <span className="font-mono">{formatINR(receipt.previous_balance)}</span>
-                </div>
-              )}
-              <div className="flex justify-between pt-2 border-t border-slate-200">
+            </div>
+            <div className="space-y-1.5 text-xs tabular-nums pt-2 border-t border-slate-200">
+              <div className="flex justify-between">
                 <span className="text-slate-500">कुल देय</span>
-                <span className="font-mono font-semibold">
-                  {formatINR(receipt.amount_due ?? receipt.amount_paid)}
-                </span>
+                <span className="font-mono font-semibold">{formatINR(receiptTotals.due)}</span>
               </div>
+              {receiptTotals.advDisc > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">कुल अग्रिम छूट</span>
+                  <span className="font-mono">−{formatINR(receiptTotals.advDisc)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-sm font-bold text-navy-900">
-                <span>जमा रकम</span>
-                <span className="font-mono">{formatINR(receipt.amount_paid)}</span>
+                <span>कुल जमा रकम</span>
+                <span className="font-mono">{formatINR(receiptTotals.paid)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">बाकी</span>
@@ -2825,8 +3265,8 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
             </div>
             <div className="pt-2.5 border-t border-slate-200 text-[11px] text-slate-600 whitespace-pre-line">
               {renderTemplate(settings, "fees_receipt_footer_hi", {
-                name: studentMap.get(receipt.student_id)?.name || "",
-                amount: formatINR(receipt.amount_paid),
+                name: receiptStudent?.name || "",
+                amount: formatINR(receiptTotals.paid),
                 balance: formatINR(receiptBalance),
                 month: formatMonthLabel(receipt.month, "hi"),
                 receipt_no: receipt.receipt_no || "",

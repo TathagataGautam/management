@@ -380,3 +380,70 @@ export const startSmsRunner = (): (() => void) => {
     window.removeEventListener("online", kick);
   };
 };
+
+/**
+ * Baki SMS radd kijiye — sirf 'pending' wali panti. Jo SMS bheja
+ * ja raha hai (sending) ya ja chuka hai, woh radd nahi hoga.
+ * Radd hua to true.
+ */
+export const cancelPendingSms = async (id: string): Promise<boolean> => {
+  const { data, error } = await sb
+    .from("sms_queue")
+    .update({ status: "cancelled", updated_at: new Date().toISOString() })
+    .eq("id", id)
+    .eq("status", "pending")
+    .select("id");
+  if (!error && data && data.length > 0) {
+    notifyQueueChanged();
+    return true;
+  }
+  return false;
+};
+
+/**
+ * Kai SMS ek saath kataar me daliye. Ek hi mobile par ek hi
+ * sandesh do baar nahi jayega (bhai-behen ke ek hi abhibhavak
+ * number par ek hi SMS). Ginti lautata hai: kitne gaye, kitne
+ * pehle se the (dedupe), kitne nahi ja sake.
+ */
+export const queueSmsBatch = async (
+  inputs: QueueSmsInput[]
+): Promise<{ queued: number; already: number; failed: number; skipped: number }> => {
+  const tally = { queued: 0, already: 0, failed: 0, skipped: 0 };
+  const seenMobiles = new Set<string>();
+  for (const input of inputs) {
+    const mobile = smsMobile(input.mobile);
+    if (!mobile || !input.message.trim()) {
+      tally.skipped += 1;
+      continue;
+    }
+    // Ek number, ek sandesh — wahi sandesh dobara na jaye.
+    const seenKey = `${mobile}|${input.message}`;
+    if (seenMobiles.has(seenKey)) {
+      tally.skipped += 1;
+      continue;
+    }
+    seenMobiles.add(seenKey);
+    const row: Record<string, unknown> = {
+      kind: input.kind,
+      mobile,
+      message: input.message,
+      student_id: input.studentId || null,
+      library_member_id: input.libraryMemberId || null,
+      family_id: input.familyId || null,
+      parent_link_id: input.parentLinkId || null,
+      teacher_id: input.teacherId || null,
+      staff_id: input.staffId || null,
+      month: input.month || null,
+      dedupe_key: input.dedupeKey || null,
+      status: "pending",
+    };
+    if (input.createdBy) row.created_by = input.createdBy;
+    const { error } = await sb.from("sms_queue").insert(row);
+    if (!error) tally.queued += 1;
+    else if (error.code === "23505") tally.already += 1;
+    else tally.failed += 1;
+  }
+  if (tally.queued > 0) notifyQueueChanged();
+  return tally;
+};

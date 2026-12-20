@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import {
   ShieldCheck,
@@ -20,10 +20,18 @@ import {
   MinusCircle,
   Globe,
   Copy,
+  LogOut,
+  ImageDown,
+  Share2,
+  ReceiptText,
+  UserRound,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { ACADEMY_INFO, formatDate, formatINR, formatMonthLabel, todayISO } from "../lib/utils";
-import { Button, Card, EmptyState, Field, Input, SegmentedTabs, StatusText, TableSkeleton } from "../components/ui/Primitives";
+import { Button, Card, EmptyState, Field, Input, SegmentedTabs, Sheet, StatusText, TableSkeleton } from "../components/ui/Primitives";
+import { Avatar } from "../components/PhotoCrop";
+import { downloadElementImage, shareElementImage } from "../lib/docImage";
+import type { Profile } from "../lib/types";
 
 /* ---------- Portal RPC Types ---------- */
 interface PortalPayment {
@@ -88,6 +96,16 @@ interface PortalTimetable {
 interface PortalStudent {
   id: string;
   name: string;
+  photo_url?: string | null;
+  father_name?: string | null;
+  mother_name?: string | null;
+  parent_name?: string | null;
+  mobile?: string | null;
+  address?: string | null;
+  dob?: string | null;
+  gender?: string | null;
+  attendance_rows?: Array<{ date: string; status: string }>;
+  fees_months?: Array<{ month: string; expected?: number; due?: number; paid: number }>;
   batch?: string | null;
   class_name?: string | null;
   admission_no?: string | null;
@@ -702,7 +720,374 @@ const UpiPaymentSection: React.FC<{
   );
 };
 
-export const PortalView: React.FC<{ token: string }> = ({ token }) => {
+
+/* ---------- Login wala portal (role = student) ---------- */
+// Profile se jude student + usi family/portal_email ke bhai-behen.
+// RLS (my_student_ids) sirf apna data deta hai; jo table na mile
+// woh hissa khali rahega, portal phir bhi khulega.
+async function loadLoggedInPortal(
+  profile: Profile
+): Promise<ParentPortalResponse> {
+  const month = todayISO().slice(0, 7);
+  const today = todayISO();
+  const yesterday = new Date(Date.now() - 86400000).toLocaleDateString("en-CA");
+  const email = (profile.email || "").trim().toLowerCase();
+
+  let { data: mine } = await sb
+    .from("students")
+    .select("*")
+    .eq("profile_id", profile.id)
+    .is("deleted_at", null)
+    .order("name");
+  if ((!mine || mine.length === 0) && email) {
+    const byEmail = await sb
+      .from("students")
+      .select("*")
+      .ilike("portal_email", email)
+      .is("deleted_at", null)
+      .order("name");
+    if (!byEmail.error && byEmail.data?.length) mine = byEmail.data;
+  }
+  const base = (mine || []) as Array<Record<string, unknown>>;
+  if (base.length === 0) return { ok: false, error: "no-student", students: [] };
+
+  // Bhai-behen: ek hi family_id ya ek hi portal_email.
+  const familyIds = Array.from(
+    new Set(base.map((x) => x.family_id).filter(Boolean) as string[])
+  );
+  const byId = new Map(base.map((x) => [String(x.id), x]));
+  if (familyIds.length > 0) {
+    const sib = await sb
+      .from("students")
+      .select("*")
+      .in("family_id", familyIds)
+      .is("deleted_at", null)
+      .order("name");
+    for (const row of (sib.data || []) as Array<Record<string, unknown>>)
+      byId.set(String(row.id), row);
+  }
+  if (email) {
+    const sib = await sb
+      .from("students")
+      .select("*")
+      .ilike("portal_email", email)
+      .is("deleted_at", null)
+      .order("name");
+    if (!sib.error)
+      for (const row of (sib.data || []) as Array<Record<string, unknown>>)
+        byId.set(String(row.id), row);
+  }
+  const rows = Array.from(byId.values()).sort((a, b) =>
+    String(a.name).localeCompare(String(b.name))
+  );
+  const ids = rows.map((x) => String(x.id));
+  const batchIds = Array.from(
+    new Set(rows.map((x) => x.batch_id).filter(Boolean) as string[])
+  );
+
+  const safe = async <T,>(q: PromiseLike<{ data: T | null; error: unknown }>) => {
+    try {
+      const r = await q;
+      return r.error ? null : r.data;
+    } catch {
+      return null;
+    }
+  };
+  const [batches, fees, att, marks, notices, timetable, sheets, notes, members] =
+    await Promise.all([
+      batchIds.length
+        ? safe(sb.from("batches").select("id,name,monthly_fee,fee_amount").in("id", batchIds))
+        : Promise.resolve(null),
+      safe(
+        sb.from("fees_payments").select("*").in("student_id", ids)
+          .is("deleted_at", null).order("paid_on", { ascending: false }).limit(200)
+      ),
+      safe(
+        sb.from("attendance").select("student_id,date,status").in("student_id", ids)
+          .is("deleted_at", null).order("date", { ascending: false }).limit(1000)
+      ),
+      safe(
+        sb.from("test_marks").select("*").in("student_id", ids)
+          .is("deleted_at", null).order("created_at", { ascending: false }).limit(100)
+      ),
+      safe(
+        sb.from("notices").select("title,body,event_date").is("deleted_at", null)
+          .eq("active", true).in("audience", ["all", "students"])
+          .order("created_at", { ascending: false }).limit(10)
+      ),
+      batchIds.length
+        ? safe(
+            sb.from("timetable").select("*").in("batch_id", batchIds)
+              .is("deleted_at", null).eq("active", true).order("start_time")
+          )
+        : Promise.resolve(null),
+      batchIds.length
+        ? safe(
+            sb.from("exam_sheets").select("*").in("batch_id", batchIds)
+              .is("deleted_at", null).order("created_at", { ascending: false }).limit(10)
+          )
+        : Promise.resolve(null),
+      safe(
+        sb.from("student_behaviour_notes").select("*").in("student_id", ids)
+          .eq("show_to_parent", true).is("deleted_at", null)
+          .order("note_date", { ascending: false }).limit(40)
+      ),
+      safe(
+        sb.from("library_members").select("*").in("student_id", ids)
+          .is("deleted_at", null)
+      ),
+    ]);
+  const testIds = Array.from(
+    new Set(((marks || []) as Array<Record<string, unknown>>).map((m) => String(m.test_id)))
+  );
+  const tests = testIds.length
+    ? await safe(sb.from("tests").select("*").in("id", testIds).is("deleted_at", null))
+    : null;
+  const memberRows = (members || []) as Array<Record<string, unknown>>;
+  const memberIds = memberRows.map((m) => String(m.id));
+  const [libPays, bookIssues] = await Promise.all([
+    memberIds.length
+      ? safe(
+          sb.from("library_payments").select("*").in("member_id", memberIds)
+            .is("deleted_at", null).order("paid_on", { ascending: false }).limit(100)
+        )
+      : Promise.resolve(null),
+    memberIds.length
+      ? safe(
+          sb.from("book_issues").select("*").in("member_id", memberIds)
+            .eq("status", "issued").is("deleted_at", null)
+        )
+      : Promise.resolve(null),
+  ]);
+  const bookIds = Array.from(
+    new Set(((bookIssues || []) as Array<Record<string, unknown>>).map((x) => String(x.book_id)))
+  );
+  const books = bookIds.length
+    ? await safe(sb.from("books").select("id,title,author").in("id", bookIds))
+    : null;
+  const teacherIds = Array.from(
+    new Set(
+      ((timetable || []) as Array<Record<string, unknown>>)
+        .map((x) => x.teacher_id)
+        .filter(Boolean) as string[]
+    )
+  );
+  const teacherRows = teacherIds.length
+    ? await safe(sb.from("teachers").select("id,name").in("id", teacherIds))
+    : null;
+
+  const batchOf = new Map(
+    ((batches || []) as Array<Record<string, unknown>>).map((b) => [String(b.id), b])
+  );
+  const testOf = new Map(
+    ((tests || []) as Array<Record<string, unknown>>).map((t) => [String(t.id), t])
+  );
+  const bookOf = new Map(
+    ((books || []) as Array<Record<string, unknown>>).map((b) => [String(b.id), b])
+  );
+  const teacherOf = new Map(
+    ((teacherRows || []) as Array<Record<string, unknown>>).map((t) => [
+      String(t.id),
+      String(t.name || ""),
+    ])
+  );
+  const num = (v: unknown) => Number(v || 0);
+
+  const students: PortalStudent[] = rows.map((st) => {
+    const sid = String(st.id);
+    const batch = st.batch_id ? batchOf.get(String(st.batch_id)) : undefined;
+    const monthlyFee = Math.max(
+      0,
+      num(st.fee_amount ?? batch?.monthly_fee ?? batch?.fee_amount) -
+        num(st.discount)
+    );
+    const myFees = ((fees || []) as Array<Record<string, unknown>>).filter(
+      (f) => String(f.student_id) === sid
+    );
+    const monthFees = myFees.filter((f) => String(f.month).slice(0, 7) === month);
+    const monthPaid = monthFees.reduce((sum, f) => sum + num(f.amount_paid), 0);
+    const monthDue = Math.max(
+      ...monthFees.map((f) => num(f.amount_due) + num(f.late_fee)),
+      monthlyFee
+    );
+    // Mahina-vaar fees: pravesh se is mahine tak (adhik se adhik 12).
+    const feesMonths: PortalStudent["fees_months"] = [];
+    const startYm = String(st.admission_date || `${month}-01`).slice(0, 7);
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(1);
+      d.setMonth(d.getMonth() - i);
+      const ym = d.toLocaleDateString("en-CA").slice(0, 7);
+      if (ym < startYm) continue;
+      const paid = myFees
+        .filter((f) => String(f.month).slice(0, 7) === ym)
+        .reduce((sum, f) => sum + num(f.amount_paid), 0);
+      feesMonths.push({ month: ym, expected: monthlyFee, paid });
+    }
+    const myAtt = ((att || []) as Array<Record<string, unknown>>).filter(
+      (a) => String(a.student_id) === sid
+    );
+    const count = (list: Array<Record<string, unknown>>, status: string) =>
+      list.filter((a) => a.status === status).length;
+    const monthAtt = myAtt.filter((a) => String(a.date).slice(0, 7) === month);
+    const myMarks = ((marks || []) as Array<Record<string, unknown>>).filter(
+      (m) => String(m.student_id) === sid
+    );
+    const member = memberRows.find((m) => String(m.student_id) === sid);
+    return {
+      id: sid,
+      name: String(st.name || ""),
+      photo_url: (st.photo_url as string) || null,
+      father_name: (st.father_name as string) || null,
+      mother_name: (st.mother_name as string) || null,
+      parent_name: (st.parent_name as string) || null,
+      mobile:
+        (st.father_mobile as string) ||
+        (st.mother_mobile as string) ||
+        (st.mobile as string) ||
+        null,
+      address: (st.address as string) || null,
+      dob: (st.dob as string) || null,
+      gender: (st.gender as string) || null,
+      batch: batch ? String(batch.name) : null,
+      class_name: (st.class_name as string) || null,
+      admission_no: (st.admission_no as string) || null,
+      admission_date: (st.admission_date as string) || null,
+      active: st.active !== false,
+      monthly_fee: monthlyFee,
+      month,
+      month_due: monthDue,
+      month_paid: monthPaid,
+      total_balance: (feesMonths || []).reduce(
+        (sum, fm) => sum + Math.max(0, num(fm.expected) - fm.paid),
+        0
+      ),
+      payments: myFees.slice(0, 24).map((f) => ({
+        month: String(f.month),
+        amount_due: num(f.amount_due),
+        amount_paid: num(f.amount_paid),
+        late_fee: num(f.late_fee),
+        paid_on: String(f.paid_on),
+        method: (f.method as string) || null,
+        receipt_no: (f.receipt_no as string) || null,
+      })),
+      fees_months: feesMonths,
+      exam_sheets: ((sheets || []) as Array<Record<string, unknown>>)
+        .filter((x) => String(x.batch_id) === String(st.batch_id))
+        .slice(0, 3)
+        .map((x) => ({
+          title: String(x.title || ""),
+          rows: (Array.isArray(x.rows) ? x.rows : []) as PortalExamSheet["rows"],
+          note: (x.note as string) || null,
+        })),
+      behaviour_notes: ((notes || []) as Array<Record<string, unknown>>)
+        .filter((n) => String(n.student_id) === sid)
+        .slice(0, 20)
+        .map((n) => ({
+          note_date: String(n.note_date),
+          kind: String(n.kind),
+          note: String(n.note),
+        })),
+      merit: null,
+      attendance_all: {
+        present: count(myAtt, "present"),
+        absent: count(myAtt, "absent"),
+        leave: count(myAtt, "leave"),
+        today:
+          (myAtt.find((a) => String(a.date).slice(0, 10) === today)
+            ?.status as string) || null,
+        yesterday:
+          (myAtt.find((a) => String(a.date).slice(0, 10) === yesterday)
+            ?.status as string) || null,
+      },
+      attendance_rows: myAtt.slice(0, 60).map((a) => ({
+        date: String(a.date).slice(0, 10),
+        status: String(a.status),
+      })),
+      attendance: {
+        month,
+        present: count(monthAtt, "present"),
+        absent: count(monthAtt, "absent"),
+        leave: count(monthAtt, "leave"),
+      },
+      tests: myMarks
+        .map((m) => {
+          const t = testOf.get(String(m.test_id));
+          if (!t) return null;
+          const subjects = (Array.isArray(t.subjects) ? t.subjects : []) as Array<{
+            name: string;
+            max: number;
+          }>;
+          return {
+            title: String(t.title || ""),
+            test_date: String(t.test_date || ""),
+            subjects,
+            marks: (m.marks as Record<string, number>) || {},
+            total: num(m.total),
+            percentage: num(m.percentage),
+            absent: m.absent === true,
+            max: subjects.reduce((sum, x) => sum + num(x.max), 0),
+          } as PortalTest;
+        })
+        .filter(Boolean) as PortalTest[],
+      notices: ((notices || []) as Array<Record<string, unknown>>).map((n) => ({
+        title: String(n.title || ""),
+        body: (n.body as string) || null,
+        event_date: (n.event_date as string) || null,
+      })),
+      timetable: ((timetable || []) as Array<Record<string, unknown>>)
+        .filter((x) => String(x.batch_id) === String(st.batch_id))
+        .map((x) => ({
+          day_of_week: Number(x.day_of_week),
+          start_time: String(x.start_time || ""),
+          end_time: (x.end_time as string) || null,
+          subject: String(x.subject || ""),
+          note: (x.note as string) || null,
+          teacher: x.teacher_id ? teacherOf.get(String(x.teacher_id)) || null : null,
+        })),
+      library: member
+        ? {
+            name: String(member.name || st.name || ""),
+            seat_no: (member.seat_no as number) || null,
+            fee_amount: num(member.fee_amount),
+            month,
+            month_paid: ((libPays || []) as Array<Record<string, unknown>>)
+              .filter(
+                (x) =>
+                  String(x.member_id) === String(member.id) &&
+                  String(x.month).slice(0, 7) === month
+              )
+              .reduce((sum, x) => sum + num(x.amount), 0),
+            payments: ((libPays || []) as Array<Record<string, unknown>>)
+              .filter((x) => String(x.member_id) === String(member.id))
+              .slice(0, 24)
+              .map((x) => ({
+                month: String(x.month),
+                amount: num(x.amount),
+                paid_on: String(x.paid_on),
+                method: (x.method as string) || null,
+                receipt_no: (x.receipt_no as string) || null,
+              })),
+            books: ((bookIssues || []) as Array<Record<string, unknown>>)
+              .filter((x) => String(x.member_id) === String(member.id))
+              .map((x) => ({
+                title: String(bookOf.get(String(x.book_id))?.title || ""),
+                author: (bookOf.get(String(x.book_id))?.author as string) || null,
+                issue_date: String(x.issue_date || ""),
+                due_date: String(x.due_date || ""),
+              })),
+          }
+        : null,
+    };
+  });
+  return { ok: true, month, students, library_member: null };
+}
+
+export const PortalView: React.FC<{
+  token?: string;
+  profile?: Profile;
+  onSignOut?: () => void;
+}> = ({ token = "", profile, onSignOut }) => {
   const [lang, setLang] = useState<"en" | "hi">("hi");
   const [parentData, setParentData] = useState<ParentPortalResponse | null>(null);
   const [employeeData, setEmployeeData] = useState<EmployeePortalResponse | null>(null);
@@ -714,6 +1099,9 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
   // Online UPI hisaab (portal_payment_info). Migration na chala ho
   // to ye khali rahega aur portal pehle jaisa chalega.
   const [payInfo, setPayInfo] = useState<PayInfo | null>(null);
+  const [receiptFor, setReceiptFor] = useState<PortalPayment | null>(null);
+  const [resultFor, setResultFor] = useState<PortalTest | null>(null);
+  const docCardRef = useRef<HTMLDivElement>(null);
 
   const loadPayInfo = async () => {
     try {
@@ -729,6 +1117,16 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
     let alive = true;
     const load = async () => {
       try {
+        if (profile) {
+          const data = await loadLoggedInPortal(profile);
+          if (!alive) return;
+          if (data.ok && (data.students?.length || 0) > 0) {
+            setParentData(data);
+          } else {
+            setError("no-student");
+          }
+          return;
+        }
         const pRes = await sb.rpc("parent_view", { p_token: token });
         const pPayload = pRes.data as ParentPortalResponse | null;
         if (pPayload && !pRes.error) {
@@ -773,7 +1171,8 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
     return () => {
       alive = false;
     };
-  }, [token]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, profile?.id]);
 
   const students = parentData?.students || [];
   const student = students[studentIdx] || null;
@@ -833,6 +1232,15 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
             >
               <Globe size={13} /> {lang === "en" ? "हिंदी" : "EN"}
             </button>
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="min-h-[40px] sm:min-h-[36px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogOut size={13} /> {lang === "hi" ? "लॉग आउट" : "Log out"}
+              </button>
+            )}
             {!loading && !error && (
               <button
                 type="button"
@@ -859,7 +1267,11 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
               <AlertCircle size={20} className="shrink-0 mt-0.5" />
               <div>
                 <div className="font-semibold">
-                  {error === "invalid-link"
+                  {error === "no-student"
+                    ? lang === "hi"
+                      ? "आपके खाते से कोई विद्यार्थी जुड़ा नहीं है। कृपया अकादमी से अपना ईमेल विद्यार्थी के साथ जुड़वाइए।"
+                      : "No student is linked to your account yet. Please ask the academy to link your email with the student."
+                    : error === "invalid-link"
                     ? lang === "hi"
                       ? "यह लिंक सही नहीं है या इसका समय पूरा हो गया है। कृपया अकादमी से नया लिंक माँग लीजिए।"
                       : "This link is invalid or has expired. Please ask the academy for a new link."
@@ -908,6 +1320,13 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
             {/* Student Hero */}
             <Card>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <Avatar
+                    name={student.name}
+                    photoUrl={student.photo_url}
+                    className="w-16 h-16 ring-2 ring-gold-500/50"
+                    textClassName="text-xl"
+                  />
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
@@ -940,6 +1359,7 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
                       .filter(Boolean)
                       .join(" · ")}
                   </div>
+                </div>
                 </div>
                 <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-400 font-medium shrink-0">
                   <ShieldCheck size={14} />
@@ -1141,6 +1561,77 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
                   </div>
                 </Card>
 
+                {/* Profile jaankari (jo field mile wahi) */}
+                {(student.father_name || student.parent_name || student.mother_name ||
+                  student.mobile || student.address || student.dob) && (
+                  <Card>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white mb-2 flex items-center gap-1.5">
+                      <UserRound size={15} className="text-gold-600" />{" "}
+                      {lang === "hi" ? "विद्यार्थी जानकारी" : "Student Profile"}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 text-xs">
+                      {[
+                        [lang === "hi" ? "पिता का नाम" : "Father's Name", student.father_name || student.parent_name],
+                        [lang === "hi" ? "माता का नाम" : "Mother's Name", student.mother_name],
+                        [lang === "hi" ? "मोबाइल" : "Mobile", student.mobile],
+                        [lang === "hi" ? "जन्म तिथि" : "Date of Birth", student.dob ? formatDate(student.dob, lang) : null],
+                        [lang === "hi" ? "पता" : "Address", student.address],
+                        [lang === "hi" ? "बैच" : "Batch", student.batch],
+                        [lang === "hi" ? "कक्षा" : "Class", student.class_name],
+                        [lang === "hi" ? "प्रवेश क्रमांक" : "Admission No.", student.admission_no],
+                      ]
+                        .filter(([, v]) => !!v)
+                        .map(([k, v]) => (
+                          <div key={k as string} className="py-1.5 flex justify-between gap-3 border-b border-slate-50 dark:border-[#1A2940]">
+                            <span className="text-slate-500">{k}</span>
+                            <span className="font-medium text-slate-900 dark:text-white text-right">{v}</span>
+                          </div>
+                        ))}
+                    </div>
+                  </Card>
+                )}
+
+                {/* Pichhle 7 din + tariq-vaar upasthiti */}
+                {!!student.attendance_rows?.length && (
+                  <Card>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white mb-3 flex items-center gap-1.5">
+                      <CalendarCheck size={15} className="text-gold-600" />{" "}
+                      {lang === "hi" ? "तारीख़-वार उपस्थिति" : "Date-wise Attendance"}
+                    </div>
+                    <div className="flex gap-1.5 mb-3">
+                      {Array.from({ length: 7 }, (_, i) => {
+                        const d = new Date(Date.now() - (6 - i) * 86400000);
+                        const iso = d.toLocaleDateString("en-CA");
+                        const row = student.attendance_rows?.find((r) => r.date === iso);
+                        const cls =
+                          row?.status === "present"
+                            ? "bg-emerald-600 text-white"
+                            : row?.status === "absent"
+                              ? "bg-rose-600 text-white"
+                              : row?.status === "leave"
+                                ? "bg-amber-500 text-white"
+                                : "bg-slate-100 dark:bg-[#0D1626] text-slate-400";
+                        return (
+                          <div key={iso} className={`flex-1 rounded-lg py-1.5 text-center text-[10px] font-semibold ${cls}`}>
+                            {(lang === "hi" ? DAY_NAMES_HI : DAY_NAMES_EN)[d.getDay()]}
+                            <span className="block text-xs tabular-nums">{d.getDate()}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="divide-y divide-slate-100 dark:divide-[#1A2940] text-xs max-h-64 overflow-y-auto">
+                      {student.attendance_rows.slice(0, 31).map((r) => (
+                        <div key={r.date} className="py-1.5 flex items-center justify-between">
+                          <span className="tabular-nums text-slate-600 dark:text-slate-300">
+                            {formatDate(r.date, lang)}
+                          </span>
+                          <AttBadge status={r.status} lang={lang} />
+                        </div>
+                      ))}
+                    </div>
+                  </Card>
+                )}
+
                 {/* Latest Merit List */}
                 {student.merit && (
                   <Card>
@@ -1249,6 +1740,50 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
                     </div>
                   </div>
                 </div>
+                {!!student.fees_months?.length && (
+                  <div className="mb-4">
+                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2">
+                      {lang === "hi" ? "महीना-वार फीस" : "Month-wise Fees"}
+                    </div>
+                    <div className="space-y-1.5">
+                      {[...student.fees_months].reverse().map((fm) => {
+                        const expected = Number(fm.expected ?? fm.due ?? student.monthly_fee ?? 0);
+                        const paid = Number(fm.paid || 0);
+                        const state =
+                          expected > 0 && paid >= expected
+                            ? "paid"
+                            : paid > 0
+                              ? "partial"
+                              : "due";
+                        return (
+                          <div key={fm.month} className="flex items-center justify-between gap-3 text-xs tabular-nums">
+                            <span className="text-slate-600 dark:text-slate-300">
+                              {formatMonthLabel(fm.month, lang)}
+                            </span>
+                            <span className="text-slate-500">
+                              {formatINR(paid)} / {formatINR(expected)}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full font-semibold ${
+                                state === "paid"
+                                  ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                  : state === "partial"
+                                    ? "bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                                    : "bg-rose-100 text-rose-800 dark:bg-rose-950/50 dark:text-rose-300"
+                              }`}
+                            >
+                              {state === "paid"
+                                ? lang === "hi" ? "जमा" : "Paid"
+                                : state === "partial"
+                                  ? `${lang === "hi" ? "आंशिक" : "Partial"} · ${formatINR(Math.max(0, expected - paid))} ${lang === "hi" ? "बाकी" : "due"}`
+                                  : `${lang === "hi" ? "बाकी" : "Due"} ${formatINR(expected)}`}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 {!student.payments?.length ? (
                   <EmptyState icon={<Wallet size={20} />} title={lang === "hi" ? "अभी कोई भुगतान दर्ज नहीं" : "No fee payments recorded"} />
                 ) : (
@@ -1272,6 +1807,14 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
                           <div className="font-mono font-bold text-emerald-700 dark:text-emerald-400 text-sm">
                             {formatINR(p.amount_paid ?? p.amount ?? 0)}
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => setReceiptFor(p)}
+                            className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-navy-700 dark:text-gold-400 hover:underline cursor-pointer"
+                          >
+                            <ReceiptText size={12} />
+                            {lang === "hi" ? "रसीद देखिए" : "View Receipt"}
+                          </button>
                         </div>
                       </div>
                     ))}
@@ -1288,6 +1831,52 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
                     <Award size={15} className="text-gold-600" />{" "}
                     {lang === "hi" ? "टेस्ट परिणाम" : "Test Results"}
                   </div>
+                  {!!student.tests?.length && (() => {
+                    const agg = new Map<string, { tests: number; got: number; max: number }>();
+                    for (const tst of student.tests || []) {
+                      if (tst.absent) continue;
+                      for (const sub of tst.subjects || []) {
+                        const v = Number(subjectMark(tst, sub.name));
+                        if (!Number.isFinite(v)) continue;
+                        const cur = agg.get(sub.name) || { tests: 0, got: 0, max: 0 };
+                        cur.tests += 1;
+                        cur.got += v;
+                        cur.max += Number(sub.max || 0);
+                        agg.set(sub.name, cur);
+                      }
+                    }
+                    if (agg.size === 0) return null;
+                    return (
+                      <div className="mb-4">
+                        <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2">
+                          {lang === "hi" ? "विषय-वार कुल परिणाम" : "Subject-wise Totals"}
+                        </div>
+                        <div className="space-y-2">
+                          {Array.from(agg.entries()).map(([name, a]) => {
+                            const pct = a.max > 0 ? Math.round((a.got / a.max) * 100) : 0;
+                            return (
+                              <div key={name} className="text-xs tabular-nums">
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="font-medium text-slate-800 dark:text-slate-100">
+                                    {name}
+                                    <span className="text-slate-500 font-normal">
+                                      {" "}· {a.tests} {lang === "hi" ? "टेस्ट" : "tests"}
+                                    </span>
+                                  </span>
+                                  <span className="text-slate-600 dark:text-slate-300">
+                                    {a.got} / {a.max} · <b>{pct}%</b>
+                                  </span>
+                                </div>
+                                <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 mt-1 overflow-hidden">
+                                  <div className="h-full rounded-full bg-emerald-600" style={{ width: `${Math.min(100, pct)}%` }} />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   {!student.tests?.length ? (
                     <EmptyState icon={<Award size={18} />} title={lang === "hi" ? "अभी कोई टेस्ट परिणाम नहीं" : "No test results yet"} />
                   ) : (
@@ -1324,6 +1913,14 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
                               ))}
                             </div>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setResultFor(tst)}
+                            className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-navy-700 dark:text-gold-400 hover:underline cursor-pointer"
+                          >
+                            <Award size={12} />
+                            {lang === "hi" ? "परिणाम पत्र देखिए" : "View Result Card"}
+                          </button>
                         </div>
                       ))}
                     </div>
@@ -1899,6 +2496,152 @@ export const PortalView: React.FC<{ token: string }> = ({ token }) => {
             {ACADEMY_INFO.website}
           </div>
         </div>
+        {/* Raseed / parinaam patra */}
+        <Sheet
+          open={!!receiptFor || !!resultFor}
+          onClose={() => {
+            setReceiptFor(null);
+            setResultFor(null);
+          }}
+          title={
+            receiptFor
+              ? lang === "hi" ? "फीस रसीद" : "Fee Receipt"
+              : lang === "hi" ? "परिणाम पत्र" : "Result Card"
+          }
+          size="md"
+          footer={
+            <>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={async () => {
+                  if (!docCardRef.current) return;
+                  const ok = await shareElementImage(
+                    docCardRef.current,
+                    receiptFor ? "fees-receipt.jpg" : "result-card.jpg",
+                    receiptFor
+                      ? lang === "hi" ? "फीस रसीद" : "Fee Receipt"
+                      : lang === "hi" ? "परिणाम पत्र" : "Result Card"
+                  ).catch(() => false);
+                  if (!ok && docCardRef.current)
+                    await downloadElementImage(
+                      docCardRef.current,
+                      receiptFor ? "fees-receipt.jpg" : "result-card.jpg"
+                    ).catch(() => undefined);
+                }}
+              >
+                <Share2 size={13} /> {lang === "hi" ? "छवि साझा कीजिए" : "Share Image"}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  docCardRef.current &&
+                  downloadElementImage(
+                    docCardRef.current,
+                    receiptFor ? "fees-receipt.jpg" : "result-card.jpg"
+                  ).catch(() => undefined)
+                }
+              >
+                <ImageDown size={13} /> {lang === "hi" ? "छवि उतारिए" : "Download Image"}
+              </Button>
+              <Button size="sm" onClick={() => window.print()}>
+                <Printer size={13} /> {lang === "hi" ? "छापिए" : "Print"}
+              </Button>
+            </>
+          }
+        >
+          <div ref={docCardRef} className="bg-white text-[#1c2b1e] border border-[#d8e2d9] rounded-xl p-5">
+            <div className="flex items-center gap-3 pb-2 border-b-[2.5px] border-[#c8a23a]">
+              <img src={ACADEMY_INFO.defaultLogo} alt="" className="w-12 h-12 rounded-full object-cover border-2 border-[#c8a23a]" />
+              <div>
+                <div className="text-lg font-extrabold text-[#14532d] leading-tight">
+                  {lang === "hi" ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn}
+                </div>
+                <div className="text-xs text-[#5f7266]">
+                  {lang === "hi" ? ACADEMY_INFO.addressHi : ACADEMY_INFO.addressEn} · {ACADEMY_INFO.phone}
+                </div>
+              </div>
+            </div>
+            {receiptFor && student && (
+              <div className="text-sm mt-3 space-y-1.5 tabular-nums">
+                <div className="font-bold text-base">
+                  {lang === "hi" ? "फीस रसीद" : "Fee Receipt"}
+                  {receiptFor.receipt_no ? ` · ${receiptFor.receipt_no}` : ""}
+                </div>
+                {[
+                  [lang === "hi" ? "विद्यार्थी" : "Student", student.name],
+                  [lang === "hi" ? "बैच" : "Batch", student.batch || "—"],
+                  [lang === "hi" ? "महीना" : "Month", formatMonthLabel(receiptFor.month, lang)],
+                  [lang === "hi" ? "जमा तारीख़" : "Paid on", formatDate(receiptFor.paid_on, lang)],
+                  [lang === "hi" ? "माध्यम" : "Method", methodLabel(receiptFor.method, lang) || "—"],
+                  ...(Number(receiptFor.late_fee || 0) > 0
+                    ? [[lang === "hi" ? "विलंब शुल्क" : "Late fee", formatINR(receiptFor.late_fee)]]
+                    : []),
+                ].map(([k, v]) => (
+                  <div key={k} className="flex justify-between gap-3 border-b border-dotted border-[#cbd5c9] py-1">
+                    <span className="text-[#5f7266]">{k}</span>
+                    <b>{v}</b>
+                  </div>
+                ))}
+                <div className="flex justify-between gap-3 pt-2 text-base">
+                  <span>{lang === "hi" ? "जमा रकम" : "Amount Paid"}</span>
+                  <b className="text-[#14532d]">
+                    {formatINR(receiptFor.amount_paid ?? receiptFor.amount ?? 0)}
+                  </b>
+                </div>
+              </div>
+            )}
+            {resultFor && student && (
+              <div className="text-sm mt-3 tabular-nums">
+                <div className="font-bold text-base">
+                  {lang === "hi" ? "परिणाम पत्र" : "Result Card"} — {resultFor.title}
+                </div>
+                <div className="text-xs text-[#5f7266] mt-0.5">
+                  {student.name}
+                  {student.batch ? ` · ${student.batch}` : ""} ·{" "}
+                  {formatDate(resultFor.test_date, lang)}
+                </div>
+                {resultFor.absent ? (
+                  <p className="mt-3 font-semibold text-rose-700">
+                    {lang === "hi" ? "इस टेस्ट में अनुपस्थित रहे।" : "Absent in this test."}
+                  </p>
+                ) : (
+                  <>
+                    <table className="w-full mt-3 text-sm">
+                      <thead>
+                        <tr className="border-b border-[#cbd5c9] text-left text-xs text-[#5f7266]">
+                          <th className="py-1.5 pr-3">{lang === "hi" ? "विषय" : "Subject"}</th>
+                          <th className="py-1.5 pr-3 text-right">{lang === "hi" ? "अंक" : "Marks"}</th>
+                          <th className="py-1.5 text-right">{lang === "hi" ? "पूर्णांक" : "Max"}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(resultFor.subjects || []).map((sub) => (
+                          <tr key={sub.name} className="border-b border-[#eef3ee]">
+                            <td className="py-1.5 pr-3 font-medium">{sub.name}</td>
+                            <td className="py-1.5 pr-3 text-right font-mono">{subjectMark(resultFor, sub.name)}</td>
+                            <td className="py-1.5 text-right font-mono">{sub.max}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <div className="flex justify-between gap-3 pt-2.5 text-base font-bold">
+                      <span>{lang === "hi" ? "कुल अंक" : "Total"}</span>
+                      <span className="text-[#14532d]">
+                        {resultFor.total ?? 0} / {resultFor.max ?? 0} · {resultFor.percentage ?? 0}%
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            <div className="mt-4 pt-2 border-t border-[#c8a23a] text-xs text-[#5f7266] text-center">
+              {lang === "hi" ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn} · {ACADEMY_INFO.phone}
+            </div>
+          </div>
+        </Sheet>
+
       </div>
     </div>
   );

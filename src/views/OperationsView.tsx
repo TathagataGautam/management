@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Plus, Megaphone, UserPlus, Package, MessageCircle, Phone, Pencil,
   Trash2, CalendarOff, DoorOpen, ArrowDownToLine, ArrowUpFromLine,
-  Check, X, Search, History,
+  Check, X, Search, History, Send,
+  ChevronLeft, ChevronRight,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -18,7 +19,12 @@ import {
   SegmentedTabs, Select, Sheet, StatusText, Textarea, useToast,
 } from "../components/ui/Primitives";
 import { DashboardLinkPanel } from "../components/port/OperationsExtras";
-import { renderTemplate } from "../lib/templates";
+import {
+  renderSmsTemplate,
+  renderTemplate,
+  smsMobile,
+} from "../lib/templates";
+import { queueSmsBatch } from "../lib/smsBridge";
 import { TimeSelect } from "../components/TimeSelect";
 
 /*
@@ -48,7 +54,7 @@ const dayCount = (from?: string | null, to?: string | null) => {
 const fmtTime = (t?: string | null) => (t ? t.slice(0, 5) : "");
 
 export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
-  const { profile, batches, teachers, staff, isManager, refreshCore, settings } = useAppData();
+  const { profile, batches, teachers, staff, students, isManager, refreshCore, settings } = useAppData();
   const { lang } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
@@ -189,6 +195,17 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
   const [showInactive, setShowInactive] = useState(false);
   const [enqForm, setEnqForm] = useState<Partial<Enquiry> | null>(null);
   const [enqFilter, setEnqFilter] = useState<string>("all");
+  const [enqView, setEnqView] = useState<"list" | "board">("list");
+  const [holiday, setHoliday] = useState({
+    type: "holiday" as "holiday" | "extra",
+    batch_id: "all",
+    from_date: today,
+    to_date: today,
+    start_time: "10:00",
+    end_time: "",
+    note: "",
+  });
+  const [holidaySending, setHolidaySending] = useState(false);
   const [enqSearch, setEnqSearch] = useState("");
   const [leaveForm, setLeaveForm] = useState<{
     person: string; from_date: string; to_date: string; reason: string;
@@ -304,7 +321,163 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
     const { error } = await sb.from("notices")
       .update({ active: !n.active }).eq("id", n.id);
     if (error) return fail(error, "Failed");
-    load();
+    await load();
+    toast(
+      n.active
+        ? hi ? "सूचना बंद कर दी गई है।" : "Notice deactivated."
+        : hi ? "सूचना फिर चालू कर दी गई है।" : "Notice reactivated.",
+      {
+        tone: "success",
+        undoLabel: L.undo,
+        onUndo: async () => {
+          const { error: undoError } = await sb.from("notices")
+            .update({ active: n.active }).eq("id", n.id);
+          if (undoError) return fail(undoError, "Failed");
+          await load();
+        },
+      }
+    );
+  };
+
+  /* ---------- Avakash / atirikt kaksha SMS ---------- */
+  const holidayRecipients = useMemo(() => {
+    const seen = new Map<string, (typeof students)[number]>();
+    for (const st of students) {
+      if (!st.active) continue;
+      if (holiday.batch_id !== "all" && st.batch_id !== holiday.batch_id)
+        continue;
+      const mobile = smsMobile(st.father_mobile || st.mother_mobile || st.mobile);
+      if (mobile.length !== 10 || seen.has(mobile)) continue;
+      seen.set(mobile, st);
+    }
+    return Array.from(seen.entries()).map(([mobile, student]) => ({
+      mobile,
+      student,
+    }));
+  }, [students, holiday.batch_id]);
+
+  const holidayTimeHi = (v: string): string => {
+    const m = /^(\d{1,2}):(\d{2})/.exec(v || "");
+    if (!m) return v || "";
+    const h = Number(m[1]);
+    return `${h % 12 || 12}:${m[2]} ${h >= 12 ? "अपराह्न" : "पूर्वाह्न"}`;
+  };
+
+  const holidayMessage = (): string => {
+    const batchName =
+      holiday.batch_id === "all"
+        ? "सभी बैच"
+        : batches.find((b) => b.id === holiday.batch_id)?.name || "";
+    const base =
+      holiday.type === "holiday"
+        ? renderSmsTemplate(settings, "holiday_sms", {
+            from_date: formatDate(holiday.from_date, "hi"),
+            to_date: formatDate(holiday.to_date || holiday.from_date, "hi"),
+            date: formatDate(holiday.from_date, "hi"),
+            batch: batchName,
+            note: holiday.note.trim(),
+          })
+        : renderSmsTemplate(settings, "extra_class_sms", {
+            batch: batchName,
+            date: formatDate(holiday.from_date, "hi"),
+            time:
+              holidayTimeHi(holiday.start_time) +
+              (holiday.end_time
+                ? ` से ${holidayTimeHi(holiday.end_time)}`
+                : ""),
+            note: holiday.note.trim(),
+          });
+    const note = holiday.note.trim();
+    return note && !base.includes(note) ? `${base} ${note}` : base;
+  };
+
+  const sendHolidaySms = async () => {
+    if (holidaySending) return;
+    if (!holiday.from_date) {
+      return toast(
+        hi ? "कृपया तारीख़ चुनिए।" : "Please choose a date.",
+        { tone: "error" }
+      );
+    }
+    if (
+      holiday.type === "holiday" &&
+      holiday.to_date &&
+      holiday.to_date < holiday.from_date
+    ) {
+      return toast(
+        hi
+          ? "अवकाश की अंतिम तारीख़ पहली तारीख़ से पहले नहीं हो सकती।"
+          : "The last holiday date cannot be before the first date.",
+        { tone: "error" }
+      );
+    }
+    if (holidayRecipients.length === 0) {
+      return toast(
+        hi
+          ? "मोबाइल नंबर वाले विद्यार्थी नहीं मिले।"
+          : "No students with a mobile number were found.",
+        { tone: "error" }
+      );
+    }
+    const message = holidayMessage();
+    if (
+      !window.confirm(
+        hi
+          ? `${holidayRecipients.length} नंबरों पर यह SMS भेजा जाए?\n\n${message}`
+          : `Send this SMS to ${holidayRecipients.length} number(s)?\n\n${message}`
+      )
+    )
+      return;
+    setHolidaySending(true);
+    try {
+      const batchName =
+        holiday.batch_id === "all"
+          ? hi ? "सभी बैच" : "All batches"
+          : batches.find((b) => b.id === holiday.batch_id)?.name || "";
+      const title =
+        holiday.type === "holiday"
+          ? hi ? "अवकाश की सूचना" : "Holiday Notice"
+          : hi ? "अतिरिक्त कक्षा की सूचना" : "Extra Class Notice";
+      // Suchna-patt par bhi ye baat aa jaye.
+      const { error: noticeError } = await sb.from("notices").insert({
+        title: `${title} — ${batchName}`,
+        body: message,
+        event_date: holiday.from_date,
+        audience: "students",
+        active: true,
+      });
+      if (noticeError) throw noticeError;
+      const scope = holiday.batch_id;
+      const tally = await queueSmsBatch(
+        holidayRecipients.map(({ mobile, student }) => ({
+          // Database me atirikt kaksha ka alag prakar nahi hai,
+          // isliye dono ke liye 'holiday' prakar jata hai.
+          kind: "holiday",
+          mobile,
+          message,
+          studentId: student.id,
+          dedupeKey:
+            `holiday:${holiday.type}:${scope}:${holiday.from_date}:` +
+            `${holiday.type === "holiday" ? holiday.to_date || holiday.from_date : holiday.start_time}:` +
+            `${mobile}:${today}`,
+          createdBy: profile?.id || null,
+        }))
+      );
+      toast(
+        hi
+          ? `सूचना पट्ट पर लग गई है। ${tally.queued} SMS कतार में डाल दिए गए हैं${tally.already ? `, ${tally.already} पहले से कतार में हैं` : ""}${tally.failed ? `, ${tally.failed} नहीं जा सके` : ""}।`
+          : `Posted on the notice board. ${tally.queued} SMS added to the queue${tally.already ? `, ${tally.already} already queued` : ""}${tally.failed ? `, ${tally.failed} failed` : ""}.`,
+        { tone: tally.failed ? "error" : "success" }
+      );
+      await load();
+    } catch (err) {
+      fail(
+        err,
+        hi ? "SMS भेजा नहीं जा सका।" : "The SMS could not be sent."
+      );
+    } finally {
+      setHolidaySending(false);
+    }
   };
 
   const sortedNotices = useMemo(() => {
@@ -351,11 +524,32 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
   };
 
   const setEnquiryStatus = async (enq: Enquiry, status: string) => {
+    const previous = String(enq.status);
+    if (previous === status) return;
     const { error } = await sb.from("enquiries")
       .update({ status }).eq("id", enq.id);
     if (error) return fail(error, "Failed");
     setEnquiries((cur) =>
       cur.map((x) => (x.id === enq.id ? { ...x, status } : x)));
+    toast(
+      hi
+        ? `${enq.name} की स्थिति ‘${L.enqStatus[status] || status}’ कर दी गई है।`
+        : `${enq.name} moved to ${L.enqStatus[status] || status}.`,
+      {
+        tone: "success",
+        undoLabel: L.undo,
+        onUndo: async () => {
+          const { error: undoError } = await sb.from("enquiries")
+            .update({ status: previous }).eq("id", enq.id);
+          if (undoError) return fail(undoError, "Failed");
+          setEnquiries((cur) =>
+            cur.map((x) =>
+              x.id === enq.id ? { ...x, status: previous } : x
+            )
+          );
+        },
+      }
+    );
   };
 
   const convertToStudent = async (enq: Enquiry) => {
@@ -381,6 +575,13 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
     }
   };
 
+  const admittedEnquiries = enquiries.filter(
+    (e) => e.status === "admitted"
+  ).length;
+  const admissionRate =
+    enquiries.length > 0
+      ? Math.round((admittedEnquiries / enquiries.length) * 100)
+      : 0;
   const openEnquiries = enquiries.filter(
     (e) => e.status !== "admitted" && e.status !== "not_interested");
   const dueToday = openEnquiries.filter((e) => e.follow_up_date === today).length;
@@ -675,6 +876,151 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
       {/* ---------- SMS & dashboard links (manager) ---------- */}
       {visibleTab === "smslinks" && isManager && <DashboardLinkPanel />}
 
+
+      {/* ---------- Avakash / atirikt kaksha SMS (manager) ---------- */}
+      {visibleTab === "notices" && isManager && (
+        <Card>
+          <SectionHeader
+            title={hi ? "अवकाश / अतिरिक्त कक्षा SMS" : "Holiday / Extra Class SMS"}
+            subtitle={
+              hi
+                ? "अभिभावकों को SMS जाएगा और सूचना पट्ट पर भी लग जाएगा। एक नंबर पर एक ही SMS जाएगा।"
+                : "Parents get an SMS and it is also posted on the notice board. One SMS per number."
+            }
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <Field label={hi ? "प्रकार" : "Type"}>
+              <Select
+                value={holiday.type}
+                onChange={(e) =>
+                  setHoliday({
+                    ...holiday,
+                    type: e.target.value as "holiday" | "extra",
+                  })
+                }
+              >
+                <option value="holiday">{hi ? "अवकाश" : "Holiday"}</option>
+                <option value="extra">
+                  {hi ? "अतिरिक्त कक्षा" : "Extra Class"}
+                </option>
+              </Select>
+            </Field>
+            <Field label={hi ? "किन्हें भेजें" : "Send To"}>
+              <Select
+                value={holiday.batch_id}
+                onChange={(e) =>
+                  setHoliday({ ...holiday, batch_id: e.target.value })
+                }
+              >
+                <option value="all">
+                  {hi ? "सभी बैच के अभिभावक" : "Parents of all batches"}
+                </option>
+                {batches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field
+              label={
+                holiday.type === "holiday"
+                  ? hi ? "अवकाश कब से" : "Holiday From"
+                  : hi ? "कक्षा की तारीख़" : "Class Date"
+              }
+              required
+            >
+              <Input
+                type="date"
+                value={holiday.from_date}
+                onChange={(e) =>
+                  setHoliday({
+                    ...holiday,
+                    from_date: e.target.value,
+                    to_date:
+                      holiday.type === "holiday" &&
+                      holiday.to_date < e.target.value
+                        ? e.target.value
+                        : holiday.to_date,
+                  })
+                }
+              />
+            </Field>
+            {holiday.type === "holiday" ? (
+              <Field label={hi ? "अवकाश कब तक" : "Holiday To"} required>
+                <Input
+                  type="date"
+                  value={holiday.to_date}
+                  min={holiday.from_date}
+                  onChange={(e) =>
+                    setHoliday({ ...holiday, to_date: e.target.value })
+                  }
+                />
+              </Field>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <Field label={hi ? "आरंभ समय" : "Start Time"}>
+                  <TimeSelect
+                    hi={hi}
+                    value={holiday.start_time}
+                    onChange={(v) => setHoliday({ ...holiday, start_time: v })}
+                    ariaLabel={hi ? "आरंभ समय" : "Start Time"}
+                  />
+                </Field>
+                <Field label={hi ? "समाप्ति समय" : "End Time"}>
+                  <TimeSelect
+                    hi={hi}
+                    value={holiday.end_time}
+                    onChange={(v) => setHoliday({ ...holiday, end_time: v })}
+                    ariaLabel={hi ? "समाप्ति समय" : "End Time"}
+                  />
+                </Field>
+              </div>
+            )}
+          </div>
+          <div className="mt-3">
+            <Field label={hi ? "ख़ास बात (चाहें तो)" : "Special Note (optional)"}>
+              <Input
+                value={holiday.note}
+                onChange={(e) =>
+                  setHoliday({ ...holiday, note: e.target.value })
+                }
+                placeholder={
+                  hi
+                    ? "जैसे — सोमवार से कक्षाएँ सामान्य समय पर होंगी।"
+                    : "e.g. Classes will run at the usual time from Monday."
+                }
+              />
+            </Field>
+          </div>
+          <div className="mt-3 rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47] px-3.5 py-3">
+            <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+              {hi ? "SMS इस प्रकार जाएगा:" : "The SMS will read:"}
+            </div>
+            <p className="text-sm text-slate-900 dark:text-white">
+              {holidayMessage()}
+            </p>
+            <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
+              {hi
+                ? `${holidayRecipients.length} नंबरों पर जाएगा (भाई-बहन हों तो भी एक ही SMS)।`
+                : `Will go to ${holidayRecipients.length} number(s) (siblings still get one SMS).`}
+            </p>
+          </div>
+          <div className="mt-3">
+            <Button
+              size="sm"
+              disabled={holidaySending || holidayRecipients.length === 0}
+              onClick={sendHolidaySms}
+            >
+              <Send size={14} />{" "}
+              {holidaySending
+                ? hi ? "भेजा जा रहा है…" : "Sending…"
+                : hi ? "SMS भेजिए और सूचना लगाइए" : "Send SMS and Post Notice"}
+            </Button>
+          </div>
+        </Card>
+      )}
+
       {/* ---------- Notices ---------- */}
       {visibleTab === "notices" && (
         <Card>
@@ -746,7 +1092,11 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
       {visibleTab === "enquiries" && isManager && (
         <Card>
           <SectionHeader title={L.enqTitle}
-            subtitle={`${dueToday} ${L.dueToday} · ${overdueCount} ${L.overdue}`} />
+            subtitle={`${dueToday} ${L.dueToday} · ${overdueCount} ${L.overdue} · ${
+              hi
+                ? `प्रवेश दर ${admissionRate}% (${enquiries.length} पूछताछ में से ${admittedEnquiries} का प्रवेश)`
+                : `Admission rate ${admissionRate}% (${admittedEnquiries} of ${enquiries.length} enquiries admitted)`
+            }`} />
           <div className="flex flex-col sm:flex-row gap-2 mb-3">
             <SegmentedTabs active={enqFilter} onChange={setEnqFilter}
               tabs={[
@@ -756,6 +1106,14 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
                   count: enquiries.filter((e) => e.status === s).length,
                 })),
               ]} />
+            <SegmentedTabs
+              active={enqView}
+              onChange={(id) => setEnqView(id as "list" | "board")}
+              tabs={[
+                { id: "list", label: hi ? "सूची" : "List" },
+                { id: "board", label: hi ? "बोर्ड" : "Board" },
+              ]}
+            />
             <div className="relative sm:ml-auto sm:w-56">
               <Search size={15}
                 className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
@@ -763,7 +1121,183 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
                 placeholder={L.search} className="pl-9" />
             </div>
           </div>
-          {visibleEnquiries.length === 0 ? (
+          {enqView === "board" ? (
+            <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
+              {ENQ_STATUSES.map((status, colIdx) => {
+                const q = enqSearch.trim().toLowerCase();
+                const col = enquiries
+                  .filter((e) => e.status === status)
+                  .filter(
+                    (e) =>
+                      !q ||
+                      e.name.toLowerCase().includes(q) ||
+                      (e.mobile || "").includes(q)
+                  )
+                  .sort((a, b) =>
+                    (a.follow_up_date || "9999").localeCompare(
+                      b.follow_up_date || "9999"
+                    )
+                  );
+                return (
+                  <div
+                    key={status}
+                    className="w-64 shrink-0 rounded-xl border border-slate-200 dark:border-[#1F2F47] bg-slate-50 dark:bg-[#0D1626] p-2.5"
+                  >
+                    <div className="flex items-center justify-between px-1 pb-2">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        {L.enqStatus[status]}
+                      </span>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        {col.length}
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {col.length === 0 ? (
+                        <p className="text-xs text-slate-400 px-1 py-2">
+                          {hi ? "कोई नहीं" : "None"}
+                        </p>
+                      ) : (
+                        col.map((e) => {
+                          const open =
+                            e.status !== "admitted" &&
+                            e.status !== "not_interested";
+                          const due =
+                            open &&
+                            e.follow_up_date &&
+                            e.follow_up_date <= today;
+                          return (
+                            <div
+                              key={e.id}
+                              className="rounded-lg bg-white dark:bg-[#101B2E] border border-slate-200 dark:border-[#1F2F47] p-2.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="text-sm font-medium min-w-0">
+                                  {e.name}
+                                </span>
+                                {due && (
+                                  <StatusText
+                                    tone={
+                                      e.follow_up_date! < today
+                                        ? "danger"
+                                        : "warning"
+                                    }
+                                  >
+                                    {e.follow_up_date! < today
+                                      ? L.overdue
+                                      : L.todayOnly}
+                                  </StatusText>
+                                )}
+                              </div>
+                              <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                                {[
+                                  e.mobile,
+                                  batches.find((b) => b.id === e.batch_id)
+                                    ?.name,
+                                  e.follow_up_date
+                                    ? `${hi ? "संपर्क" : "Follow-up"} ${formatDate(e.follow_up_date, lang)}`
+                                    : "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </div>
+                              {e.note && (
+                                <div className="text-xs text-slate-500 mt-0.5">
+                                  {e.note}
+                                </div>
+                              )}
+                              <div className="flex items-center gap-1 mt-2 flex-wrap">
+                                <button
+                                  type="button"
+                                  className={iconBtn}
+                                  title={hi ? "पिछली स्थिति" : "Previous stage"}
+                                  disabled={colIdx === 0}
+                                  onClick={() =>
+                                    setEnquiryStatus(
+                                      e,
+                                      ENQ_STATUSES[colIdx - 1]
+                                    )
+                                  }
+                                >
+                                  <ChevronLeft size={15} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className={iconBtn}
+                                  title={hi ? "अगली स्थिति" : "Next stage"}
+                                  disabled={colIdx >= ENQ_STATUSES.length - 1}
+                                  onClick={() =>
+                                    setEnquiryStatus(
+                                      e,
+                                      ENQ_STATUSES[colIdx + 1]
+                                    )
+                                  }
+                                >
+                                  <ChevronRight size={15} />
+                                </button>
+                                {e.mobile && (
+                                  <>
+                                    <a
+                                      className={iconBtn}
+                                      title="WhatsApp"
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      href={whatsappUrl(
+                                        e.mobile,
+                                        enqWhatsappText(e)
+                                      )}
+                                    >
+                                      <MessageCircle
+                                        size={15}
+                                        className="text-emerald-600"
+                                      />
+                                    </a>
+                                    <a
+                                      className={iconBtn}
+                                      title={hi ? "कॉल" : "Call"}
+                                      href={`tel:${e.mobile}`}
+                                    >
+                                      <Phone size={15} />
+                                    </a>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  className={iconBtn}
+                                  title={L.edit}
+                                  onClick={() => setEnqForm({ ...e })}
+                                >
+                                  <Pencil size={15} />
+                                </button>
+                                {open && !e.student_id && (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => convertToStudent(e)}
+                                  >
+                                    {L.admit}
+                                  </Button>
+                                )}
+                                <button
+                                  type="button"
+                                  className={iconBtn}
+                                  title={L.delete}
+                                  onClick={() =>
+                                    softDelete("enquiries", e.id, e.name)
+                                  }
+                                >
+                                  <Trash2 size={15} className="text-rose-600" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : visibleEnquiries.length === 0 ? (
             <EmptyState icon={<UserPlus size={20} />} title={L.noEnq} />
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
@@ -929,6 +1463,14 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
                   count: visitors.filter((v) => v.visit_date === today).length },
                 { id: "all", label: L.all, count: visitors.length },
               ]} />
+            <SegmentedTabs
+              active={enqView}
+              onChange={(id) => setEnqView(id as "list" | "board")}
+              tabs={[
+                { id: "list", label: hi ? "सूची" : "List" },
+                { id: "board", label: hi ? "बोर्ड" : "Board" },
+              ]}
+            />
             <div className="relative sm:ml-auto sm:w-56">
               <Search size={15}
                 className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />

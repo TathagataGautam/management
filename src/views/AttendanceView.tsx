@@ -23,9 +23,27 @@ import {
 } from "../components/port/AttendanceExtras";
 import { renderSmsTemplate, smsDate, smsFirstName, smsMobile } from "../lib/templates";
 import { canEditAttendanceDate, normalizeRole } from "../lib/attendanceGuard";
+import type {
+  Student,
+  StudentBatchChange,
+  StudentGap,
+} from "../lib/types";
 
 type StudentStatus = "present" | "absent" | "leave";
 type StaffStatus = "present" | "absent" | "leave" | "half_day";
+
+// Chuni tarikh par vidyarthi jis batch me the, usi ke saath.
+type ScopedStudent = Student & { scopeBatchId: string | null };
+
+const isMissingTableError = (
+  error: { code?: string; message?: string } | null | undefined
+): boolean =>
+  !!error &&
+  (error.code === "42P01" ||
+    error.code === "PGRST205" ||
+    /does not exist|schema cache|could not find the table/i.test(
+      error.message || ""
+    ));
 
 export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const {
@@ -71,6 +89,16 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
   const openedForDate = useRef<string>("");
   const [sendingSms, setSendingSms] = useState(false);
   const [smsResult, setSmsResult] = useState<string | null>(null);
+  // Tarikh ke hisab se batch/antaral jaanch ke liye
+  const [studentGaps, setStudentGaps] = useState<StudentGap[]>([]);
+  const [batchChanges, setBatchChanges] = useState<StudentBatchChange[]>([]);
+  const [savedBatchByStudent, setSavedBatchByStudent] = useState<
+    Record<string, string | null>
+  >({});
+  // Anupasthit SMS ki sthiti (sms_queue se)
+  const [absentSmsRows, setAbsentSmsRows] = useState<
+    Array<{ student_id: string | null; status: string }>
+  >([]);
 
   // Pichhli tarikh ki upasthiti sirf Admin badal sakta hai;
   // Principal/teacher/staff sirf aaj ki. Database me bhi yahi rok hai
@@ -84,33 +112,123 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
   // Staff attendance state
   const [tMarks, setTMarks] = useState<Record<string, StaffStatus>>({});
   const [sMarks, setSMarks] = useState<Record<string, StaffStatus>>({});
+  // Is mahine ki sahiji upasthiti — naam ke neeche upasthit din
+  const [monthTeacherRows, setMonthTeacherRows] = useState<
+    Array<{ teacher_id: string; date: string; status: StaffStatus }>
+  >([]);
+  const [monthStaffRows, setMonthStaffRows] = useState<
+    Array<{ staff_id: string; date: string; status: StaffStatus }>
+  >([]);
+
+  /* ---------- चुनी तारीख़ का दायरा (batch / अंतराल / प्रवेश / छोड़ना) ---------- */
+
+  // Us tarikh par vidyarthi kis batch me the: batch-change history
+  // se. Tarikh se pehle ka aakhri badlav -> naya batch; koi badlav
+  // na hua ho to pehle badlav ka purana batch, warna abhi wala.
+  const batchOnDate = (st: Student, on: string): string | null => {
+    const mine = batchChanges
+      .filter((c) => c.student_id === st.id && !c.deleted_at)
+      .sort(
+        (a, b) =>
+          a.change_date.localeCompare(b.change_date) ||
+          (a.created_at || "").localeCompare(b.created_at || "")
+      );
+    if (mine.length === 0) return st.batch_id || null;
+    const applied = mine.filter((c) => c.change_date <= on);
+    if (applied.length > 0)
+      return applied[applied.length - 1].to_batch_id || null;
+    return mine[0].from_batch_id || st.batch_id || null;
+  };
+
+  // Antaral: from_date se band, to_date se phir shuru (us din aayenge)
+  const gapOnDate = (st: Student, on: string): boolean =>
+    studentGaps.some(
+      (g) =>
+        g.student_id === st.id &&
+        !g.deleted_at &&
+        g.from_date <= on &&
+        (!g.to_date || on < g.to_date)
+    );
+
+  // Us tarikh par suchi me aane wale vidyarthi (khoj/batch chhantai
+  // se pehle). Nishkriya vidyarthi pichhli tarikh par dikhenge, jab
+  // ve aate the; aaj ke liye sirf sakriya.
+  const allScopedStudents = useMemo<ScopedStudent[]>(() => {
+    const today = todayISO();
+    const out: ScopedStudent[] = [];
+    students.forEach((st) => {
+      const hasSavedRow = st.id in savedBatchByStudent;
+      const scopeBatchId = hasSavedRow
+        ? (savedBatchByStudent[st.id] ?? batchOnDate(st, date))
+        : batchOnDate(st, date);
+      // Adhikar: manager sab; teacher sirf tick wale batch ke.
+      // Bina batch ke sirf manager ko.
+      if (!isManager && (!scopeBatchId || !canAccessBatch(scopeBatchId)))
+        return;
+      if (isManager && scopeBatchId && !canAccessBatch(scopeBatchId))
+        return;
+      if (!hasSavedRow) {
+        if (st.admission_date && date < st.admission_date) return;
+        if (st.left_date && date >= st.left_date) return;
+        if (gapOnDate(st, date)) return;
+        if (!st.active && date >= today) return;
+      }
+      out.push({ ...st, scopeBatchId });
+    });
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    students,
+    date,
+    studentGaps,
+    batchChanges,
+    savedIds,
+    savedBatchByStudent,
+    isManager,
+    canAccessBatch,
+  ]);
+
+  // Antaral ke kaaran us tarikh par suchi se bahar vidyarthi
+  const gapStudentsOnDate = useMemo(() => {
+    return students.filter((st) => {
+      if (st.id in savedBatchByStudent) return false;
+      if (st.admission_date && date < st.admission_date) return false;
+      if (st.left_date && date >= st.left_date) return false;
+      if (!gapOnDate(st, date)) return false;
+      const scopeBatchId = batchOnDate(st, date);
+      if (!isManager && (!scopeBatchId || !canAccessBatch(scopeBatchId)))
+        return false;
+      if (batchId !== "all" && scopeBatchId !== batchId) return false;
+      return true;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [students, date, studentGaps, batchChanges, savedBatchByStudent, batchId, isManager, canAccessBatch]);
 
   // Manager ko sab batch; teacher/staff ko sirf tick kiye hue
-  // batch (koi tick nahi = koi batch nahi).
-  const visibleBatches = useMemo(
-    () => batches.filter((b) => b.active && canAccessBatch(b.id)),
-    [batches, canAccessBatch]
-  );
+  // batch (koi tick nahi = koi batch nahi). Pichhli tarikh ka band
+  // batch bhi dikhega, jab usme us din ke vidyarthi hon.
+  const visibleBatches = useMemo(() => {
+    const scopedIds = new Set(
+      allScopedStudents.map((st) => st.scopeBatchId).filter(Boolean)
+    );
+    return batches.filter(
+      (b) => canAccessBatch(b.id) && (b.active || scopedIds.has(b.id))
+    );
+  }, [batches, canAccessBatch, allScopedStudents]);
 
   const activeStudents = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const allowedBatchSet = new Set(visibleBatches.map((b) => b.id));
-    return students.filter((s) => {
-      if (!s.active) return false;
-      // Bina batch ke student sirf manager ko; teacher ko sirf
-      // apne tick wale batch ke student.
-      if (isManager) {
-        if (s.batch_id && !allowedBatchSet.has(s.batch_id)) return false;
-      } else if (!s.batch_id || !allowedBatchSet.has(s.batch_id)) {
+    return allScopedStudents.filter((s) => {
+      if (batchId !== "all" && s.scopeBatchId !== batchId) return false;
+      if (
+        q &&
+        !s.name.toLowerCase().includes(q) &&
+        !(s.admission_no || "").toLowerCase().includes(q)
+      )
         return false;
-      }
-      if (batchId !== "all" && s.batch_id !== batchId) return false;
-      if (q && !s.name.toLowerCase().includes(q) && !(s.admission_no || "").toLowerCase().includes(q)) {
-        return false;
-      }
       return true;
     });
-  }, [students, visibleBatches, batchId, query, isManager]);
+  }, [allScopedStudents, batchId, query]);
 
   // Quick 7-day scroller
   const recentDays = useMemo(() => {
@@ -133,38 +251,91 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
       setLoading(true);
       try {
         if (tab === "students") {
-          const { data, error } = await sb
-            .from("attendance")
-            .select("student_id,status,remark")
-            .eq("date", date)
-            .is("deleted_at", null);
+          const [attRes, gapRes, changeRes] = await Promise.all([
+            sb
+              .from("attendance")
+              .select("student_id,status,remark,batch_id")
+              .eq("date", date)
+              .is("deleted_at", null),
+            sb
+              .from("student_gaps")
+              .select("id,student_id,from_date,to_date,fee_mode,deleted_at")
+              .is("deleted_at", null),
+            sb
+              .from("student_batch_changes")
+              .select(
+                "id,student_id,from_batch_id,to_batch_id,change_date,created_at,deleted_at"
+              )
+              .is("deleted_at", null),
+          ]);
           if (!alive) return;
-          if (error) {
+          const scopeError =
+            (gapRes.error && !isMissingTableError(gapRes.error)
+              ? gapRes.error
+              : null) ||
+            (changeRes.error && !isMissingTableError(changeRes.error)
+              ? changeRes.error
+              : null);
+          if (attRes.error || scopeError) {
             setLoadFailed(true);
             toast(
               hi
-                ? `उपस्थिति लोड नहीं हो सकी: ${error.message}`
-                : `Could not load attendance: ${error.message}`,
+                ? `उपस्थिति लोड नहीं हो सकी: ${(attRes.error || scopeError)?.message}`
+                : `Could not load attendance: ${(attRes.error || scopeError)?.message}`,
               { tone: "error" }
             );
             return;
           }
           setLoadFailed(false);
+          // Table na bani ho to purane tareeke se (abhi wala batch)
+          setStudentGaps(
+            gapRes.error ? [] : ((gapRes.data as StudentGap[]) || [])
+          );
+          setBatchChanges(
+            changeRes.error
+              ? []
+              : ((changeRes.data as StudentBatchChange[]) || [])
+          );
           const nextMarks: Record<string, StudentStatus> = {};
           const nextRemarks: Record<string, string> = {};
           const nextSaved = new Set<string>();
-          ((data || []) as Array<{ student_id: string; status: StudentStatus; remark?: string }>).forEach((r) => {
+          const nextSavedBatch: Record<string, string | null> = {};
+          ((attRes.data || []) as Array<{
+            student_id: string;
+            status: StudentStatus;
+            remark?: string;
+            batch_id?: string | null;
+          }>).forEach((r) => {
             nextMarks[r.student_id] = r.status;
             if (r.remark) nextRemarks[r.student_id] = r.remark;
             nextSaved.add(r.student_id);
+            nextSavedBatch[r.student_id] = r.batch_id || null;
           });
           setMarks(nextMarks);
           setRemarks(nextRemarks);
           setSavedIds(nextSaved);
-        } else if (isManager) {
-          const [tRes, sRes] = await Promise.all([
+          setSavedBatchByStudent(nextSavedBatch);
+        } else if (tab === "staff" && isManager) {
+          const monthStart = `${date.slice(0, 7)}-01`;
+          const [y, m] = date.slice(0, 7).split("-").map(Number);
+          const nextMonth = `${m === 12 ? y + 1 : y}-${String(
+            m === 12 ? 1 : m + 1
+          ).padStart(2, "0")}-01`;
+          const [tRes, sRes, tmRes, smRes] = await Promise.all([
             sb.from("teacher_attendance").select("teacher_id,status").eq("date", date).is("deleted_at", null),
             sb.from("staff_attendance").select("staff_id,status").eq("date", date).is("deleted_at", null),
+            sb
+              .from("teacher_attendance")
+              .select("teacher_id,date,status")
+              .gte("date", monthStart)
+              .lt("date", nextMonth)
+              .is("deleted_at", null),
+            sb
+              .from("staff_attendance")
+              .select("staff_id,date,status")
+              .gte("date", monthStart)
+              .lt("date", nextMonth)
+              .is("deleted_at", null),
           ]);
           if (!alive) return;
           if (tRes.error || sRes.error) {
@@ -188,6 +359,12 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
           });
           setTMarks(tm);
           setSMarks(sm);
+          setMonthTeacherRows(
+            tmRes.error ? [] : ((tmRes.data as typeof monthTeacherRows) || [])
+          );
+          setMonthStaffRows(
+            smRes.error ? [] : ((smRes.data as typeof monthStaffRows) || [])
+          );
         }
       } finally {
         if (alive) setLoading(false);
@@ -218,10 +395,12 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
       .map((b) => ({
         id: b.id,
         name: b.name,
-        students: activeStudents.filter((s) => s.batch_id === b.id),
+        students: activeStudents.filter((s) => s.scopeBatchId === b.id),
       }));
     const withoutBatch = activeStudents.filter(
-      (s) => !s.batch_id || !visibleBatches.some((b) => b.id === s.batch_id)
+      (s) =>
+        !s.scopeBatchId ||
+        !visibleBatches.some((b) => b.id === s.scopeBatchId)
     );
     if (withoutBatch.length > 0 && batchId === "all") {
       groups.push({
@@ -251,21 +430,49 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, date, loading, loadingCore, batchGroups]);
 
-  // Today's saved absentees (leave students are not included).
-  const absentToday = useMemo(
-    () =>
-      students.filter(
-        (s) =>
-          s.active &&
-          savedIds.has(s.id) &&
-          marks[s.id] === "absent" &&
-          canAccessBatch(s.batch_id)
-      ),
-    [students, savedIds, marks, canAccessBatch]
+  // Us tarikh ke anupasthit — sahije hue bhi, abhi na sahije hue
+  // bhi (leave wale nahi). SMS sirf sahije hue ko jayega.
+  const absentList = useMemo(
+    () => allScopedStudents.filter((s) => marks[s.id] === "absent"),
+    [allScopedStudents, marks]
+  );
+  const savedAbsent = useMemo(
+    () => absentList.filter((s) => savedIds.has(s.id)),
+    [absentList, savedIds]
   );
 
+  const loadAbsentSmsRows = async () => {
+    const { data, error } = await sb
+      .from("sms_queue")
+      .select("student_id,status")
+      .eq("kind", "absent_alert")
+      .like("dedupe_key", `absent-%-${date}`);
+    if (!error)
+      setAbsentSmsRows(
+        (data as Array<{ student_id: string | null; status: string }>) || []
+      );
+  };
+
+  useEffect(() => {
+    if (tab !== "students") return;
+    void loadAbsentSmsRows();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, date]);
+
+  const absentSmsBadge = (st: ScopedStudent): string => {
+    const mobile = smsMobile(st.father_mobile || st.mother_mobile || st.mobile);
+    if (!mobile) return hi ? "नंबर नहीं है" : "No number";
+    const row = absentSmsRows.find((r) => r.student_id === st.id);
+    if (!row) return hi ? "SMS नहीं भेजा गया" : "SMS not sent";
+    if (row.status === "sent") return hi ? "SMS भेजा गया ✓" : "SMS sent ✓";
+    if (row.status === "pending")
+      return hi ? "SMS कतार में है" : "SMS in queue";
+    if (row.status === "failed") return hi ? "SMS नहीं गया" : "SMS failed";
+    return hi ? "SMS नहीं भेजा गया" : "SMS not sent";
+  };
+
   const sendAbsentSms = async () => {
-    if (absentToday.length === 0 || sendingSms) return;
+    if (savedAbsent.length === 0 || sendingSms) return;
     if (date !== todayISO()) {
       toast(
         hi
@@ -281,7 +488,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
     let already = 0;
     let noMobile = 0;
     const failures: string[] = [];
-    for (const s of absentToday) {
+    for (const s of savedAbsent) {
       const mobile = smsMobile(s.father_mobile || s.mother_mobile || s.mobile);
       if (!mobile) {
         noMobile++;
@@ -289,7 +496,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
       }
       // Settings ke Templates wala sandesh; lamba ho to naam chhota
       // karke ek hi SMS me aayega.
-      const batch = batches.find((b) => b.id === s.batch_id);
+      const batch = batches.find((b) => b.id === s.scopeBatchId);
       const message = renderSmsTemplate(settings, "absent_sms", {
         name: smsFirstName(s.name),
         naam: s.name,
@@ -327,6 +534,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
     }
     const text = parts.join(" ");
     setSmsResult(text);
+    void loadAbsentSmsRows();
     toast(text, { tone: failures.length ? "error" : "success" });
   };
 
@@ -341,14 +549,11 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
     return { p, a, l };
   }, [activeStudents, marks]);
 
-  // Save one batch, collapse it, and open the next unmarked batch.
-  const saveBatch = async (group: (typeof batchGroups)[number]) => {
-    if (group.students.length === 0 || saving) return;
-    // Save ke samay taaza role jaanch — purana cache/profile
-    // ho to bhi teacher/principal pichhli tarikh nahi badlega.
+  // Sahijne se pehle ki jaanch — pichhli tarikh sirf Admin.
+  const guardSave = async (): Promise<boolean> => {
     if (attendanceReadOnly || !(await canEditAttendanceDate(date, profile?.id))) {
       toast(pastReadOnlyMessage, { tone: "error" });
-      return;
+      return false;
     }
     if (loadFailed || date > todayISO()) {
       toast(
@@ -361,16 +566,28 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
             : "Attendance cannot be marked for a future date.",
         { tone: "error" }
       );
-      return;
+      return false;
     }
+    return true;
+  };
+
+  // Diye gaye vidyarthiyon ki upasthiti sahijiye; batch_id wahi jo
+  // us tarikh par tha (scopeBatchId).
+  const saveStudents = async (
+    list: ScopedStudent[],
+    label: string
+  ): Promise<boolean> => {
+    if (list.length === 0 || saving) return false;
+    if (!(await guardSave())) return false;
     setSaving(true);
     try {
-      const rows = group.students.map((s) => ({
-        student_id: s.id,
-        batch_id: s.batch_id || null,
+      const rows = list.map((st) => ({
+        student_id: st.id,
+        batch_id: st.scopeBatchId || null,
         date,
-        status: marks[s.id] || "present",
-        remark: (marks[s.id] === "leave" ? remarks[s.id]?.trim() : null) || null,
+        status: marks[st.id] || "present",
+        remark:
+          (marks[st.id] === "leave" ? remarks[st.id]?.trim() : null) || null,
         marked_by: profile?.id || null,
       }));
       const { error } = await sb
@@ -378,29 +595,30 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
         .upsert(rows, { onConflict: "student_id,date" });
       if (error) throw error;
       invalidateCache("dash:");
-      const p = group.students.filter((s) => (marks[s.id] || "present") === "present").length;
-      const a = group.students.filter((s) => marks[s.id] === "absent").length;
-      const l = group.students.filter((s) => marks[s.id] === "leave").length;
+      const p = list.filter((st) => (marks[st.id] || "present") === "present").length;
+      const a = list.filter((st) => marks[st.id] === "absent").length;
+      const l = list.filter((st) => marks[st.id] === "leave").length;
       await logActivity({
         actor: profile,
         action: "attendance",
         tableName: "attendance",
-        description: `Saved student attendance for ${date} (${group.name}: ${p} P, ${a} A, ${l} L)`,
+        description: `Saved student attendance for ${date} (${label}: ${p} P, ${a} A, ${l} L)`,
       });
-      const nextSaved = new Set([...savedIds, ...group.students.map((s) => s.id)]);
-      setSavedIds(nextSaved);
-      const idx = batchGroups.findIndex((g) => g.id === group.id);
-      const ordered = [...batchGroups.slice(idx + 1), ...batchGroups.slice(0, idx)];
-      const nextGroup = ordered.find(
-        (g) => g.students.length > 0 && !isGroupSaved(g, nextSaved)
-      );
-      setOpenBatchId(nextGroup ? nextGroup.id : null);
+      setSavedIds((prev) => new Set([...prev, ...list.map((st) => st.id)]));
+      setSavedBatchByStudent((prev) => {
+        const next = { ...prev };
+        list.forEach((st) => {
+          next[st.id] = st.scopeBatchId || null;
+        });
+        return next;
+      });
       toast(
         hi
-          ? `${group.name} की उपस्थिति सहेज दी गई है (${p} उपस्थित · ${a} अनुपस्थित · ${l} अवकाश)।`
-          : `Attendance saved for ${group.name} (${p} P · ${a} A · ${l} L).`,
+          ? `${label} की उपस्थिति सहेज दी गई है (${p} उपस्थित · ${a} अनुपस्थित · ${l} अवकाश)।`
+          : `Attendance saved for ${label} (${p} P · ${a} A · ${l} L).`,
         { tone: "success" }
       );
+      return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       toast(
@@ -409,45 +627,66 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
           : `Could not save attendance: ${msg}`,
         { tone: "error" }
       );
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
+  // Save one batch, collapse it, and open the next unmarked batch.
+  const saveBatch = async (group: (typeof batchGroups)[number]) => {
+    const ok = await saveStudents(group.students, group.name);
+    if (!ok) return;
+    const nextSaved = new Set([
+      ...savedIds,
+      ...group.students.map((st) => st.id),
+    ]);
+    const idx = batchGroups.findIndex((g) => g.id === group.id);
+    const ordered = [...batchGroups.slice(idx + 1), ...batchGroups.slice(0, idx)];
+    const nextGroup = ordered.find(
+      (g) => g.students.length > 0 && !isGroupSaved(g, nextSaved)
+    );
+    setOpenBatchId(nextGroup ? nextGroup.id : null);
+  };
+
+  // Sab batch ek saath (khoj/batch chhantai ke bina, adhikar wale sab)
+  const saveAllBatches = async () => {
+    await saveStudents(
+      allScopedStudents,
+      hi ? "सभी बैच" : "All batches"
+    );
+  };
+
   const openGroup = batchGroups.find((g) => g.id === openBatchId) || null;
 
-  const saveStaffAttendance = async () => {
-    if (attendanceReadOnly || !(await canEditAttendanceDate(date, profile?.id))) {
-      toast(pastReadOnlyMessage, { tone: "error" });
-      return;
-    }
-    if (loadFailed || date > todayISO()) {
-      toast(
-        hi
-          ? "उपस्थिति लोड नहीं हुई है या तारीख़ आगे की है, इसलिए सहेजना रोका गया है।"
-          : "Attendance did not load or the date is in the future, so saving is blocked.",
-        { tone: "error" }
-      );
-      return;
-    }
+  const saveStaffAttendance = async (
+    kind: "teacher" | "staff" | "both" = "both"
+  ) => {
+    if (!(await guardSave())) return;
     setSaving(true);
     try {
-      const tRows = teachers
-        .filter((x) => x.active)
-        .map((x) => ({
-          teacher_id: x.id,
-          date,
-          status: tMarks[x.id] || "present",
-          marked_by: profile?.id || null,
-        }));
-      const sRows = staff
-        .filter((x) => x.active)
-        .map((x) => ({
-          staff_id: x.id,
-          date,
-          status: sMarks[x.id] || "present",
-          marked_by: profile?.id || null,
-        }));
+      const tRows =
+        kind === "staff"
+          ? []
+          : teachers
+              .filter((x) => x.active)
+              .map((x) => ({
+                teacher_id: x.id,
+                date,
+                status: tMarks[x.id] || "present",
+                marked_by: profile?.id || null,
+              }));
+      const sRows =
+        kind === "teacher"
+          ? []
+          : staff
+              .filter((x) => x.active)
+              .map((x) => ({
+                staff_id: x.id,
+                date,
+                status: sMarks[x.id] || "present",
+                marked_by: profile?.id || null,
+              }));
       const ops = [];
       if (tRows.length > 0) {
         ops.push(sb.from("teacher_attendance").upsert(tRows, { onConflict: "teacher_id,date" }));
@@ -461,16 +700,80 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
       await logActivity({
         actor: profile,
         action: "attendance",
-        tableName: "teacher_attendance",
-        description: `Saved faculty & staff attendance for ${date}`,
+        tableName:
+          kind === "staff" ? "staff_attendance" : "teacher_attendance",
+        description:
+          kind === "teacher"
+            ? `Saved teacher attendance for ${date}`
+            : kind === "staff"
+              ? `Saved staff attendance for ${date}`
+              : `Saved faculty & staff attendance for ${date}`,
       });
-      toast(hi ? "शिक्षक और स्टाफ की उपस्थिति सहेज दी गई है।" : "Staff & faculty attendance saved", { tone: "success" });
+      // Is mahine ke upasthit din turant taze dikhen
+      if (tRows.length > 0) {
+        setMonthTeacherRows((prev) => [
+          ...prev.filter((r) => r.date !== date),
+          ...tRows.map((r) => ({
+            teacher_id: r.teacher_id,
+            date,
+            status: r.status,
+          })),
+        ]);
+      }
+      if (sRows.length > 0) {
+        setMonthStaffRows((prev) => [
+          ...prev.filter((r) => r.date !== date),
+          ...sRows.map((r) => ({
+            staff_id: r.staff_id,
+            date,
+            status: r.status,
+          })),
+        ]);
+      }
+      toast(
+        hi
+          ? kind === "teacher"
+            ? "शिक्षकों की उपस्थिति सहेज दी गई है।"
+            : kind === "staff"
+              ? "स्टाफ की उपस्थिति सहेज दी गई है।"
+              : "शिक्षक और स्टाफ की उपस्थिति सहेज दी गई है।"
+          : kind === "teacher"
+            ? "Teacher attendance saved"
+            : kind === "staff"
+              ? "Staff attendance saved"
+              : "Staff & faculty attendance saved",
+        { tone: "success" }
+      );
     } catch (err) {
       toast(err instanceof Error ? err.message : hi ? "उपस्थिति सहेजी नहीं जा सकी।" : "Failed to save staff attendance", { tone: "error" });
     } finally {
       setSaving(false);
     }
   };
+
+  // Is mahine upasthit din (aadha din = 0.5); aaj ka na-sahija
+  // badlav bhi gin liya jata hai.
+  const monthPresentDays = (
+    rows: Array<{ date: string; status: StaffStatus }>,
+    current: StaffStatus
+  ): number => {
+    const value = (st: StaffStatus) =>
+      st === "present" ? 1 : st === "half_day" ? 0.5 : 0;
+    let total = 0;
+    let hasDateRow = false;
+    rows.forEach((r) => {
+      if (r.date === date) {
+        hasDateRow = true;
+        total += value(current);
+      } else {
+        total += value(r.status);
+      }
+    });
+    if (!hasDateRow && date <= todayISO()) total += value(current);
+    return total;
+  };
+  const formatDays = (n: number): string =>
+    Number.isInteger(n) ? String(n) : n.toFixed(1);
 
   return (
     <div className="space-y-4 pb-20">
@@ -569,6 +872,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                 {visibleBatches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
+                    {!b.active ? (hi ? " (बंद)" : " (inactive)") : ""}
                   </option>
                 ))}
               </Select>
@@ -596,6 +900,35 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
               </Button>
             </div>
           </div>
+
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            <Button
+              size="sm"
+              disabled={
+                saving || attendanceReadOnly || allScopedStudents.length === 0
+              }
+              onClick={saveAllBatches}
+            >
+              <Save size={14} />
+              {saving
+                ? t("saving")
+                : hi
+                  ? "सब बैच सहेजिए"
+                  : "Save All Batches"}
+            </Button>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {hi
+                ? `${allScopedStudents.length} विद्यार्थी इस तारीख़ की सूची में हैं`
+                : `${allScopedStudents.length} students on this date's list`}
+            </span>
+          </div>
+          {gapStudentsOnDate.length > 0 && (
+            <p className="text-xs text-amber-700 dark:text-amber-400 mb-3">
+              {hi
+                ? `अंतराल में हैं, इसलिए इस तारीख़ की सूची में नहीं हैं: ${gapStudentsOnDate.map((st) => st.name).join(", ")}`
+                : `On gap, so not on this date's list: ${gapStudentsOnDate.map((st) => st.name).join(", ")}`}
+            </p>
+          )}
 
           {loading ? (
             <TableSkeleton rows={6} />
@@ -704,6 +1037,13 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                                             {hi ? "सहेजी गई" : "Saved"}
                                           </StatusText>
                                         )}
+                                        {!s.active && (
+                                          <StatusText tone="warning">
+                                            {hi
+                                              ? "निष्क्रिय (पुरानी तारीख़)"
+                                              : "Inactive (past date)"}
+                                          </StatusText>
+                                        )}
                                       </div>
                                       {s.admission_no && (
                                         <div className="text-xs text-slate-500 truncate tabular-nums">
@@ -792,43 +1132,73 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                 );
               })}
 
-              {/* Today's absentees + SMS to parents */}
+              {/* Absentees (saved + unsaved) + SMS to parents */}
               <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/20 px-3.5 py-3.5">
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                   {hi
-                    ? `आज अनुपस्थित विद्यार्थी (${absentToday.length})`
-                    : `Absent today (${absentToday.length})`}
+                    ? `अनुपस्थित विद्यार्थी (${absentList.length})`
+                    : `Absent students (${absentList.length})`}
                 </h3>
-                {absentToday.length === 0 ? (
+                {absentList.length === 0 ? (
                   <p className="text-xs text-slate-500 mt-1">
                     {hi
-                      ? "सहेजी गई उपस्थिति में आज कोई अनुपस्थित नहीं है। उपस्थिति सहेजने के बाद अनुपस्थित विद्यार्थी यहाँ दिखेंगे।"
-                      : "No absentees in the saved attendance. Absent students will appear here after you save attendance."}
+                      ? "इस तारीख़ पर कोई अनुपस्थित नहीं है।"
+                      : "No absentees on this date."}
                   </p>
                 ) : (
-                  <ul className="mt-2 space-y-1 text-sm text-slate-800 dark:text-slate-100">
-                    {absentToday.map((s) => {
-                      const mobile = s.father_mobile || s.mother_mobile || s.mobile;
-                      const bName = batches.find((b) => b.id === s.batch_id)?.name;
+                  <ul className="mt-2 space-y-1.5 text-sm text-slate-800 dark:text-slate-100">
+                    {absentList.map((s) => {
+                      const mobile =
+                        s.father_mobile || s.mother_mobile || s.mobile;
+                      const bName = batches.find(
+                        (b) => b.id === s.scopeBatchId
+                      )?.name;
+                      const unsaved = !savedIds.has(s.id);
                       return (
-                        <li key={s.id} className="flex items-center justify-between gap-2">
-                          <span className="truncate">
+                        <li
+                          key={s.id}
+                          className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1"
+                        >
+                          <span className="truncate min-w-0">
                             {s.name}
                             {bName ? (
-                              <span className="text-xs text-slate-500"> · {bName}</span>
+                              <span className="text-xs text-slate-500">
+                                {" "}
+                                · {bName}
+                              </span>
                             ) : null}
                           </span>
-                          <span className="text-xs tabular-nums text-slate-500 shrink-0">
-                            {mobile || (hi ? "मोबाइल नंबर नहीं है" : "No mobile number")}
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            {unsaved && (
+                              <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">
+                                {hi ? "सहेजा नहीं गया" : "Not saved"}
+                              </span>
+                            )}
+                            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                              {absentSmsBadge(s)}
+                            </span>
+                            <span className="text-xs tabular-nums text-slate-500">
+                              {mobile ||
+                                (hi
+                                  ? "मोबाइल नंबर नहीं है"
+                                  : "No mobile number")}
+                            </span>
                           </span>
                         </li>
                       );
                     })}
                   </ul>
                 )}
+                {absentList.some((s) => !savedIds.has(s.id)) && (
+                  <p className="text-xs text-slate-500 mt-2">
+                    {hi
+                      ? "SMS केवल सहेजी गई अनुपस्थिति पर जाएगा — पहले उपस्थिति सहेजिए।"
+                      : "SMS goes only for saved absences — please save attendance first."}
+                  </p>
+                )}
                 <Button
                   size="lg"
-                  disabled={absentToday.length === 0 || sendingSms}
+                  disabled={savedAbsent.length === 0 || sendingSms}
                   onClick={sendAbsentSms}
                   className="w-full sm:w-auto mt-3"
                 >
@@ -861,9 +1231,16 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                 const st: StaffStatus = tMarks[tr.id] || "present";
                 return (
                   <div key={tr.id} className="py-2.5 flex items-center justify-between gap-3">
-                    <span className="text-sm font-medium text-slate-900 dark:text-white truncate">
-                      {tr.name}
-                    </span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                        {tr.name}
+                      </div>
+                      <div className="text-[11px] text-slate-500 tabular-nums">
+                        {hi
+                          ? `इस महीने उपस्थित: ${formatDays(monthPresentDays(monthTeacherRows.filter((r) => r.teacher_id === tr.id), st))} दिन`
+                          : `Present this month: ${formatDays(monthPresentDays(monthTeacherRows.filter((r) => r.teacher_id === tr.id), st))} days`}
+                      </div>
+                    </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {(["present", "absent", "leave", "half_day"] as StaffStatus[]).map((opt) => {
                         const active = st === opt;
@@ -898,6 +1275,19 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                 );
               })}
             </div>
+            <Button
+              size="lg"
+              disabled={saving || attendanceReadOnly}
+              onClick={() => saveStaffAttendance("teacher")}
+              className="w-full sm:w-auto mt-3"
+            >
+              <Save size={16} />
+              {saving
+                ? t("saving")
+                : hi
+                  ? "शिक्षकों की उपस्थिति सहेजिए"
+                  : "Save Teacher Attendance"}
+            </Button>
           </Card>
 
           <Card>
@@ -913,7 +1303,14 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                       <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
                         {stf.name}
                       </div>
-                      <div className="text-[11px] text-slate-500">{stf.post || "Staff"}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {stf.post || (hi ? "स्टाफ" : "Staff")}
+                      </div>
+                      <div className="text-[11px] text-slate-500 tabular-nums">
+                        {hi
+                          ? `इस महीने उपस्थित: ${formatDays(monthPresentDays(monthStaffRows.filter((r) => r.staff_id === stf.id), st))} दिन`
+                          : `Present this month: ${formatDays(monthPresentDays(monthStaffRows.filter((r) => r.staff_id === stf.id), st))} days`}
+                      </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {(["present", "absent", "leave", "half_day"] as StaffStatus[]).map((opt) => {
@@ -949,6 +1346,19 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                 );
               })}
             </div>
+            <Button
+              size="lg"
+              disabled={saving || attendanceReadOnly}
+              onClick={() => saveStaffAttendance("staff")}
+              className="w-full sm:w-auto mt-3"
+            >
+              <Save size={16} />
+              {saving
+                ? t("saving")
+                : hi
+                  ? "स्टाफ की उपस्थिति सहेजिए"
+                  : "Save Staff Attendance"}
+            </Button>
           </Card>
         </div>
       )}
@@ -968,29 +1378,68 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
 
       {/* Sticky Thumb-Zone Save Bar */}
       {(tab === "students" || tab === "staff") && (
-      <div className="fixed bottom-[64px] lg:bottom-5 right-4 left-4 lg:left-auto z-20 flex justify-end pointer-events-none no-print">
-        <Button
-          size="lg"
-          disabled={saving || attendanceReadOnly || (tab === "students" && (!openGroup || openGroup.students.length === 0))}
-          onClick={() =>
-            tab === "students"
-              ? openGroup && saveBatch(openGroup)
-              : saveStaffAttendance()
-          }
-          className="pointer-events-auto shadow-lg w-full sm:w-auto"
-        >
-          <Save size={16} />
-          {saving
-            ? t("saving")
-            : tab === "students"
-              ? hi
-                ? "इस बैच की उपस्थिति सहेजिए"
-                : "Save this batch's attendance"
-              : hi
-                ? "कर्मचारियों की उपस्थिति सहेजिए"
-                : "Save Staff Attendance"}
-        </Button>
-      </div>
+        <div className="fixed bottom-[64px] lg:bottom-5 right-4 left-4 lg:left-auto z-20 flex justify-end gap-2 pointer-events-none no-print">
+          {tab === "students" ? (
+            <>
+              <Button
+                size="lg"
+                variant="secondary"
+                disabled={
+                  saving || attendanceReadOnly || allScopedStudents.length === 0
+                }
+                onClick={saveAllBatches}
+                className="pointer-events-auto shadow-lg flex-1 sm:flex-none"
+              >
+                <Save size={16} />
+                {hi ? "सब बैच सहेजिए" : "Save All Batches"}
+              </Button>
+              <Button
+                size="lg"
+                disabled={
+                  saving ||
+                  attendanceReadOnly ||
+                  !openGroup ||
+                  openGroup.students.length === 0
+                }
+                onClick={() => openGroup && saveBatch(openGroup)}
+                className="pointer-events-auto shadow-lg flex-1 sm:flex-none"
+              >
+                <Save size={16} />
+                {saving
+                  ? t("saving")
+                  : hi
+                    ? "इस बैच की सहेजिए"
+                    : "Save This Batch"}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                size="lg"
+                variant="secondary"
+                disabled={saving || attendanceReadOnly}
+                onClick={() => saveStaffAttendance("teacher")}
+                className="pointer-events-auto shadow-lg flex-1 sm:flex-none"
+              >
+                <Save size={16} />
+                {hi ? "शिक्षक सहेजिए" : "Save Teachers"}
+              </Button>
+              <Button
+                size="lg"
+                disabled={saving || attendanceReadOnly}
+                onClick={() => saveStaffAttendance("staff")}
+                className="pointer-events-auto shadow-lg flex-1 sm:flex-none"
+              >
+                <Save size={16} />
+                {saving
+                  ? t("saving")
+                  : hi
+                    ? "स्टाफ सहेजिए"
+                    : "Save Staff"}
+              </Button>
+            </>
+          )}
+        </div>
       )}
     </div>
   );

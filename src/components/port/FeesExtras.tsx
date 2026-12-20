@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   CalendarClock,
@@ -8,6 +8,8 @@ import {
   Plus,
   Printer,
   Send,
+  Share2,
+  Trash2,
 } from "lucide-react";
 import { sb } from "../../lib/supabase";
 import { useAppData } from "../../lib/appContext";
@@ -18,13 +20,26 @@ import {
   downloadFile,
   formatDate,
   formatINR,
+  formatMonthLabel,
   makeReceiptNo,
   monthISO,
   todayISO,
   toCSV,
   whatsappUrl,
 } from "../../lib/utils";
-import type { Student } from "../../lib/types";
+import type { FeePayment, Student } from "../../lib/types";
+import {
+  addMonthsYM,
+  feeDueForMonth,
+  loadAllBatchChanges,
+  loadAllGaps,
+  paymentExtraOf,
+  previousBalanceLedger,
+} from "../../lib/gapFees";
+import {
+  downloadElementImage,
+  shareElementImage,
+} from "../../lib/docImage";
 import {
   renderSmsTemplate,
   renderTemplate,
@@ -211,20 +226,48 @@ interface Installment {
 const mobileOf = (s?: Student): string =>
   smsMobile(s?.father_mobile || s?.mother_mobile || s?.mobile);
 
+const statusSuffix = (s: Student | undefined, hi: boolean): string =>
+  !s || s.active
+    ? ""
+    : s.left_reason && /alumni|पूर्व|pass/i.test(s.left_reason)
+      ? hi
+        ? " (पूर्व विद्यार्थी)"
+        : " (Alumni)"
+      : hi
+        ? " (बंद)"
+        : " (Inactive)";
+
+// Mahine jodkar tithi (31 taareekh chhote mahine me antim din)
+const addMonthsToDate = (iso: string, n: number): string => {
+  const [y, m, d] = iso.split("-").map(Number);
+  const target = new Date(Date.UTC(y, m - 1 + n, 1));
+  const last = new Date(
+    Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  return `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, "0")}-${String(Math.min(d || 1, last)).padStart(2, "0")}`;
+};
+
 export const GlobalInstallmentsPanel: React.FC = () => {
-  const { students, batches, profile, isManager, settings } = useAppData();
+  const { students, batches, profile, isAdmin, isManager, settings } = useAppData();
   const { lang, tx } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
   const [rows, setRows] = useState<Installment[]>([]);
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
-  const [filter, setFilter] = useState<"pending" | "all">("pending");
+  const [filter, setFilter] = useState<"pending" | "all" | "paid" | "waived">("pending");
   const [addOpen, setAddOpen] = useState(false);
   const [addStudent, setAddStudent] = useState("");
   const [addAmount, setAddAmount] = useState("");
   const [addDate, setAddDate] = useState(todayISO());
   const [addNote, setAddNote] = useState("");
+  const [planMode, setPlanMode] = useState(false);
+  const [planTotal, setPlanTotal] = useState("");
+  const [planCount, setPlanCount] = useState("3");
+  const [editTarget, setEditTarget] = useState<Installment | null>(null);
+  const [editAmount, setEditAmount] = useState("");
+  const [editDate, setEditDate] = useState(todayISO());
+  const [editNote, setEditNote] = useState("");
   const [payTarget, setPayTarget] = useState<Installment | null>(null);
   const [payAmount, setPayAmount] = useState("");
   const [payMethod, setPayMethod] = useState<"cash" | "upi" | "bank" | "other">("cash");
@@ -264,11 +307,84 @@ export const GlobalInstallmentsPanel: React.FC = () => {
     Math.max(0, Number(i.amount || 0) - Number(i.paid_amount || 0));
   const isPending = (i: Installment) =>
     i.status !== "waived" && remainingOf(i) > 0;
-  const visible = rows.filter((i) => filter === "all" || isPending(i));
+  const visible = rows.filter((i) =>
+    filter === "all"
+      ? true
+      : filter === "pending"
+        ? isPending(i)
+        : filter === "waived"
+          ? i.status === "waived"
+          : i.status !== "waived" && remainingOf(i) <= 0
+  );
   const pendingCount = rows.filter(isPending).length;
+
+  // Kist yojana: kul rakam ÷ N kistein, har mahine ek tithi par.
+  const planRows = useMemo(() => {
+    const total = Number(planTotal || 0);
+    const n = Math.max(1, Math.min(24, Number(planCount || 1)));
+    if (!(total > 0) || !addDate) return [];
+    const each = Math.round((total / n) * 100) / 100;
+    return Array.from({ length: n }, (_, i) => ({
+      amount:
+        i === n - 1
+          ? Math.round((total - each * (n - 1)) * 100) / 100
+          : each,
+      due_date: addMonthsToDate(addDate, i),
+    }));
+  }, [planTotal, planCount, addDate]);
 
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (planMode) {
+      if (!addStudent || planRows.length === 0) {
+        return toast(
+          tx(
+            "Please choose a student and enter the total amount, number of instalments and first date.",
+            "कृपया विद्यार्थी चुनिए और कुल रकम, किस्तों की संख्या व पहली तिथि भरिए।"
+          ),
+          { tone: "error" }
+        );
+      }
+      setBusy(true);
+      try {
+        const { error } = await sb.from("fee_installments").insert(
+          planRows.map((r, i) => ({
+            student_id: addStudent,
+            amount: r.amount,
+            due_date: r.due_date,
+            note:
+              addNote.trim() ||
+              (hi
+                ? `किस्त योजना (${i + 1}/${planRows.length})`
+                : `Instalment plan (${i + 1}/${planRows.length})`),
+            paid_amount: 0,
+            status: "pending",
+          }))
+        );
+        if (error) throw error;
+        toast(
+          tx(
+            `${planRows.length} instalments added.`,
+            `${planRows.length} किस्तें जोड़ दी गई हैं।`
+          ),
+          { tone: "success" }
+        );
+        setAddOpen(false);
+        setAddStudent("");
+        setPlanTotal("");
+        setAddNote("");
+        await load();
+      } catch (err) {
+        toast(
+          tx("Instalment plan could not be added: ", "किस्त योजना नहीं जोड़ी जा सकी: ") +
+            (err instanceof Error ? err.message : String(err)),
+          { tone: "error" }
+        );
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (!addStudent || Number(addAmount) <= 0 || !addDate) {
       return toast(
         tx(
@@ -304,6 +420,96 @@ export const GlobalInstallmentsPanel: React.FC = () => {
     } finally {
       setBusy(false);
     }
+  };
+
+  const saveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    if (Number(editAmount) <= 0 || !editDate) {
+      return toast(
+        tx("Please enter a valid amount and date.", "कृपया सही रकम और तिथि भरिए।"),
+        { tone: "error" }
+      );
+    }
+    setBusy(true);
+    try {
+      const { error } = await sb
+        .from("fee_installments")
+        .update({
+          amount: Number(editAmount),
+          due_date: editDate,
+          note: editNote.trim() || null,
+        })
+        .eq("id", editTarget.id);
+      if (error) throw error;
+      await logActivity({
+        actor: profile,
+        action: "update",
+        tableName: "fee_installments",
+        recordId: editTarget.id,
+        description: `Instalment edited: ${formatINR(Number(editAmount))} due ${editDate}`,
+        beforeData: {
+          amount: editTarget.amount,
+          due_date: editTarget.due_date,
+          note: editTarget.note ?? null,
+        },
+        afterData: {
+          amount: Number(editAmount),
+          due_date: editDate,
+          note: editNote.trim() || null,
+        },
+      });
+      toast(tx("Instalment saved.", "किस्त सहेज दी गई है।"), { tone: "success" });
+      setEditTarget(null);
+      await load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeInstallment = async (inst: Installment) => {
+    if (!isAdmin) return;
+    const name = studentMap.get(inst.student_id)?.name || "";
+    if (
+      !window.confirm(
+        tx(
+          `Remove this ${formatINR(inst.amount)} instalment of ${name}?`,
+          `क्या ${name} की ${formatINR(inst.amount)} किस्त हटाई जाए?`
+        )
+      )
+    )
+      return;
+    const { error } = await sb
+      .from("fee_installments")
+      .update({ deleted_at: new Date().toISOString() })
+      .eq("id", inst.id);
+    if (error) return toast(error.message, { tone: "error" });
+    await logActivity({
+      actor: profile,
+      action: "delete",
+      tableName: "fee_installments",
+      recordId: inst.id,
+      description: `Instalment removed: ${name} ${formatINR(inst.amount)}`,
+      beforeData: { deleted_at: null },
+      afterData: { deleted_at: new Date().toISOString() },
+    });
+    toast(tx("Instalment removed.", "किस्त हटा दी गई है।"), { tone: "success" });
+    await load();
+  };
+
+  const unwaive = async (inst: Installment) => {
+    const { error } = await sb
+      .from("fee_installments")
+      .update({ status: "pending" })
+      .eq("id", inst.id);
+    if (error) return toast(error.message, { tone: "error" });
+    toast(
+      tx("Waiver removed — the instalment is pending again.", "माफ़ी हटा दी गई है — किस्त फिर बाकी है।"),
+      { tone: "success" }
+    );
+    await load();
   };
 
   const collect = async (e: React.FormEvent) => {
@@ -495,8 +701,10 @@ export const GlobalInstallmentsPanel: React.FC = () => {
             {(
               [
                 ["pending", tx(`Pending (${pendingCount})`, `बाकी (${pendingCount})`)],
-                ["all", tx("All", "सभी")],
-              ] as Array<["pending" | "all", string]>
+                ["all", tx("All", "सब")],
+                ["paid", tx("Paid", "जमा")],
+                ["waived", tx("Waived", "माफ़")],
+              ] as Array<["pending" | "all" | "paid" | "waived", string]>
             ).map(([id, label]) => (
               <button
                 key={id}
@@ -536,7 +744,7 @@ export const GlobalInstallmentsPanel: React.FC = () => {
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-medium text-slate-900 dark:text-white">
-                          {s?.name || tx("Student", "विद्यार्थी")}
+                          {(s?.name || tx("Student", "विद्यार्थी")) + statusSuffix(s, hi)}
                         </span>
                         <StatusText
                           tone={
@@ -570,8 +778,9 @@ export const GlobalInstallmentsPanel: React.FC = () => {
                         {inst.receipt_no ? ` · ${inst.receipt_no}` : ""}
                       </div>
                     </div>
-                    {isPending(inst) && (
-                      <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                      {isPending(inst) && (
+                        <>
                         <span className="font-mono text-sm font-bold text-rose-700 dark:text-rose-400 tabular-nums">
                           {formatINR(rem)}
                         </span>
@@ -587,6 +796,36 @@ export const GlobalInstallmentsPanel: React.FC = () => {
                         <Button size="sm" variant="secondary" onClick={() => waive(inst)}>
                           {tx("Waive", "माफ़ कीजिए")}
                         </Button>
+                        </>
+                      )}
+                      {inst.status === "waived" && (
+                        <Button size="sm" variant="secondary" onClick={() => unwaive(inst)}>
+                          {tx("Undo waiver", "माफ़ी वापस लीजिए")}
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setEditTarget(inst);
+                          setEditAmount(String(inst.amount));
+                          setEditDate(inst.due_date);
+                          setEditNote(inst.note || "");
+                        }}
+                      >
+                        <Pencil size={13} /> {tx("Edit", "बदलिए")}
+                      </Button>
+                      {isAdmin && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => removeInstallment(inst)}
+                        >
+                          <Trash2 size={13} /> {tx("Remove", "हटाइए")}
+                        </Button>
+                      )}
+                      {isPending(inst) && (
+                        <>
                         <Button
                           size="sm"
                           variant="secondary"
@@ -621,8 +860,9 @@ export const GlobalInstallmentsPanel: React.FC = () => {
                             <MessageCircle size={13} /> WhatsApp
                           </a>
                         )}
-                      </div>
-                    )}
+                        </>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -653,26 +893,68 @@ export const GlobalInstallmentsPanel: React.FC = () => {
               value={addStudent}
               onChange={setAddStudent}
               placeholder={tx("Type student name...", "विद्यार्थी का नाम लिखिए...")}
-              options={students
-                .filter((s) => s.active)
-                .map((s) => ({
-                  id: s.id,
-                  label: s.name,
-                  sub: batches.find((b) => b.id === s.batch_id)?.name,
-                }))}
+              options={students.map((s) => ({
+                id: s.id,
+                label: s.name + statusSuffix(s, hi),
+                sub: batches.find((b) => b.id === s.batch_id)?.name,
+              }))}
             />
           </Field>
-          <Field label={tx("Amount (₹)", "रकम (₹)")} required>
-            <Input
-              type="number"
-              min="1"
-              required
-              value={addAmount}
-              onChange={(e) => setAddAmount(e.target.value)}
-              className="font-mono tabular-nums"
+          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={planMode}
+              onChange={(e) => setPlanMode(e.target.checked)}
             />
-          </Field>
-          <Field label={tx("Due Date", "देय तिथि")} required>
+            {tx(
+              "Instalment plan (total amount ÷ number of instalments, monthly)",
+              "किस्त योजना (कुल रकम ÷ किस्तों की संख्या, हर महीने)"
+            )}
+          </label>
+          {planMode ? (
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={tx("Total Amount (₹)", "कुल रकम (₹)")} required>
+                <Input
+                  type="number"
+                  min="1"
+                  required
+                  value={planTotal}
+                  onChange={(e) => setPlanTotal(e.target.value)}
+                  className="font-mono tabular-nums"
+                />
+              </Field>
+              <Field label={tx("Number of Instalments", "किस्तों की संख्या")} required>
+                <Input
+                  type="number"
+                  min="1"
+                  max="24"
+                  required
+                  value={planCount}
+                  onChange={(e) => setPlanCount(e.target.value)}
+                  className="font-mono tabular-nums"
+                />
+              </Field>
+            </div>
+          ) : (
+            <Field label={tx("Amount (₹)", "रकम (₹)")} required>
+              <Input
+                type="number"
+                min="1"
+                required
+                value={addAmount}
+                onChange={(e) => setAddAmount(e.target.value)}
+                className="font-mono tabular-nums"
+              />
+            </Field>
+          )}
+          <Field
+            label={
+              planMode
+                ? tx("First Instalment Date", "पहली किस्त की तिथि")
+                : tx("Due Date", "देय तिथि")
+            }
+            required
+          >
             <Input
               type="date"
               required
@@ -681,8 +963,71 @@ export const GlobalInstallmentsPanel: React.FC = () => {
               className="tabular-nums"
             />
           </Field>
+          {planMode && planRows.length > 0 && (
+            <div className="text-xs text-slate-500 space-y-1 tabular-nums">
+              {planRows.map((r, i) => (
+                <div key={i} className="flex justify-between">
+                  <span>
+                    {tx(`Instalment ${i + 1}`, `किस्त ${i + 1}`)} ·{" "}
+                    {formatDate(r.due_date, lang)}
+                  </span>
+                  <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                    {formatINR(r.amount)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
           <Field label={tx("Note (optional)", "टिप्पणी (चाहें तो)")}>
             <Input value={addNote} onChange={(e) => setAddNote(e.target.value)} />
+          </Field>
+        </form>
+      </Sheet>
+
+      <Sheet
+        open={!!editTarget}
+        onClose={() => setEditTarget(null)}
+        title={tx("Edit Instalment", "किस्त बदलिए")}
+        subtitle={
+          editTarget
+            ? (studentMap.get(editTarget.student_id)?.name || "") +
+              statusSuffix(studentMap.get(editTarget.student_id), hi)
+            : undefined
+        }
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEditTarget(null)}>
+              {tx("Cancel", "रद्द कीजिए")}
+            </Button>
+            <Button type="submit" form="inst-edit-form" disabled={busy}>
+              {busy ? tx("Saving...", "सहेज रहे हैं...") : tx("Save", "सहेजिए")}
+            </Button>
+          </>
+        }
+      >
+        <form id="inst-edit-form" onSubmit={saveEdit} className="space-y-3.5">
+          <Field label={tx("Amount (₹)", "रकम (₹)")} required>
+            <Input
+              type="number"
+              min="1"
+              required
+              value={editAmount}
+              onChange={(e) => setEditAmount(e.target.value)}
+              className="font-mono tabular-nums"
+            />
+          </Field>
+          <Field label={tx("Due Date", "देय तिथि")} required>
+            <Input
+              type="date"
+              required
+              value={editDate}
+              onChange={(e) => setEditDate(e.target.value)}
+              className="tabular-nums"
+            />
+          </Field>
+          <Field label={tx("Note (optional)", "टिप्पणी (चाहें तो)")}>
+            <Input value={editNote} onChange={(e) => setEditNote(e.target.value)} />
           </Field>
         </form>
       </Sheet>
@@ -736,148 +1081,400 @@ export const GlobalInstallmentsPanel: React.FC = () => {
   );
 };
 
-/* ---------------- Fee collection report (Admin only) ---------------- */
+/* ---------------- Fees report (Admin + Principal) ----------------
+ * Mahina ya poora varsh, batch chhantni. Apेक्षित (expected) rakam
+ * mahina-dar-mahina khate se: avadhi ke aarambh ka purana bakaya +
+ * har mahine ki din-hisab fees (batch fee_from_month/gap/pravesh).
+ * Kul sangrah ke yog sirf Admin ko; Principal ko apेक्षित/bakaya. */
 
-interface ReportPayment {
+interface LibMemberRow {
   id: string;
-  student_id: string;
+  name: string;
+  student_id?: string | null;
+  start_date?: string | null;
+  fee_amount?: number | null;
+  active: boolean;
+}
+interface LibPayRow {
+  member_id: string;
   month: string;
-  amount_paid: number;
-  method?: string | null;
-  paid_on: string;
-  receipt_no?: string | null;
+  amount: number;
+  kind?: string | null;
 }
 
 export const FeeCollectionReportPanel: React.FC = () => {
-  const { students, batches, isAdmin } = useAppData();
+  const { students, batches, isAdmin, isManager } = useAppData();
   const { lang, tx } = useI18n();
   const hi = lang === "hi";
-  const [from, setFrom] = useState(() => `${monthISO(0)}-01`);
-  const [to, setTo] = useState(todayISO());
+  const { toast } = useToast();
+  const [mode, setMode] = useState<"month" | "year">("month");
+  const [month, setMonth] = useState(monthISO(0));
+  const [year, setYear] = useState(monthISO(0).slice(0, 4));
   const [batchId, setBatchId] = useState("");
-  const [method, setMethod] = useState("");
-  const [rows, setRows] = useState<ReportPayment[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [payments, setPayments] = useState<FeePayment[]>([]);
+  const [libMembers, setLibMembers] = useState<LibMemberRow[]>([]);
+  const [libPays, setLibPays] = useState<LibPayRow[]>([]);
+  const [libFee, setLibFee] = useState(500);
+  const [feeData, setFeeData] = useState<{
+    gaps: Awaited<ReturnType<typeof loadAllGaps>>;
+    batchChanges: Awaited<ReturnType<typeof loadAllBatchChanges>>;
+    systemStartMonth: string | null;
+  }>({ gaps: [], batchChanges: [], systemStartMonth: null });
+  const feeOpts = useMemo(
+    () => ({ batches, ...feeData }),
+    [batches, feeData]
+  );
+  const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
-
-  const studentMap = useMemo(() => {
-    const m = new Map<string, Student>();
-    students.forEach((s) => m.set(s.id, s));
-    return m;
-  }, [students]);
+  const reportRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!isManager) return;
     let alive = true;
     setLoading(true);
     void (async () => {
-      const all: ReportPayment[] = [];
+      const all: FeePayment[] = [];
       let failed = false;
-      for (let start = 0; start < 20000; start += 1000) {
+      for (let from = 0; from < 30000; from += 1000) {
         const { data, error } = await sb
           .from("fees_payments")
-          .select("id,student_id,month,amount_paid,method,paid_on,receipt_no")
-          .gte("paid_on", from)
-          .lte("paid_on", to)
+          .select("*")
           .is("deleted_at", null)
-          .order("paid_on", { ascending: true })
-          .range(start, start + 999);
+          .order("month", { ascending: true })
+          .range(from, from + 999);
         if (!alive) return;
         if (error) {
           failed = true;
           break;
         }
-        const page = (data || []) as ReportPayment[];
+        const page = (data as FeePayment[]) || [];
         all.push(...page);
         if (page.length < 1000) break;
       }
+      const [gapRows, changeRows, memRes, libPayRes, libSetRes] =
+        await Promise.all([
+          loadAllGaps(),
+          loadAllBatchChanges(),
+          sb
+            .from("library_members")
+            .select("id,name,student_id,start_date,fee_amount,active")
+            .is("deleted_at", null)
+            .limit(2000),
+          sb
+            .from("library_payments")
+            .select("member_id,month,amount,kind")
+            .is("deleted_at", null)
+            .limit(10000),
+          sb.from("library_settings").select("fee_amount").eq("id", 1).maybeSingle(),
+        ]);
       if (!alive) return;
       setLoadFailed(failed);
-      setRows(failed ? [] : all);
+      setPayments(all);
+      setLibMembers(memRes.error ? [] : ((memRes.data as LibMemberRow[]) || []));
+      setLibPays(libPayRes.error ? [] : ((libPayRes.data as LibPayRow[]) || []));
+      if (!libSetRes.error && libSetRes.data?.fee_amount != null)
+        setLibFee(Number(libSetRes.data.fee_amount) || 500);
+      setFeeData({
+        gaps: gapRows,
+        batchChanges: changeRows,
+        systemStartMonth: all.length
+          ? all.map((x) => (x.month || "").slice(0, 7)).filter(Boolean).sort()[0]
+          : null,
+      });
       setLoading(false);
     })();
     return () => {
       alive = false;
     };
-  }, [isAdmin, from, to]);
-
-  // Kul sangrah sirf Admin ko — Principal ko ye panel dikhta hi nahi.
-  const filtered = rows.filter((p) => {
-    if (method && (p.method || "cash").toLowerCase() !== method) return false;
-    if (batchId && studentMap.get(p.student_id)?.batch_id !== batchId) return false;
-    return true;
-  });
-  const total = filtered.reduce((s, p) => s + Number(p.amount_paid || 0), 0);
-  const byMethod = useMemo(() => {
-    const m = new Map<string, { count: number; total: number }>();
-    filtered.forEach((p) => {
-      const k = (p.method || "cash").toLowerCase();
-      const cur = m.get(k) || { count: 0, total: 0 };
-      cur.count++;
-      cur.total += Number(p.amount_paid || 0);
-      m.set(k, cur);
-    });
-    return Array.from(m.entries()).sort((a, b) => b[1].total - a[1].total);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, batchId, method]);
-  const byBatch = useMemo(() => {
-    const m = new Map<string, { count: number; total: number }>();
-    filtered.forEach((p) => {
-      const bId = studentMap.get(p.student_id)?.batch_id || "";
-      const name =
-        batches.find((b) => b.id === bId)?.name || tx("No batch", "बैच नहीं है");
-      const cur = m.get(name) || { count: 0, total: 0 };
-      cur.count++;
-      cur.total += Number(p.amount_paid || 0);
-      m.set(name, cur);
+  }, [isManager]);
+
+  const months = useMemo(
+    () =>
+      mode === "month"
+        ? [month]
+        : Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, "0")}`),
+    [mode, month, year]
+  );
+  const periodStart = months[0];
+  const periodEnd = addMonthsYM(months[months.length - 1], 1);
+
+  const report = useMemo(() => {
+    interface Agg {
+      expected: number;
+      collected: number;
+      discount: number;
+      late: number;
+      heads: number;
+      advDiscount: number;
+      students: Set<string>;
+    }
+    const blank = (): Agg => ({
+      expected: 0,
+      collected: 0,
+      discount: 0,
+      late: 0,
+      heads: 0,
+      advDiscount: 0,
+      students: new Set<string>(),
     });
-    return Array.from(m.entries()).sort((a, b) => b[1].total - a[1].total);
+    const total = blank();
+    const byBatch = new Map<string, Agg & { name: string }>();
+    const byMonth = new Map<string, Agg>(months.map((m) => [m, blank()]));
+    const batchAgg = (bid: string | null) => {
+      const key = bid || "__none";
+      let row = byBatch.get(key);
+      if (!row) {
+        row = {
+          ...blank(),
+          name:
+            batches.find((b) => b.id === bid)?.name ||
+            tx("No batch", "बैच नहीं है"),
+        };
+        byBatch.set(key, row);
+      }
+      return row;
+    };
+    const inPeriod = (p: FeePayment) => {
+      const m = (p.month || "").slice(0, 7);
+      return m >= periodStart && m < periodEnd;
+    };
+    const periodPays = payments.filter(inPeriod);
+
+    students.forEach((st) => {
+      // Avadhi ke aarambh ka purana bakaya (khata)
+      const opening = Math.max(
+        0,
+        previousBalanceLedger(st, periodStart, payments, feeOpts).balance
+      );
+      let studentExpected = opening;
+      months.forEach((m) => {
+        const fee = feeDueForMonth(st, m, feeOpts);
+        if (batchId && fee.batchId !== batchId && m === periodStart && opening > 0) {
+          // batch chhantni me purana bakaya usi batch ka gina jayega
+        }
+        if (batchId && fee.batchId !== batchId) return;
+        if (!fee.present && fee.due <= 0) return;
+        studentExpected += fee.due;
+        const disc = Math.round(fee.discount * fee.factor);
+        total.expected += fee.due;
+        total.discount += disc;
+        const ba = batchAgg(fee.batchId);
+        ba.expected += fee.due;
+        ba.discount += disc;
+        ba.students.add(st.id);
+        const ma = byMonth.get(m);
+        if (ma) {
+          ma.expected += fee.due;
+          ma.discount += disc;
+          ma.students.add(st.id);
+        }
+      });
+      if (opening > 0) {
+        const fee0 = feeDueForMonth(st, periodStart, feeOpts);
+        if (!batchId || fee0.batchId === batchId) {
+          total.expected += opening;
+          const ba = batchAgg(fee0.batchId);
+          ba.expected += opening;
+          ba.students.add(st.id);
+          const ma = byMonth.get(periodStart);
+          if (ma) ma.expected += opening;
+        } else {
+          studentExpected -= opening;
+        }
+      }
+      if (studentExpected > 0) total.students.add(st.id);
+    });
+
+    // Jama, vilamb shulk, mad, agrim chhoot — entry se
+    // (ek mahine ki kai entry ho to shulk/mad ek hi baar)
+    const seenExtra = new Set<string>();
+    periodPays.forEach((p) => {
+      const st = students.find((x) => x.id === p.student_id);
+      const m = (p.month || "").slice(0, 7);
+      const fee = st ? feeDueForMonth(st, m, feeOpts) : null;
+      if (batchId && fee?.batchId !== batchId) return;
+      const amt = Number(p.amount_paid || 0);
+      total.collected += amt;
+      const ba = batchAgg(fee?.batchId || st?.batch_id || null);
+      ba.collected += amt;
+      const ma = byMonth.get(m);
+      if (ma) ma.collected += amt;
+      const key = `${p.student_id}:${m}`;
+      if (!seenExtra.has(key)) {
+        seenExtra.add(key);
+        const rows = periodPays.filter(
+          (x) => x.student_id === p.student_id && (x.month || "").slice(0, 7) === m
+        );
+        const late = Math.max(
+          0,
+          ...rows.map((x) => (x.late_fee_waived ? 0 : Number(x.late_fee || 0)))
+        );
+        const heads = Math.max(
+          0,
+          ...rows.map((x) => paymentExtraOf(x) - (x.late_fee_waived ? 0 : Number(x.late_fee || 0)))
+        );
+        const adv = Math.max(0, ...rows.map((x) => Number(x.advance_discount || 0)));
+        total.late += late;
+        total.heads += heads;
+        total.advDiscount += adv;
+        ba.late += late;
+        ba.heads += heads;
+        ba.advDiscount += adv;
+        if (ma) {
+          ma.late += late;
+          ma.heads += heads;
+          ma.advDiscount += adv;
+        }
+      }
+    });
+
+    const dueOf = (a: Agg) =>
+      Math.max(0, a.expected + a.late + a.heads - a.advDiscount - a.collected);
+    return {
+      total,
+      totalDue: dueOf(total),
+      byBatch: Array.from(byBatch.values())
+        .map((r) => ({ ...r, due: dueOf(r), count: r.students.size }))
+        .filter((r) => r.expected > 0 || r.collected > 0)
+        .sort((a, b) => b.expected - a.expected),
+      byMonth: months.map((m) => {
+        const a = byMonth.get(m) || blank();
+        return { month: m, ...a, due: dueOf(a) };
+      }),
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, batchId, method, students, batches]);
+  }, [students, batches, payments, feeOpts, months, periodStart, periodEnd, batchId]);
 
-  if (!isAdmin) return null;
+  const library = useMemo(() => {
+    let expected = 0;
+    let collected = 0;
+    let due = 0;
+    libMembers
+      .filter((mem) => mem.active)
+      .filter((mem) => {
+        if (!batchId) return true;
+        const st = students.find((x) => x.id === mem.student_id);
+        return st?.batch_id === batchId;
+      })
+      .forEach((mem) => {
+        months.forEach((m) => {
+          if (mem.start_date && mem.start_date.slice(0, 7) > m) return;
+          const exp = Number(mem.fee_amount ?? libFee ?? 500);
+          const paid = libPays
+            .filter(
+              (x) =>
+                x.member_id === mem.id &&
+                (x.month || "").slice(0, 7) === m &&
+                x.kind !== "fine"
+            )
+            .reduce((sum, x) => sum + Number(x.amount || 0), 0);
+          expected += exp;
+          collected += paid;
+          due += Math.max(0, exp - paid);
+        });
+      });
+    return { expected, collected, due };
+  }, [libMembers, libPays, libFee, months, batchId, students]);
 
+  if (!isManager) return null;
 
-  const methodLabel = (m: string) =>
-    m === "cash"
-      ? tx("Cash", "नकद")
-      : m === "upi"
-        ? "UPI"
-        : m === "bank"
-          ? tx("Bank Transfer", "बैंक से")
-          : tx("Other", "अन्य");
+  const periodLabel =
+    mode === "month"
+      ? formatMonthLabel(month, lang)
+      : hi
+        ? `वर्ष ${year} (जनवरी–दिसंबर)`
+        : `Year ${year} (January–December)`;
 
-  const exportCsv = () =>
-    downloadFile(
-      `fee-collection-${from}-to-${to}.csv`,
-      toCSV(
-        filtered.map((p) => ({
-          receipt_no: p.receipt_no || "",
-          student: studentMap.get(p.student_id)?.name || "",
-          batch:
-            batches.find(
-              (b) => b.id === studentMap.get(p.student_id)?.batch_id
-            )?.name || "",
-          month: p.month,
-          amount_paid: p.amount_paid,
-          method: p.method || "cash",
-          paid_on: p.paid_on,
+  const exportCsv = () => {
+    const rows: Array<Record<string, unknown>> = report.byBatch.map((r) => ({
+      batch: r.name,
+      students: r.count,
+      expected: r.expected,
+      collected: isAdmin ? r.collected : "",
+      due: r.due,
+      discount: r.discount,
+      late_fee: r.late,
+      heads: r.heads,
+      advance_discount: r.advDiscount,
+    }));
+    rows.push({
+      batch: tx("Library", "लाइब्रेरी"),
+      students: "",
+      expected: library.expected,
+      collected: isAdmin ? library.collected : "",
+      due: library.due,
+      discount: "",
+      late_fee: "",
+      heads: "",
+      advance_discount: "",
+    });
+    downloadFile(`fees-report-${mode === "month" ? month : year}.csv`, toCSV(rows));
+  };
+
+  const imageAction = async (share: boolean) => {
+    const el = reportRef.current;
+    if (!el) return;
+    const filename = `fees-report-${mode === "month" ? month : year}.jpg`;
+    try {
+      if (share) {
+        const ok = await shareElementImage(el, filename, tx("Fees Report", "फीस रिपोर्ट"));
+        if (!ok) await downloadElementImage(el, filename);
+      } else {
+        await downloadElementImage(el, filename);
+      }
+    } catch (err) {
+      toast(
+        tx("Report image could not be created: ", "रिपोर्ट की छवि नहीं बन सकी: ") +
+          (err instanceof Error ? err.message : String(err)),
+        { tone: "error" }
+      );
+    }
+  };
+
+  const stat = (label: string, value: number, tone = "") => (
+    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47]">
+      <div className="text-xs text-slate-500">{label}</div>
+      <div className={`font-mono text-lg font-bold tabular-nums mt-1 ${tone}`}>
+        {formatINR(value)}
+      </div>
+    </div>
+  );
+
+  const chartRows =
+    mode === "year"
+      ? report.byMonth.map((r) => ({
+          label: formatMonthLabel(r.month, lang),
+          expected: r.expected,
+          collected: r.collected,
+          due: r.due,
         }))
-      )
-    );
+      : report.byBatch.map((r) => ({
+          label: r.name,
+          expected: r.expected,
+          collected: r.collected,
+          due: r.due,
+        }));
+  const chartMax = Math.max(1, ...chartRows.map((r) => Math.max(r.expected, r.collected, r.due)));
 
   return (
     <Card>
       <SectionHeader
-        title={tx("Fee Collection Report", "फीस संग्रह रिपोर्ट")}
+        title={tx("Fees Report", "फीस रिपोर्ट")}
         subtitle={tx(
-          "Collection by date range and payment method. Total collection is visible to the Admin only.",
-          "तिथि-सीमा और भुगतान के तरीके के अनुसार संग्रह। कुल संग्रह केवल Admin को दिखता है।"
+          "Expected amount from the month-wise ledger (opening balance + each month's fee). Total collection is visible to the Admin only.",
+          "अपेक्षित रकम महीना-वार खाते से (आरंभ का पुराना बकाया + हर महीने की फीस)। कुल संग्रह केवल Admin को दिखता है।"
         )}
         action={
-          <div className="flex items-center gap-2 no-print">
+          <div className="flex items-center gap-2 flex-wrap no-print">
             <Button size="sm" variant="secondary" onClick={exportCsv}>
               <Download size={14} /> CSV
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => imageAction(true)}>
+              <Share2 size={14} /> {tx("Share image", "छवि साझा कीजिए")}
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => imageAction(false)}>
+              <Download size={14} /> {tx("Image", "छवि")}
             </Button>
             <Button size="sm" variant="secondary" onClick={() => window.print()}>
               <Printer size={14} /> {tx("Print", "छापिए")}
@@ -886,31 +1483,33 @@ export const FeeCollectionReportPanel: React.FC = () => {
         }
       />
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4 no-print">
-        <Field label={tx("From Date", "कब से")}>
-          <Input
-            type="date"
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
-            className="tabular-nums"
-          />
-        </Field>
-        <Field label={tx("To Date", "कब तक")}>
-          <Input
-            type="date"
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-            className="tabular-nums"
-          />
-        </Field>
-        <Field label={tx("Payment Method", "भुगतान का तरीका")}>
-          <Select value={method} onChange={(e) => setMethod(e.target.value)}>
-            <option value="">{tx("All Methods", "सभी तरीके")}</option>
-            <option value="cash">{tx("Cash", "नकद")}</option>
-            <option value="upi">UPI</option>
-            <option value="bank">{tx("Bank Transfer", "बैंक से")}</option>
-            <option value="other">{tx("Other", "अन्य")}</option>
+        <Field label={tx("Period", "अवधि")}>
+          <Select value={mode} onChange={(e) => setMode(e.target.value as "month" | "year")}>
+            <option value="month">{tx("One month", "एक महीना")}</option>
+            <option value="year">{tx("Full year", "पूरा वर्ष")}</option>
           </Select>
         </Field>
+        {mode === "month" ? (
+          <Field label={tx("Month", "महीना")}>
+            <Input
+              type="month"
+              value={month}
+              onChange={(e) => e.target.value && setMonth(e.target.value)}
+              className="tabular-nums"
+            />
+          </Field>
+        ) : (
+          <Field label={tx("Year", "वर्ष")}>
+            <Input
+              type="number"
+              min="2000"
+              max="2100"
+              value={year}
+              onChange={(e) => setYear(e.target.value)}
+              className="tabular-nums font-mono"
+            />
+          </Field>
+        )}
         <Field label={tx("Batch", "बैच")}>
           <Select value={batchId} onChange={(e) => setBatchId(e.target.value)}>
             <option value="">{tx("All Batches", "सभी बैच")}</option>
@@ -932,71 +1531,152 @@ export const FeeCollectionReportPanel: React.FC = () => {
         </p>
       ) : loading ? (
         <TableSkeleton rows={4} />
-      ) : filtered.length === 0 ? (
-        <EmptyState
-          icon={<BarChart3 size={20} />}
-          title={tx("No collections in this range", "इस सीमा में कोई संग्रह नहीं है")}
-        />
       ) : (
-        <div className="print-card space-y-5">
+        <div ref={reportRef} className="print-card space-y-5 bg-white dark:bg-transparent p-1">
+          <div className="text-sm font-semibold text-slate-900 dark:text-white">
+            {tx("Fees Report", "फीस रिपोर्ट")} — {periodLabel}
+            {batchId
+              ? ` · ${batches.find((b) => b.id === batchId)?.name || ""}`
+              : ""}
+          </div>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="p-3.5 rounded-xl bg-navy-900 text-white dark:bg-gold-500 dark:text-navy-950">
-              <div className="text-xs opacity-80">
-                {tx("Total Collected", "कुल संग्रह")}
-              </div>
-              <div className="font-mono text-xl font-bold tabular-nums mt-1">
-                {formatINR(total)}
-              </div>
-              <div className="text-[11px] opacity-80 tabular-nums">
-                {hi ? `${filtered.length} रसीदें` : `${filtered.length} receipts`} ·{" "}
-                {formatDate(from, lang)} – {formatDate(to, lang)}
+            {stat(tx("Expected", "अपेक्षित"), report.total.expected)}
+            {isAdmin &&
+              stat(
+                tx("Collected (total)", "संग्रह (कुल)"),
+                report.total.collected,
+                "text-emerald-700 dark:text-emerald-400"
+              )}
+            {stat(tx("Due", "बाकी"), report.totalDue, "text-rose-700 dark:text-rose-400")}
+            {stat(tx("Discount", "छूट"), report.total.discount)}
+            {stat(tx("Late fee", "विलंब शुल्क"), report.total.late)}
+            {stat(tx("Fee heads", "फीस मद"), report.total.heads)}
+            {stat(tx("Advance discount", "अग्रिम छूट"), report.total.advDiscount)}
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47]">
+              <div className="text-xs text-slate-500">{tx("Students", "विद्यार्थी")}</div>
+              <div className="font-mono text-lg font-bold tabular-nums mt-1">
+                {report.total.students.size}
               </div>
             </div>
-            {byMethod.map(([m, v]) => (
-              <div
-                key={m}
-                className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47]"
-              >
-                <div className="text-xs text-slate-500">{methodLabel(m)}</div>
-                <div className="font-mono text-lg font-bold text-slate-900 dark:text-white tabular-nums mt-1">
-                  {formatINR(v.total)}
-                </div>
-                <div className="text-[11px] text-slate-500 tabular-nums">
-                  {hi ? `${v.count} रसीदें` : `${v.count} receipts`}
-                </div>
-              </div>
-            ))}
           </div>
 
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-2">
-              {tx("Batch-wise Collection", "बैच-वार संग्रह")}
+              {tx("Batch-wise", "बैच-वार")}
             </h3>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-[#1F2F47] text-left text-xs font-medium text-slate-500">
-                    <th className="py-2 pr-3">{tx("Batch", "बैच")}</th>
-                    <th className="py-2 px-3 text-right">{tx("Receipts", "रसीदें")}</th>
-                    <th className="py-2 pl-3 text-right">{tx("Collected", "संग्रह")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-[#1A2940]">
-                  {byBatch.map(([name, v]) => (
-                    <tr key={name}>
-                      <td className="py-2.5 pr-3 font-medium text-slate-900 dark:text-white">
-                        {name}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-500">
-                        {v.count}
-                      </td>
-                      <td className="py-2.5 pl-3 text-right font-mono font-semibold tabular-nums">
-                        {formatINR(v.total)}
-                      </td>
+            {report.byBatch.length === 0 ? (
+              <EmptyState icon={<BarChart3 size={20} />} title={tx("No data", "कोई जानकारी नहीं है")} />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm tabular-nums">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-[#1F2F47] text-left text-xs font-medium text-slate-500">
+                      <th className="py-2 pr-3">{tx("Batch", "बैच")}</th>
+                      <th className="py-2 px-3 text-right">{tx("Students", "विद्यार्थी")}</th>
+                      <th className="py-2 px-3 text-right">{tx("Expected", "अपेक्षित")}</th>
+                      {isAdmin && (
+                        <th className="py-2 px-3 text-right">{tx("Collected", "संग्रह")}</th>
+                      )}
+                      <th className="py-2 px-3 text-right">{tx("Due", "बाकी")}</th>
+                      <th className="py-2 px-3 text-right">{tx("Discount", "छूट")}</th>
+                      <th className="py-2 px-3 text-right">{tx("Late fee", "विलंब शुल्क")}</th>
+                      <th className="py-2 px-3 text-right">{tx("Heads", "मद")}</th>
+                      <th className="py-2 pl-3 text-right">{tx("Advance discount", "अग्रिम छूट")}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {report.byBatch.map((r) => (
+                      <tr key={r.name} className="border-b border-slate-100 dark:border-[#1A2940]">
+                        <td className="py-2.5 pr-3 font-medium text-slate-900 dark:text-white">{r.name}</td>
+                        <td className="py-2.5 px-3 text-right font-mono">{r.count}</td>
+                        <td className="py-2.5 px-3 text-right font-mono">{formatINR(r.expected)}</td>
+                        {isAdmin && (
+                          <td className="py-2.5 px-3 text-right font-mono text-emerald-700 dark:text-emerald-400">
+                            {formatINR(r.collected)}
+                          </td>
+                        )}
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-rose-700 dark:text-rose-400">
+                          {formatINR(r.due)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono">{formatINR(r.discount)}</td>
+                        <td className="py-2.5 px-3 text-right font-mono">{formatINR(r.late)}</td>
+                        <td className="py-2.5 px-3 text-right font-mono">{formatINR(r.heads)}</td>
+                        <td className="py-2.5 pl-3 text-right font-mono">{formatINR(r.advDiscount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {chartRows.length > 0 && (
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-2">
+                {mode === "year"
+                  ? tx("Month-wise chart", "महीना-वार चार्ट")
+                  : tx("Batch-wise chart", "बैच-वार चार्ट")}
+              </h3>
+              <div className="space-y-2.5">
+                {chartRows.map((r) => (
+                  <div key={r.label} className="text-xs tabular-nums">
+                    <div className="flex justify-between gap-2 mb-1">
+                      <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
+                        {r.label}
+                      </span>
+                      <span className="font-mono text-slate-500 shrink-0">
+                        {tx("Expected", "अपेक्षित")} {formatINR(r.expected)}
+                        {isAdmin
+                          ? ` · ${tx("Collected", "संग्रह")} ${formatINR(r.collected)}`
+                          : ""}{" "}
+                        · {tx("Due", "बाकी")} {formatINR(r.due)}
+                      </span>
+                    </div>
+                    <div className="h-2.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-navy-900 dark:bg-gold-500"
+                        style={{ width: `${Math.round((r.expected / chartMax) * 100)}%` }}
+                      />
+                    </div>
+                    {isAdmin && (
+                      <div className="h-2.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden mt-1">
+                        <div
+                          className="h-full bg-emerald-600"
+                          style={{ width: `${Math.round((r.collected / chartMax) * 100)}%` }}
+                        />
+                      </div>
+                    )}
+                    <div className="h-2.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden mt-1">
+                      <div
+                        className="h-full bg-rose-500"
+                        style={{ width: `${Math.round((r.due / chartMax) * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-2">
+                {tx(
+                  "Dark bar = expected, green bar = collected (Admin only), red bar = due.",
+                  "गहरी पट्टी = अपेक्षित, हरी पट्टी = संग्रह (केवल Admin), लाल पट्टी = बाकी।"
+                )}
+              </p>
+            </div>
+          )}
+
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-2">
+              {tx("Library", "लाइब्रेरी")} — {periodLabel}
+            </h3>
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+              {stat(tx("Library expected", "लाइब्रेरी अपेक्षित"), library.expected)}
+              {isAdmin &&
+                stat(
+                  tx("Library collected", "लाइब्रेरी संग्रह"),
+                  library.collected,
+                  "text-emerald-700 dark:text-emerald-400"
+                )}
+              {stat(tx("Library due", "लाइब्रेरी बाकी"), library.due, "text-rose-700 dark:text-rose-400")}
             </div>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import {
   Plus,
@@ -16,6 +16,9 @@ import {
   MessageCircle,
   ClipboardCheck,
   AlertCircle,
+  Download,
+  Share2,
+  Upload,
   Copy,
   FileText,
   ExternalLink,
@@ -50,7 +53,8 @@ import {
   smsMobile,
   smsMonth,
 } from "../lib/templates";
-import { queueTemplateSms } from "../lib/smsBridge";
+import { autoSmsEnabled, queueTemplateSms } from "../lib/smsBridge";
+import { downloadElementImage, shareElementImage } from "../lib/docImage";
 import {
   Button,
   Card,
@@ -83,6 +87,174 @@ type MemberDoc = {
   storage_path: string;
   file_size: number;
   created_at: string;
+};
+
+
+// --- Ek saath kai pustakein: paste/CSV-TXT ki panktiyaan ---
+type BulkBookRow = {
+  line: number;
+  title: string;
+  author: string;
+  category: string;
+  copies: number;
+  status: "ok" | "warning" | "error";
+  noteHi: string;
+  noteEn: string;
+  mergeIntoId?: string;
+};
+
+const splitCsvLine = (line: string, delim: string): string[] => {
+  const out: string[] = [];
+  let cur = "";
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i++; } else quoted = false;
+      } else cur += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === delim) { out.push(cur.trim()); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+};
+
+const normBookKey = (title: string, author: string) =>
+  `${title.trim().toLowerCase()}|${author.trim().toLowerCase()}`;
+
+const parseBulkBooks = (text: string, existing: Book[]): BulkBookRow[] => {
+  const lines = text.split(/\r?\n/);
+  const rows: BulkBookRow[] = [];
+  const seen = new Map<string, number>();
+  let cols = { title: 0, author: 1, category: 2, copies: 3 };
+  let headerChecked = false;
+  lines.forEach((raw, idx) => {
+    const line = raw.trim();
+    if (!line) return;
+    const delim = line.includes("\t") ? "\t" : line.includes("|") ? "|" : line.includes(";") ? ";" : ",";
+    const cells = splitCsvLine(line, delim);
+    if (!headerChecked) {
+      headerChecked = true;
+      const lower = cells.map((c) => c.toLowerCase());
+      const isHeader = lower.some((c) =>
+        ["title", "book", "author", "category", "copies", "qty"].includes(c) ||
+        c.includes("पुस्तक") || c.includes("लेखक") || c.includes("श्रेणी") || c.includes("प्रति")
+      );
+      if (isHeader) {
+        const find = (keys: string[], fallback: number) => {
+          const i = lower.findIndex((c) => keys.some((k) => c.includes(k)));
+          return i >= 0 ? i : fallback;
+        };
+        cols = {
+          title: find(["title", "book", "पुस्तक", "नाम"], 0),
+          author: find(["author", "लेखक"], 1),
+          category: find(["category", "subject", "श्रेणी", "विषय"], 2),
+          copies: find(["copies", "qty", "quantity", "प्रति", "संख्या"], 3),
+        };
+        return;
+      }
+    }
+    const title = (cells[cols.title] || "").trim();
+    const author = (cells[cols.author] || "").trim();
+    const category = (cells[cols.category] || "").trim();
+    const copiesRaw = (cells[cols.copies] || "").trim();
+    let copies = copiesRaw === "" ? 1 : Number(copiesRaw);
+    let status: BulkBookRow["status"] = "ok";
+    let noteHi = "ठीक है";
+    let noteEn = "OK";
+    let mergeIntoId: string | undefined;
+    if (!title) {
+      status = "error"; noteHi = "पुस्तक का नाम नहीं है"; noteEn = "Title is missing";
+    } else if (!Number.isFinite(copies) || copies < 1 || copies > 999) {
+      status = "error"; noteHi = "प्रतियों की संख्या सही नहीं है"; noteEn = "Copies must be a number from 1 to 999";
+      copies = 1;
+    } else {
+      copies = Math.floor(copies);
+      const key = normBookKey(title, author);
+      const dupExisting = existing.find((b) => normBookKey(b.title, b.author || "") === key);
+      if (dupExisting) {
+        status = "warning"; mergeIntoId = dupExisting.id;
+        noteHi = "यह पुस्तक पहले से है — प्रतियाँ उसी में जुड़ेंगी";
+        noteEn = "Already in catalog — copies will be added to it";
+      } else if (seen.has(key)) {
+        status = "warning";
+        noteHi = "ऊपर वाली पंक्ति से दोहराव — प्रतियाँ उसी में जुड़ेंगी";
+        noteEn = "Duplicate of a row above — copies will be merged";
+      } else if (copiesRaw === "") {
+        status = "warning"; noteHi = "प्रतियाँ नहीं लिखीं — 1 मानी जाएगी"; noteEn = "Copies not given — counted as 1";
+      }
+      seen.set(key, idx);
+    }
+    rows.push({ line: idx + 1, title, author, category, copies, status, noteHi, noteEn, mergeIntoId });
+  });
+  return rows;
+};
+
+// 3 akshar likhne par hi suchi khulti hai (lambi dropdown nahi).
+const SearchPick: React.FC<{
+  hi: boolean;
+  value: string;
+  onChange: (id: string) => void;
+  options: Array<{ id: string; label: string; sub?: string }>;
+  placeholder: string;
+}> = ({ hi, value, onChange, options, placeholder }) => {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const selected = options.find((o) => o.id === value);
+  const q = query.trim().toLowerCase();
+  const filtered =
+    q.length >= 3
+      ? options
+          .filter((o) => o.label.toLowerCase().includes(q) || (o.sub || "").toLowerCase().includes(q))
+          .slice(0, 12)
+      : [];
+  if (selected && !open)
+    return (
+      <div className="flex items-center justify-between gap-2 min-h-[42px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#243651] bg-slate-50 dark:bg-[#0D1626]">
+        <div className="min-w-0">
+          <div className="text-sm font-medium truncate">{selected.label}</div>
+          {selected.sub && <div className="text-[11px] text-slate-500 truncate">{selected.sub}</div>}
+        </div>
+        <button type="button" className="text-xs font-medium text-navy-700 dark:text-gold-400 px-2 py-1 cursor-pointer shrink-0"
+          onClick={() => { onChange(""); setQuery(""); setOpen(true); }}>
+          {hi ? "बदलिए" : "Change"}
+        </button>
+      </div>
+    );
+  return (
+    <div className="relative">
+      <Input
+        value={query}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 180)}
+        onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
+        placeholder={placeholder}
+      />
+      {open && (
+        <div className="absolute left-0 right-0 mt-1 z-40 max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-[#101B2E] border border-slate-200 dark:border-[#1F2F47] shadow-lg divide-y divide-slate-100 dark:divide-[#1A2940]">
+          {q.length < 3 ? (
+            <div className="px-3.5 py-3 text-xs text-slate-500">
+              {hi ? "कम से कम 3 अक्षर लिखिए, फिर चुनिए।" : "Type at least 3 letters, then choose."}
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="px-3.5 py-3 text-xs text-slate-500">{hi ? "कोई मेल नहीं मिला" : "No matches found"}</div>
+          ) : (
+            filtered.map((opt) => (
+              <button key={opt.id} type="button"
+                className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { onChange(opt.id); setQuery(""); setOpen(false); }}>
+                <div className="text-sm font-medium truncate">{opt.label}</div>
+                {opt.sub && <div className="text-[11px] text-slate-500 truncate">{opt.sub}</div>}
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
 };
 
 export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
@@ -159,15 +331,84 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
   const [docTitle, setDocTitle] = useState("");
   const [docUploading, setDocUploading] = useState(false);
 
+  // Khoj / chhantni / tareekhein / ek saath pustakein / rasid chhavi
+  const [memberSearch, setMemberSearch] = useState("");
+  const [memberFilter, setMemberFilter] = useState<"active" | "inactive" | "all" | "deleted">("active");
+  const [deletedMembers, setDeletedMembers] = useState<LibraryMember[]>([]);
+  const [bookSearch, setBookSearch] = useState("");
+  const [payDate, setPayDate] = useState(todayISO());
+  const [issueDate, setIssueDate] = useState(todayISO());
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkText, setBulkText] = useState("");
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [sendingAllSms, setSendingAllSms] = useState(false);
+  const [receiptBusy, setReceiptBusy] = useState(false);
+  const receiptRef = useRef<HTMLDivElement | null>(null);
+  const bookReminderChecked = useRef(false);
+
+  // Vilambit pustak ka swatah smaran: library khulte hi jaanch,
+  // ek pustak par hafte me ek baar (dedupe kunji me hafta).
+  const checkBookReturnReminder = async (
+    issueRows: BookIssue[],
+    memberRows: LibraryMember[],
+    libSettings: LibrarySettings | null,
+    bookRows: Book[]
+  ) => {
+    if (bookReminderChecked.current || !canManage || !autoSmsEnabled()) return;
+    bookReminderChecked.current = true;
+    const week = Math.floor(Date.now() / (7 * 24 * 3600 * 1000));
+    const rate = Number(libSettings?.fine_per_day ?? 5);
+    const grace = Number(libSettings?.fine_grace_days ?? 0);
+    let made = 0;
+    for (const issue of issueRows) {
+      if (issue.status !== "issued" || issue.due_date >= todayISO()) continue;
+      const member = memberRows.find((x) => x.id === issue.member_id);
+      if (!member?.mobile) continue;
+      const lateDays =
+        Math.floor(
+          (new Date(`${todayISO()}T00:00:00`).getTime() -
+            new Date(`${issue.due_date}T00:00:00`).getTime()) /
+            86_400_000
+        ) - grace;
+      const fine = rate > 0 && lateDays > 0 ? lateDays * rate : 0;
+      const ok = await queueTemplateSms(appSettings, "book_return_sms", {
+        kind: "book_return",
+        mobile: member.mobile,
+        libraryMemberId: member.id,
+        studentId: member.student_id || null,
+        month: todayISO().slice(0, 7),
+        dedupeKey: `book-return-auto:${issue.id}:${week}`,
+        createdBy: profile?.id || null,
+        values: {
+          name: smsFirstName(member.name),
+          naam: member.name,
+          book: bookRows.find((b) => b.id === issue.book_id)?.title || "",
+          due_date: smsDate(issue.due_date),
+          fine: smsAmount(fine),
+          seat: member.seat_no || "",
+        },
+      });
+      if (ok) made++;
+    }
+    if (made > 0)
+      toast(
+        hi
+          ? `${made} पुस्तक वापसी स्मरण SMS कतार में डाल दिए गए हैं।`
+          : `${made} book return reminder SMS queued.`,
+        { tone: "success" }
+      );
+  };
+
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [sRes, mRes, pRes, bRes, iRes] = await Promise.all([
+      const [sRes, mRes, pRes, bRes, iRes, delRes] = await Promise.all([
         sb.from("library_settings").select("*").eq("id", 1).maybeSingle(),
         sb.from("library_members").select("*").is("deleted_at", null).order("seat_no", { ascending: true }),
         sb.from("library_payments").select("*").is("deleted_at", null).order("created_at", { ascending: false }).limit(1000),
         sb.from("books").select("*").is("deleted_at", null).order("title"),
         sb.from("book_issues").select("*").is("deleted_at", null).order("issue_date", { ascending: false }),
+        sb.from("library_members").select("*").not("deleted_at", "is", null).order("name"),
       ]);
       const loadErr = sRes.error || mRes.error || pRes.error || bRes.error || iRes.error;
       if (loadErr) {
@@ -192,6 +433,14 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       setPayments((pRes.data as LibraryPayment[]) || []);
       setBooks((bRes.data as Book[]) || []);
       setIssues((iRes.data as BookIssue[]) || []);
+      if (!delRes.error) setDeletedMembers((delRes.data as LibraryMember[]) || []);
+      // Hafte me ek baar pustak wapsi smaran (purana checkBookReturnReminder)
+      void checkBookReturnReminder(
+        (iRes.data as BookIssue[]) || [],
+        (mRes.data as LibraryMember[]) || [],
+        (sRes.data as LibrarySettings) || null,
+        (bRes.data as Book[]) || []
+      );
     } finally {
       setLoading(false);
     }
@@ -225,23 +474,41 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
     return lateDays > 0 ? lateDays * rate : 0;
   };
 
+  // Bakaya kul hisab se: shuru ke mahine se chune mahine tak ki
+  // kul fees, usme se ab tak jama ghata kar. Zyada jama (credit)
+  // aage ke mahino me apne aap ghata rehta hai. Nishkriya sadasya
+  // bhi suchi me rehte hain, taaki unka purana bakaya na chhoote.
   const defaulters = useMemo(() => {
-    const paidMap = new Map<string, number>();
-    payments
-      .filter((p) => (p.kind || "fees") === "fees" && (p.month || "").slice(0, 7) === month)
-      .forEach((p) => {
-        paidMap.set(p.member_id, (paidMap.get(p.member_id) || 0) + Number(p.amount || 0));
-      });
-    return activeMembers
+    const monthCount = (fromYm: string, toYm: string): number => {
+      const [fy, fm] = fromYm.split("-").map(Number);
+      const [ty, tm] = toYm.split("-").map(Number);
+      if (!fy || !fm || !ty || !tm) return 1;
+      return (ty - fy) * 12 + (tm - fm) + 1;
+    };
+    return members
       .map((m) => {
-        const expected = Number(m.fee_amount ?? settings?.fee_amount ?? 500);
-        const paid = paidMap.get(m.id) || 0;
+        const fee = Number(m.fee_amount ?? settings?.fee_amount ?? 500);
+        const startYm = (m.start_date || "").slice(0, 7) || month;
+        const months = monthCount(startYm, month);
+        if (months <= 0) return null;
+        const expected = fee * months;
+        const mine = payments.filter(
+          (pay) =>
+            pay.member_id === m.id &&
+            (pay.kind || "fees") === "fees" &&
+            (pay.month || "").slice(0, 7) <= month
+        );
+        const paid = mine.reduce((a, pay) => a + Number(pay.amount || 0), 0);
+        const paidThisMonth = mine
+          .filter((pay) => (pay.month || "").slice(0, 7) === month)
+          .reduce((a, pay) => a + Number(pay.amount || 0), 0);
         const due = Math.max(0, expected - paid);
-        return { member: m, expected, paid, due };
+        const credit = Math.max(0, paid - expected);
+        return { member: m, expected, paid, paidThisMonth, due, credit, months, startYm };
       })
-      .filter((r) => r.due > 0)
+      .filter((r): r is NonNullable<typeof r> => !!r && r.due > 0)
       .sort((a, b) => b.due - a.due);
-  }, [activeMembers, payments, month, settings?.fee_amount]);
+  }, [members, payments, month, settings?.fee_amount]);
 
   const fineLedger = useMemo(
     () =>
@@ -259,6 +526,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
   // baaki jagah se chalu mahina.
   const openPay = (m: LibraryMember, amount?: number, forMonth?: string) => {
     setMonth(forMonth || monthISO(0));
+    setPayDate(todayISO());
     setPayMember(m);
     setPayAmount(String(amount ?? m.fee_amount ?? settings?.fee_amount ?? 500));
   };
@@ -497,7 +765,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         member_id: payMember.id,
         month,
         amount: Number(payAmount || 0),
-        paid_on: todayISO(),
+        paid_on: payDate || todayISO(),
         method: payMethod,
         kind: "fees",
         receipt_no: makeReceiptNo("LIB"),
@@ -512,20 +780,25 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       // Fees jama ka SMS (poora / aanshik); kataar me na jaye to
       // bhi jama nahi rukega.
       {
+        // Kul hisab: shuru se is mahine tak ki fees me se kul jama
+        const feePerMonth = Number(
+          payMember.fee_amount ?? settings?.fee_amount ?? 500
+        );
+        const startYm = (payMember.start_date || "").slice(0, 7) || month;
+        const [sy, sm] = startYm.split("-").map(Number);
+        const [ty, tm] = month.split("-").map(Number);
+        const monthsTotal = Math.max(1, (ty - sy) * 12 + (tm - sm) + 1);
         const paidBefore = payments
           .filter(
             (pay) =>
               pay.member_id === payMember.id &&
-              (pay.month || "").slice(0, 7) === month &&
+              (pay.month || "").slice(0, 7) <= month &&
               (pay.kind || "fees") === "fees"
           )
           .reduce((a, pay) => a + Number(pay.amount || 0), 0);
-        const expected = Number(
-          payMember.fee_amount ?? settings?.fee_amount ?? 500
-        );
         const balance = Math.max(
           0,
-          expected - paidBefore - Number(payAmount || 0)
+          feePerMonth * monthsTotal - paidBefore - Number(payAmount || 0)
         );
         const receiptNo =
           (data as LibraryPayment)?.receipt_no || feeBody.receipt_no;
@@ -548,7 +821,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
               month: smsMonth(month),
               receipt_no: receiptNo,
               seat: payMember.seat_no || "",
-              date: smsDate(todayISO()),
+              date: smsDate(payDate || todayISO()),
             },
           }
         );
@@ -753,11 +1026,9 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
     );
   };
 
-  // Bakaya smaran SMS (bakayadaar suchi se).
-  const sendLibraryReminderSms = async (d: (typeof defaulters)[number]) => {
-    if (remindingId) return;
-    setRemindingId(d.member.id);
-    const ok = await queueTemplateSms(appSettings, "library_reminder_sms", {
+  // Bakaya smaran SMS (bakayadaar suchi se) — ek ko ya sabko.
+  const queueLibraryReminder = async (d: (typeof defaulters)[number]) =>
+    queueTemplateSms(appSettings, "library_reminder_sms", {
       kind: "library_reminder",
       mobile: d.member.mobile,
       libraryMemberId: d.member.id,
@@ -774,6 +1045,11 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         seat: d.member.seat_no || "",
       },
     });
+
+  const sendLibraryReminderSms = async (d: (typeof defaulters)[number]) => {
+    if (remindingId) return;
+    setRemindingId(d.member.id);
+    const ok = await queueLibraryReminder(d);
     setRemindingId(null);
     toast(
       ok
@@ -785,6 +1061,61 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           : "SMS could not be queued — please check the mobile number, or it may already be queued today.",
       { tone: ok ? "success" : "error" }
     );
+  };
+
+  const sendAllDefaulterSms = async () => {
+    if (sendingAllSms) return;
+    const targets = defaulters.filter((d) => smsMobileOf(d.member.mobile));
+    if (targets.length === 0) {
+      toast(
+        hi
+          ? "बकाया सूची में किसी का मोबाइल नंबर नहीं है।"
+          : "No one in the defaulters list has a mobile number.",
+        { tone: "error" }
+      );
+      return;
+    }
+    if (
+      !window.confirm(
+        hi
+          ? `${targets.length} सदस्यों को बकाया स्मरण SMS भेजिए?`
+          : `Queue reminder SMS for ${targets.length} members?`
+      )
+    )
+      return;
+    setSendingAllSms(true);
+    let made = 0;
+    for (const d of targets) {
+      if (await queueLibraryReminder(d)) made++;
+    }
+    setSendingAllSms(false);
+    toast(
+      hi
+        ? `${made} स्मरण SMS कतार में डाल दिए गए हैं${made < targets.length ? ` (${targets.length - made} आज पहले से कतार में थे)` : ""}।`
+        : `${made} reminder SMS queued${made < targets.length ? ` (${targets.length - made} were already queued today)` : ""}.`,
+      { tone: made > 0 ? "success" : "error" }
+    );
+  };
+
+  // Kachre se sadasya wapas
+  const restoreMember = async (m: LibraryMember) => {
+    const { error } = await sb
+      .from("library_members")
+      .update({ deleted_at: null })
+      .eq("id", m.id);
+    if (error) return toast(error.message, { tone: "error" });
+    await logActivity({
+      actor: profile,
+      action: "update",
+      tableName: "library_members",
+      recordId: m.id,
+      description: `Restored library member from trash: ${m.name}`,
+      beforeData: { deleted_at: m.deleted_at || null },
+    });
+    await loadAll();
+    toast(hi ? `${m.name} वापस आ गए हैं।` : `${m.name} has been restored.`, {
+      tone: "success",
+    });
   };
 
   // Vilambit pustak ka SMS.
@@ -940,13 +1271,16 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
     if (!editBook?.title?.trim()) return;
     setSaving(true);
     try {
-      const copies = Number(editBook.copies || 1);
+      const copies = Math.max(1, Number(editBook.copies || 1));
+      const oldBook = editBook.id ? books.find((b) => b.id === editBook.id) : undefined;
       const payload = {
         title: editBook.title.trim(),
         author: editBook.author?.trim() || null,
         category: editBook.category?.trim() || null,
         copies,
-        available: editBook.id ? Number(editBook.available ?? copies) : copies,
+        available: oldBook
+          ? Math.max(0, Math.min(copies, oldBook.available + (copies - oldBook.copies)))
+          : copies,
         active: true,
       };
       if (editBook.id) {
@@ -966,12 +1300,221 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
     }
   };
 
+  const deleteBook = (b: Book) => {
+    if (!isAdmin) return;
+    if (openIssues.some((i) => i.book_id === b.id)) {
+      toast(
+        hi
+          ? "यह पुस्तक अभी किसी सदस्य के पास है — पहले वापसी दर्ज कीजिए।"
+          : "This book is currently issued — record the return first.",
+        { tone: "error" }
+      );
+      return;
+    }
+    setNameConfirm({
+      name: b.title,
+      actionLabel: hi ? "हटाइए (कचरे में)" : "Delete (to trash)",
+      description: hi
+        ? "पुस्तक सूची से हट जाएगी। पहले पुस्तक का पूरा नाम लिखिए।"
+        : "The book will leave the catalog. Type the full title first.",
+      onConfirm: async () => {
+        setNameConfirmBusy(true);
+        try {
+          const { error } = await sb
+            .from("books")
+            .update({ deleted_at: new Date().toISOString() })
+            .eq("id", b.id);
+          if (error) throw error;
+          await logActivity({
+            actor: profile,
+            action: "delete",
+            tableName: "books",
+            recordId: b.id,
+            description: `Deleted library book: ${b.title}`,
+            beforeData: { deleted_at: null },
+          });
+          setNameConfirm(null);
+          await loadAll();
+          toast(hi ? "पुस्तक हटा दी गई है।" : "Book deleted.", { tone: "success" });
+        } catch (err) {
+          toast(err instanceof Error ? err.message : hi ? "काम नहीं हो सका।" : "Failed", { tone: "error" });
+        } finally {
+          setNameConfirmBusy(false);
+        }
+      },
+    });
+  };
+
+  const bulkRows = useMemo(() => parseBulkBooks(bulkText, books), [bulkText, books]);
+
+  const downloadSampleCsv = () => {
+    const sample =
+      "\uFEFFपुस्तक का नाम,लेखक,श्रेणी,प्रतियाँ\n" +
+      "गणित कक्षा 6,लेखक का नाम,गणित,2\n" +
+      "अंग्रेज़ी व्याकरण,,अंग्रेज़ी,1\n";
+    const url = URL.createObjectURL(new Blob([sample], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "pustak-namuna.csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
+  const saveBulkBooks = async () => {
+    const usable = bulkRows.filter((r) => r.status !== "error");
+    if (usable.length === 0 || bulkSaving) return;
+    setBulkSaving(true);
+    try {
+      // Dohrāv: maujooda pustak me pratiyaan jodein; nayi ek saath dalein
+      const merges = new Map<string, number>();
+      const fresh = new Map<string, BulkBookRow & { totalCopies: number }>();
+      for (const row of usable) {
+        if (row.mergeIntoId) {
+          merges.set(row.mergeIntoId, (merges.get(row.mergeIntoId) || 0) + row.copies);
+        } else {
+          const key = normBookKey(row.title, row.author);
+          const prev = fresh.get(key);
+          if (prev) prev.totalCopies += row.copies;
+          else fresh.set(key, { ...row, totalCopies: row.copies });
+        }
+      }
+      if (fresh.size > 0) {
+        const { error } = await sb.from("books").insert(
+          Array.from(fresh.values()).map((r) => ({
+            title: r.title,
+            author: r.author || null,
+            category: r.category || null,
+            copies: r.totalCopies,
+            available: r.totalCopies,
+            active: true,
+          }))
+        );
+        if (error) throw error;
+      }
+      for (const [bookId, add] of merges) {
+        const book = books.find((b) => b.id === bookId);
+        if (!book) continue;
+        const { error } = await sb
+          .from("books")
+          .update({ copies: book.copies + add, available: book.available + add })
+          .eq("id", bookId);
+        if (error) throw error;
+      }
+      await logActivity({
+        actor: profile,
+        action: "create",
+        tableName: "books",
+        recordId: null,
+        description: `Bulk added ${fresh.size} library books (${merges.size} merged into existing)`,
+      });
+      toast(
+        hi
+          ? `${fresh.size} नई पुस्तकें जुड़ गईं${merges.size ? `, ${merges.size} पुस्तकों में प्रतियाँ बढ़ीं` : ""}।`
+          : `${fresh.size} new books added${merges.size ? `, copies increased for ${merges.size}` : ""}.`,
+        { tone: "success" }
+      );
+      setBulkOpen(false);
+      setBulkText("");
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : hi ? "पुस्तकें नहीं जुड़ सकीं।" : "Could not add books", { tone: "error" });
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
+  // Rasid chhavi sajha/download + SMS text
+  const receiptFileName = () =>
+    `library-receipt-${receipt?.receipt_no || receipt?.id || "receipt"}.jpg`;
+  const shareReceiptImage = async () => {
+    if (!receiptRef.current || receiptBusy) return;
+    setReceiptBusy(true);
+    try {
+      const shared = await shareElementImage(
+        receiptRef.current,
+        receiptFileName(),
+        hi ? "लाइब्रेरी रसीद" : "Library Receipt"
+      );
+      if (!shared) {
+        await downloadElementImage(receiptRef.current, receiptFileName());
+        toast(
+          hi
+            ? "साझा करने का विकल्प नहीं मिला — रसीद की छवि डाउनलोड हो गई है।"
+            : "Sharing is not available — the receipt image was downloaded.",
+          { tone: "success" }
+        );
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : hi ? "रसीद की छवि नहीं बन सकी।" : "Could not make the receipt image", { tone: "error" });
+    } finally {
+      setReceiptBusy(false);
+    }
+  };
+  const downloadReceiptImage = async () => {
+    if (!receiptRef.current || receiptBusy) return;
+    setReceiptBusy(true);
+    try {
+      await downloadElementImage(receiptRef.current, receiptFileName());
+      toast(hi ? "रसीद की छवि डाउनलोड हो गई है।" : "Receipt image downloaded.", { tone: "success" });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : hi ? "रसीद की छवि नहीं बन सकी।" : "Could not make the receipt image", { tone: "error" });
+    } finally {
+      setReceiptBusy(false);
+    }
+  };
+  const queueReceiptSms = async () => {
+    if (!receipt || receiptBusy) return;
+    const member = members.find((m) => m.id === receipt.member_id);
+    if (!member?.mobile)
+      return toast(hi ? "सदस्य का मोबाइल नंबर दर्ज नहीं है।" : "The member has no mobile number recorded.", { tone: "error" });
+    setReceiptBusy(true);
+    const ok = await queueTemplateSms(appSettings, "library_paid_sms", {
+      kind: "library_paid",
+      mobile: member.mobile,
+      libraryMemberId: member.id,
+      studentId: member.student_id || null,
+      month: receipt.month,
+      dedupeKey: `library-receipt-sms:${receipt.id}`,
+      createdBy: profile?.id || null,
+      values: {
+        name: smsFirstName(member.name),
+        naam: member.name,
+        amount: smsAmount(Number(receipt.amount || 0)),
+        balance: smsAmount(0),
+        month: smsMonth(receipt.month),
+        receipt_no: receipt.receipt_no || "",
+        seat: member.seat_no || "",
+        date: smsDate(receipt.paid_on),
+      },
+    });
+    setReceiptBusy(false);
+    toast(
+      ok
+        ? hi
+          ? "रसीद का SMS कतार में डाल दिया गया है।"
+          : "Receipt SMS queued."
+        : hi
+          ? "SMS कतार में नहीं गया — नंबर देखिए, या यह रसीद पहले भेजी जा चुकी हो सकती है।"
+          : "SMS could not be queued — check the number, or this receipt may already have been sent.",
+      { tone: ok ? "success" : "error" }
+    );
+  };
+
   const issueBook = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!issueBookId || !issueMemberId || !canManage) return;
-    if (issueDue < todayISO()) {
+    if (!canManage) return;
+    if (!issueBookId || !issueMemberId) {
       toast(
-        hi ? "वापसी की तारीख़ आज से पहले की नहीं हो सकती।" : "Due date cannot be before today.",
+        hi ? "कृपया पुस्तक और सदस्य दोनों खोजकर चुनिए।" : "Please search and choose both the book and the member.",
+        { tone: "error" }
+      );
+      return;
+    }
+    if (!issueDate || issueDue < issueDate) {
+      toast(
+        hi ? "वापसी की तारीख़ पुस्तक देने की तारीख़ से पहले की नहीं हो सकती।" : "Due date cannot be before the issue date.",
         { tone: "error" }
       );
       return;
@@ -993,7 +1536,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       const { error } = await sb.from("book_issues").insert({
         book_id: issueBookId,
         member_id: issueMemberId,
-        issue_date: todayISO(),
+        issue_date: issueDate || todayISO(),
         due_date: issueDue,
         status: "issued",
         issued_by: profile?.id || null,
@@ -1315,11 +1858,92 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                     : `${payments.filter((p) => (p.kind || "fees") === "fees" && (p.month || "").slice(0, 7) === monthISO(0)).length} fees paid this month`
                 }
               />
-              {members.length === 0 ? (
-                <EmptyState icon={<Users size={20} />} title={hi ? "अभी कोई सदस्य नहीं है" : "No members yet"} />
-              ) : (
+              <div className="space-y-2.5 mb-3">
+                <Input
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  placeholder={hi ? "नाम, मोबाइल या सीट से खोजिए…" : "Search by name, mobile or seat..."}
+                  aria-label={hi ? "सदस्य खोजिए" : "Search members"}
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ["active", hi ? "चालू" : "Active", activeMembers.length],
+                      ["inactive", hi ? "निष्क्रिय" : "Inactive", members.filter((m) => !m.active).length],
+                      ["all", hi ? "सब" : "All", members.length],
+                      ["deleted", hi ? "हटाए गए" : "Deleted", deletedMembers.length],
+                    ] as const
+                  ).map(([id, label, count]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setMemberFilter(id)}
+                      className={`min-h-[36px] px-3 rounded-full border text-xs font-medium cursor-pointer ${
+                        memberFilter === id
+                          ? "bg-navy-900 text-white border-navy-900 dark:bg-gold-500 dark:text-navy-950 dark:border-gold-500"
+                          : "border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                      }`}
+                    >
+                      {label} ({count})
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {(() => {
+                const q = memberSearch.trim().toLowerCase();
+                const match = (m: LibraryMember) =>
+                  !q ||
+                  m.name.toLowerCase().includes(q) ||
+                  (m.mobile || "").includes(q) ||
+                  String(m.seat_no || "") === q;
+                const visible =
+                  memberFilter === "deleted"
+                    ? deletedMembers.filter(match)
+                    : members.filter(
+                        (m) =>
+                          match(m) &&
+                          (memberFilter === "all" ||
+                            (memberFilter === "active" ? m.active : !m.active))
+                      );
+                if (visible.length === 0)
+                  return (
+                    <EmptyState
+                      icon={<Users size={20} />}
+                      title={
+                        memberFilter === "deleted"
+                          ? hi
+                            ? "हटाए गए सदस्य नहीं हैं"
+                            : "No deleted members"
+                          : hi
+                            ? "इस सूची में कोई सदस्य नहीं है"
+                            : "No members in this list"
+                      }
+                    />
+                  );
+                if (memberFilter === "deleted")
+                  return (
+                    <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                      {visible.map((m) => (
+                        <div key={m.id} className="py-3 flex items-center justify-between gap-2.5">
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium truncate">{m.name}</div>
+                            <div className="text-xs text-slate-500 tabular-nums">
+                              {m.seat_no ? (hi ? `सीट ${m.seat_no}` : `Seat ${m.seat_no}`) : hi ? "सीट नहीं" : "No seat"}
+                              {m.mobile ? ` · ${m.mobile}` : ""}
+                            </div>
+                          </div>
+                          {isManager && (
+                            <Button size="sm" variant="secondary" onClick={() => restoreMember(m)}>
+                              <RotateCcw size={13} /> {hi ? "वापस लाइए" : "Restore"}
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                return (
                 <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
-                  {members.map((m) => {
+                  {visible.map((m) => {
                     const linkedStudent = m.student_id
                       ? students.find((s) => s.id === m.student_id)
                       : undefined;
@@ -1371,7 +1995,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                               </Button>
                             </>
                           )}
-                          {m.active && canManage && (
+                          {canManage && (
                             <Button size="sm" variant="secondary" onClick={() => openPay(m)}>
                               {hi ? "फीस जमा कीजिए" : "Collect Fee"}
                             </Button>
@@ -1402,7 +2026,8 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                     );
                   })}
                 </div>
-              )}
+                );
+              })()}
             </Card>
           )}
 
@@ -1414,14 +2039,33 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                     ? `लाइब्रेरी फीस बकाया — ${formatMonthLabel(month, "hi")}`
                     : `Library Fee Defaulters — ${formatMonthLabel(month)}`
                 }
+                subtitle={
+                  hi
+                    ? "कुल हिसाब — शुरुआत के महीने से इस महीने तक की फीस में से कुल जमा घटाकर; निष्क्रिय सदस्य भी शामिल हैं।"
+                    : "Cumulative — fees from the start month to this month, minus all payments; inactive members included."
+                }
                 action={
-                  <Input
-                    type="month"
-                    value={month}
-                    onChange={(e) => setMonth(e.target.value)}
-                    className="w-auto tabular-nums"
-                    aria-label={hi ? "महीना चुनिए" : "Choose month"}
-                  />
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {canManage && defaulters.length > 0 && (
+                      <Button size="sm" variant="secondary" disabled={sendingAllSms} onClick={sendAllDefaulterSms}>
+                        <Send size={13} />{" "}
+                        {sendingAllSms
+                          ? hi
+                            ? "डाल रहे हैं…"
+                            : "Queuing..."
+                          : hi
+                            ? "सबको SMS भेजिए"
+                            : "SMS to All"}
+                      </Button>
+                    )}
+                    <Input
+                      type="month"
+                      value={month}
+                      onChange={(e) => setMonth(e.target.value)}
+                      className="w-auto tabular-nums"
+                      aria-label={hi ? "महीना चुनिए" : "Choose month"}
+                    />
+                  </div>
                 }
               />
               {defaulters.length === 0 ? (
@@ -1439,12 +2083,15 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                           <StatusText tone={d.paid > 0 ? "warning" : "danger"}>
                             {d.paid > 0 ? (hi ? "आंशिक जमा" : "Partial") : hi ? "बकाया" : "Unpaid"}
                           </StatusText>
+                          {!d.member.active && (
+                            <StatusText tone="neutral">{hi ? "निष्क्रिय" : "Inactive"}</StatusText>
+                          )}
                         </div>
                         <div className="text-xs text-slate-500 tabular-nums">
                           {d.member.seat_no ? (hi ? `सीट ${d.member.seat_no} · ` : `Seat ${d.member.seat_no} · `) : ""}
                           {hi
-                            ? `कुल फीस ${formatINR(d.expected)} · जमा ${formatINR(d.paid)}`
-                            : `Expected ${formatINR(d.expected)} · Paid ${formatINR(d.paid)}`}
+                            ? `${formatMonthLabel(d.startYm, "hi")} से ${d.months} माह · कुल फीस ${formatINR(d.expected)} · कुल जमा ${formatINR(d.paid)}`
+                            : `${d.months} month(s) from ${formatMonthLabel(d.startYm)} · Expected ${formatINR(d.expected)} · Paid ${formatINR(d.paid)}`}
                         </div>
                       </div>
                       <div className="flex items-center gap-2 flex-wrap">
@@ -1591,27 +2238,61 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                   title={hi ? "पुस्तक सूची" : "Book Catalog"}
                   action={
                     canManage ? (
-                      <Button size="sm" variant="secondary" onClick={() => setEditBook({ copies: 1, available: 1 })}>
-                        <Plus size={13} /> {hi ? "पुस्तक जोड़िए" : "Add Book"}
-                      </Button>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Button size="sm" variant="secondary" onClick={() => setBulkOpen(true)}>
+                          <Upload size={13} /> {hi ? "एक साथ कई पुस्तकें" : "Bulk Add Books"}
+                        </Button>
+                        <Button size="sm" variant="secondary" onClick={() => setEditBook({ copies: 1, available: 1 })}>
+                          <Plus size={13} /> {hi ? "पुस्तक जोड़िए" : "Add Book"}
+                        </Button>
+                      </div>
                     ) : undefined
                   }
+                />
+                <Input
+                  value={bookSearch}
+                  onChange={(e) => setBookSearch(e.target.value)}
+                  placeholder={hi ? "पुस्तक, लेखक या श्रेणी खोजिए…" : "Search title, author or category..."}
+                  aria-label={hi ? "पुस्तक खोजिए" : "Search books"}
+                  className="mb-2"
                 />
                 {books.length === 0 ? (
                   <EmptyState icon={<BookOpen size={20} />} title={hi ? "पुस्तक सूची खाली है" : "Catalog is empty"} />
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
-                    {books.map((b) => (
+                    {books
+                      .filter((b) => {
+                        const q = bookSearch.trim().toLowerCase();
+                        return (
+                          !q ||
+                          b.title.toLowerCase().includes(q) ||
+                          (b.author || "").toLowerCase().includes(q) ||
+                          (b.category || "").toLowerCase().includes(q)
+                        );
+                      })
+                      .map((b) => (
                       <div key={b.id} className="py-2.5 flex items-center justify-between gap-3">
                         <div className="min-w-0">
                           <div className="text-sm font-medium text-slate-900 dark:text-white truncate">{b.title}</div>
                           <div className="text-xs text-slate-500">{[b.author, b.category].filter(Boolean).join(" · ") || (hi ? "सामान्य" : "General")}</div>
                         </div>
-                        <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300 shrink-0">
-                          {b.available}/{b.copies} {hi ? "उपलब्ध" : "avail."}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
+                            {b.available}/{b.copies} {hi ? "उपलब्ध" : "avail."}
+                          </span>
+                          {canManage && (
+                            <Button size="sm" variant="secondary" onClick={() => setEditBook(b)}>
+                              <Edit3 size={13} /> {hi ? "बदलिए" : "Edit"}
+                            </Button>
+                          )}
+                          {isAdmin && (
+                            <Button size="sm" variant="secondary" onClick={() => deleteBook(b)}>
+                              <Trash2 size={13} /> {hi ? "हटाइए" : "Delete"}
+                            </Button>
+                          )}
+                        </div>
                       </div>
-                    ))}
+                      ))}
                   </div>
                 )}
               </Card>
@@ -1859,6 +2540,9 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             <Field label={hi ? "मोबाइल नंबर" : "Mobile"}>
               <Input type="tel" value={editMember.mobile || ""} onChange={(e) => setEditMember({ ...editMember, mobile: e.target.value })} />
             </Field>
+            <Field label={hi ? "शुरुआत की तारीख़" : "Start Date"}>
+              <Input type="date" value={editMember.start_date || todayISO()} onChange={(e) => setEditMember({ ...editMember, start_date: e.target.value })} />
+            </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label={hi ? "सीट क्रमांक" : "Seat Number"}>
                 <Input type="number" value={editMember.seat_no ?? ""} onChange={(e) => setEditMember({ ...editMember, seat_no: Number(e.target.value) || null })} />
@@ -1898,6 +2582,9 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           <Field label={hi ? "राशि (₹)" : "Amount (₹)"} required>
             <Input type="number" required value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="font-mono" />
           </Field>
+          <Field label={hi ? "जमा की तारीख़" : "Paid On Date"} required>
+            <Input type="date" required value={payDate} onChange={(e) => setPayDate(e.target.value)} />
+          </Field>
           <Field label={hi ? "भुगतान का तरीका" : "Method"}>
             <Select value={payMethod} onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}>
               <option value="cash">{hi ? "नकद" : "Cash"}</option>
@@ -1925,6 +2612,13 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                 onClick={() => finalizeReturn(fineTarget.issue, fineTarget.computed, false, true)}
               >
                 {hi ? "शुल्क माफ़ कीजिए" : "Waive Fine"}
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={saving}
+                onClick={() => finalizeReturn(fineTarget.issue, fineTarget.computed, false, false)}
+              >
+                {hi ? "बाकी रखकर वापसी" : "Return, Keep Fine Due"}
               </Button>
               <Button
                 disabled={saving}
@@ -2092,6 +2786,15 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                 <MessageCircle size={14} /> WhatsApp
               </a>
             )}
+            <Button size="sm" variant="secondary" disabled={receiptBusy} onClick={shareReceiptImage}>
+              <Share2 size={14} /> {hi ? "छवि साझा कीजिए" : "Share Image"}
+            </Button>
+            <Button size="sm" variant="secondary" disabled={receiptBusy} onClick={downloadReceiptImage}>
+              <Download size={14} /> {hi ? "छवि डाउनलोड कीजिए" : "Download Image"}
+            </Button>
+            <Button size="sm" variant="secondary" disabled={receiptBusy} onClick={queueReceiptSms}>
+              <Send size={14} /> {hi ? "SMS भेजिए" : "Send SMS"}
+            </Button>
             <Button onClick={() => window.print()}>
               <Printer size={14} /> {hi ? "छापिए" : "Print"}
             </Button>
@@ -2099,7 +2802,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         }
       >
         {receipt && (
-          <div className="print-card print-area border border-slate-300 rounded-xl p-5 bg-white text-slate-900 space-y-3">
+          <div ref={receiptRef} className="print-card print-area border border-slate-300 rounded-xl p-5 bg-white text-slate-900 space-y-3">
             <div className="flex items-center gap-3 pb-3 border-b border-slate-200">
               <img
                 src={logoSrc}
@@ -2144,7 +2847,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       <Sheet
         open={!!editBook}
         onClose={() => setEditBook(null)}
-        title={hi ? "पुस्तक जोड़िए" : "Add Book"}
+        title={editBook?.id ? (hi ? "पुस्तक बदलिए" : "Edit Book") : hi ? "पुस्तक जोड़िए" : "Add Book"}
         size="sm"
         footer={
           <>
@@ -2188,24 +2891,43 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       >
         <form id="issue-form" onSubmit={issueBook} className="space-y-3.5">
           <Field label={hi ? "पुस्तक" : "Book"} required>
-            <Select required value={issueBookId} onChange={(e) => setIssueBookId(e.target.value)}>
-              <option value="">{hi ? "उपलब्ध पुस्तक चुनिए" : "Select available book"}</option>
-              {books.filter((b) => b.available > 0).map((b) => (
-                <option key={b.id} value={b.id}>{b.title} ({b.available} {hi ? "बची" : "left"})</option>
-              ))}
-            </Select>
+            <SearchPick
+              hi={hi}
+              value={issueBookId}
+              onChange={setIssueBookId}
+              placeholder={hi ? "पुस्तक के 3 अक्षर लिखकर खोजिए…" : "Type 3 letters of the book title..."}
+              options={books
+                .filter((b) => b.available > 0)
+                .map((b) => ({
+                  id: b.id,
+                  label: b.title,
+                  sub: `${b.author ? `${b.author} · ` : ""}${b.available} ${hi ? "प्रति बची" : "left"}`,
+                }))}
+            />
           </Field>
           <Field label={hi ? "सदस्य" : "Member"} required>
-            <Select required value={issueMemberId} onChange={(e) => setIssueMemberId(e.target.value)}>
-              <option value="">{hi ? "सदस्य चुनिए" : "Select member"}</option>
-              {activeMembers.map((m) => (
-                <option key={m.id} value={m.id}>{m.name}</option>
-              ))}
-            </Select>
+            <SearchPick
+              hi={hi}
+              value={issueMemberId}
+              onChange={setIssueMemberId}
+              placeholder={hi ? "सदस्य के नाम के 3 अक्षर लिखकर खोजिए…" : "Type 3 letters of the member name..."}
+              options={activeMembers.map((m) => ({
+                id: m.id,
+                label: m.name,
+                sub: [m.seat_no ? (hi ? `सीट ${m.seat_no}` : `Seat ${m.seat_no}`) : "", m.mobile || ""]
+                  .filter(Boolean)
+                  .join(" · "),
+              }))}
+            />
           </Field>
-          <Field label={hi ? "वापसी तिथि" : "Due Date"} required>
-            <Input type="date" required value={issueDue} onChange={(e) => setIssueDue(e.target.value)} />
-          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={hi ? "देने की तारीख़" : "Issue Date"} required>
+              <Input type="date" required value={issueDate} onChange={(e) => setIssueDate(e.target.value)} />
+            </Field>
+            <Field label={hi ? "वापसी तिथि" : "Due Date"} required>
+              <Input type="date" required value={issueDue} onChange={(e) => setIssueDue(e.target.value)} />
+            </Field>
+          </div>
         </form>
       </Sheet>
 
@@ -2322,6 +3044,108 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             )}
           </div>
         )}
+      </Sheet>
+
+
+      {/* Ek saath kai pustakein */}
+      <Sheet
+        open={bulkOpen}
+        onClose={() => setBulkOpen(false)}
+        title={hi ? "एक साथ कई पुस्तकें जोड़िए" : "Add Many Books at Once"}
+        subtitle={
+          hi
+            ? "हर पंक्ति में: पुस्तक का नाम, लेखक, श्रेणी, प्रतियाँ"
+            : "One book per line: title, author, category, copies"
+        }
+        size="md"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setBulkOpen(false)}>
+              {hi ? "रद्द कीजिए" : "Cancel"}
+            </Button>
+            <Button
+              disabled={bulkSaving || bulkRows.every((r) => r.status === "error")}
+              onClick={saveBulkBooks}
+            >
+              {bulkSaving
+                ? hi
+                  ? "जोड़ रहे हैं…"
+                  : "Adding..."
+                : hi
+                  ? `${bulkRows.filter((r) => r.status !== "error").length} पुस्तकें जोड़िए`
+                  : `Add ${bulkRows.filter((r) => r.status !== "error").length} Books`}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3.5">
+          <div className="flex flex-wrap gap-2">
+            <label className="min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
+              <Upload size={13} /> {hi ? "CSV / TXT फ़ाइल चुनिए" : "Choose CSV / TXT File"}
+              <input
+                type="file"
+                accept=".csv,.txt,text/csv,text/plain"
+                className="hidden"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (f) setBulkText(await f.text());
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <Button size="sm" variant="secondary" onClick={downloadSampleCsv}>
+              <Download size={13} /> {hi ? "नमूना CSV डाउनलोड कीजिए" : "Download Sample CSV"}
+            </Button>
+          </div>
+          <Field label={hi ? "पुस्तकों की सूची यहाँ चिपकाइए" : "Paste the book list here"}>
+            <textarea
+              value={bulkText}
+              onChange={(e) => setBulkText(e.target.value)}
+              rows={7}
+              placeholder={
+                hi
+                  ? "गणित कक्षा 6, लेखक का नाम, गणित, 2\nअंग्रेज़ी व्याकरण, , अंग्रेज़ी, 1"
+                  : "Maths Class 6, Author Name, Maths, 2\nEnglish Grammar, , English, 1"
+              }
+              className="w-full rounded-lg border border-slate-200 dark:border-[#243651] bg-white dark:bg-[#0D1626] px-3 py-2 text-sm"
+            />
+          </Field>
+          {bulkRows.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs text-slate-500 tabular-nums">
+                {hi
+                  ? `ठीक ${bulkRows.filter((r) => r.status === "ok").length} · चेतावनी ${bulkRows.filter((r) => r.status === "warning").length} · त्रुटि ${bulkRows.filter((r) => r.status === "error").length} (त्रुटि वाली पंक्तियाँ नहीं जुड़ेंगी)`
+                  : `OK ${bulkRows.filter((r) => r.status === "ok").length} · Warning ${bulkRows.filter((r) => r.status === "warning").length} · Error ${bulkRows.filter((r) => r.status === "error").length} (error rows will be skipped)`}
+              </div>
+              <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-[#1A2940] border border-slate-100 dark:border-[#1A2940] rounded-xl px-3">
+                {bulkRows.map((r) => (
+                  <div key={r.line} className="py-2 flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium truncate">
+                        {r.title || (hi ? "(नाम नहीं)" : "(no title)")}
+                        <span className="text-xs text-slate-500 tabular-nums">
+                          {" "}· {r.copies} {hi ? "प्रति" : "copies"}
+                          {r.author ? ` · ${r.author}` : ""}
+                          {r.category ? ` · ${r.category}` : ""}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {hi ? `पंक्ति ${r.line}: ${r.noteHi}` : `Line ${r.line}: ${r.noteEn}`}
+                      </div>
+                    </div>
+                    <StatusText tone={r.status === "ok" ? "success" : r.status === "warning" ? "warning" : "danger"}>
+                      {r.status === "ok"
+                        ? hi ? "ठीक" : "OK"
+                        : r.status === "warning"
+                          ? hi ? "चेतावनी" : "Warning"
+                          : hi ? "त्रुटि" : "Error"}
+                    </StatusText>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       </Sheet>
 
       <NameConfirmSheet

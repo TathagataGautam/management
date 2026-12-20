@@ -199,3 +199,15 @@ Baki: Supabase me schema_past_attendance_admin.sql chalana; phone par Principal/
 - Service worker update har minute/app par wapas aane par jaanch, naya version chalu hote hi ek reload — purana cached version atka nahi rahega.
 - schema_past_attendance_admin.sql majboot: chaaro tables ki SAARI purani policies pehle hat ti hain (permissive OR bypass band), phir select/insert/update/delete nayi; is_super_admin role normalize karta hai.
 Baki: Supabase me schema_past_attendance_admin.sql chalana (pichhli browser koshish me ye file nahi chali thi); phone par teacher login se pichhli tarikh live janch. Agar banner me role 'admin' dikhe to teacher id ko asal me admin role mila hai — Settings se role teacher karna hoga.
+
+## Manage -> Management poora milan (20 Dec 2026 shaam)
+- Teen hisso me gahari jaanch: user sahi the, kai cheezen chhuti thi. Sab jodi:
+- Students: poora form (portal email, class, mata-pita mobile/kaam, dharm/varg dropdown), admission no auto+duplicate rok, list chips (fees baki/poori/ladke/ladkiyan)+due badge, batch band/chalu+subjects card par, gap/batch-change sudhar, profile se fees/family button, session fee-mahina+karan.
+- Attendance: purani tarikh par batch/gap/inactive ka hisaab, sab-batch save, teacher/staff alag save, mahine ke hazir din, absent SMS badge.
+- Fees: inactive/alumni fees, mahina-dar-mahina purana bakaya (bina-entry mahine samet), batch-change/pro-rata fees, defaulter late fee, tay rakam badalna+credit, advance/family sanyukt raseed (image/SMS/share/agla vidyarthi), kist plan/edit/delete/un-waive/auto reminder, fees report saal+library+chart.
+- Hisab: entry edit/delete, recurring CRUD, expense khoj/category, paid_on mahina ginti, calendar saal.
+- Library: bulk kitabein, kitab edit/delete, kul bakaya+sabko SMS+inactive jama, jurmana baki rakhkar wapsi, khoj/filter/trash, tarikh khane, search-select, saptahik wapsi reminder, raseed image/SMS.
+- Staff: vetan upasthiti-katauti sujhav, baki rakam prefill, bakaya list/Pay, vetan sheet poori+print, auto SMS, profile sheet, batch tick, khoj, joining letter auto+SMS.
+- Academics: test edit, timetable edit/note/aaj ki class, date-sheet edit/prefill/bhejna, admit batch print-all, result card, poori merit document+SMS sabko, chhutti/atirikt kaksha SMS, behaviour SMS, enquiry board+dar.
+- Dashboard/Portal/Docs/Settings: absent list/SMS, aaj class, batch ladke/ladkiyan, KPI/due/estimate/backup reminder; logged-in student/parent portal + signup role; document image share/download + bhasha toggle; backup share+tarikh, pending user, login history, own undo, trash vistaar, SMS cancel, guide vistaar, logo hatana.
+Baki saaf: push parent karega; phone live janch; kuch schema/RPC live pushti (parent_view fields, sms kind holiday, login_history); teacher batch tick login judne par hi save; Add&Link form prefill; logged-in portal UPI/merit.

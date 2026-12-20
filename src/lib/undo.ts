@@ -54,6 +54,9 @@ export const UNDOABLE_TABLES = new Set([
   "fees_payments",
   "fee_installments",
   "attendance",
+  "teacher_attendance",
+  "staff_attendance",
+  "library_attendance",
   "library_members",
   "library_payments",
   "books",
@@ -61,12 +64,25 @@ export const UNDOABLE_TABLES = new Set([
   "enquiries",
   "notices",
   "inventory_items",
+  "inventory_moves",
   "income_entries",
   "expenses",
+  "recurring_expenses",
   "tests",
+  "test_marks",
+  "exam_sheets",
   "timetable",
   "student_gaps",
   "student_batch_changes",
+  "student_behaviour_notes",
+  "leave_requests",
+  "visitors",
+  "fee_heads",
+  "families",
+  "employee_advances",
+  "staff_payments",
+  "payroll_heads",
+  "online_payment_requests",
 ]);
 
 const STRIP_KEYS = new Set(["id", "created_at", "updated_at"]);
@@ -85,6 +101,42 @@ export interface UndoCheck {
   reason?: UndoBlockReason;
   /** Wapas likhe jaane wale column (before_data se, saaf kiye hue). */
   patch?: Record<string, unknown>;
+  /** Bulk badlav: har record ki purani sthiti (id ke saath). */
+  bulk?: Array<{ id: string; patch: Record<string, unknown> }>;
+}
+
+/** Bulk before_data (array) ko saaf panktio me badlo. */
+export function bulkRows(
+  log: ActivityLog
+): Array<{ id: string; patch: Record<string, unknown> }> {
+  if (!Array.isArray(log.before_data)) return [];
+  const out: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  for (const item of log.before_data) {
+    if (!isPlainObject(item) || item.id === undefined || item.id === null)
+      continue;
+    const patch: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(item)) {
+      if (STRIP_KEYS.has(key) || !KEY_RE.test(key)) continue;
+      if (value === undefined || typeof value === "function") continue;
+      patch[key] = value;
+    }
+    if (Object.keys(patch).length > 0)
+      out.push({ id: String(item.id), patch });
+  }
+  return out;
+}
+
+/**
+ * Kya ye vyakti is badlav ko wapas le sakta hai?
+ * Admin sabka; baaki sirf apna kiya hua badlav (actor = khud).
+ */
+export function canUndoLog(
+  log: ActivityLog,
+  profileId: string | null | undefined,
+  isAdmin: boolean
+): boolean {
+  if (isAdmin) return true;
+  return !!profileId && !!log.actor && String(log.actor) === String(profileId);
 }
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
@@ -92,9 +144,17 @@ const isPlainObject = (v: unknown): v is Record<string, unknown> =>
 
 export function checkUndo(log: ActivityLog): UndoCheck {
   if (log.undone) return { ok: false, reason: "already-undone" };
-  if (!log.record_id) return { ok: false, reason: "no-record" };
   if (!log.table_name || !UNDOABLE_TABLES.has(log.table_name))
     return { ok: false, reason: "table-not-allowed" };
+  // Bulk badlav: before_data ek suchi (array) hai, har panti me id.
+  // Isme ek record_id nahi hota, isliye ye jaanch pehle hai.
+  if (Array.isArray(log.before_data)) {
+    const rows = bulkRows(log);
+    return rows.length > 0
+      ? { ok: true, bulk: rows }
+      : { ok: false, reason: "empty-before-data" };
+  }
+  if (!log.record_id) return { ok: false, reason: "no-record" };
   if (!isPlainObject(log.before_data))
     return { ok: false, reason: "no-before-data" };
   const before = log.before_data;
@@ -158,7 +218,56 @@ export interface UndoResult {
  */
 export async function undoActivity(log: ActivityLog): Promise<UndoResult> {
   const check = checkUndo(log);
-  if (!check.ok || !check.patch || !log.table_name || !log.record_id) {
+  if (!check.ok || !log.table_name) {
+    throw new Error(undoBlockLabel(check.reason, false));
+  }
+  // Bulk badlav: har record ki purani sthiti ek-ek karke wapas.
+  if (check.bulk && check.bulk.length > 0) {
+    const currents: Array<Record<string, unknown>> = [];
+    for (const row of check.bulk) {
+      const { data: current, error: readError } = await sb
+        .from(log.table_name)
+        .select("*")
+        .eq("id", row.id)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (!current) continue;
+      await guardPastAttendance(
+        log.table_name,
+        current as Record<string, unknown>
+      );
+      const { data: updated, error: updateError } = await sb
+        .from(log.table_name)
+        .update(row.patch)
+        .eq("id", row.id)
+        .select("id");
+      if (updateError) throw updateError;
+      if (updated && updated.length > 0)
+        currents.push({
+          id: row.id,
+          ...Object.fromEntries(
+            Object.keys(row.patch).map((k) => [
+              k,
+              (current as Record<string, unknown>)[k] ?? null,
+            ])
+          ),
+        });
+    }
+    if (currents.length === 0)
+      throw new Error(
+        "None of those records exist any more, so this cannot be undone."
+      );
+    const { error: markError } = await sb
+      .from("activity_log")
+      .update({ undone: true, after_data: currents })
+      .eq("id", log.id);
+    if (markError)
+      throw new Error(
+        `The records were restored, but marking the log as undone failed: ${markError.message}`
+      );
+    return { currentBeforeUndo: { bulk: currents } };
+  }
+  if (!check.patch || !log.record_id) {
     throw new Error(undoBlockLabel(check.reason, false));
   }
 
@@ -221,13 +330,20 @@ export interface RedoCheck {
   ok: boolean;
   reason?: "not-undone" | "no-after-data" | UndoBlockReason;
   patch?: Record<string, unknown>;
+  bulk?: Array<{ id: string; patch: Record<string, unknown> }>;
 }
 
 export function checkRedo(log: ActivityLog): RedoCheck {
   if (!log.undone) return { ok: false, reason: "not-undone" };
-  if (!log.record_id) return { ok: false, reason: "no-record" };
   if (!log.table_name || !UNDOABLE_TABLES.has(log.table_name))
     return { ok: false, reason: "table-not-allowed" };
+  if (Array.isArray(log.after_data)) {
+    const rows = bulkRows({ ...log, before_data: log.after_data });
+    return rows.length > 0
+      ? { ok: true, bulk: rows }
+      : { ok: false, reason: "empty-before-data" };
+  }
+  if (!log.record_id) return { ok: false, reason: "no-record" };
   if (!isPlainObject(log.after_data))
     return { ok: false, reason: "no-after-data" };
   const after = log.after_data;
@@ -264,7 +380,46 @@ export const redoBlockLabel = (
 /** Undo kiye hue log ko redo kijiye; galti par Error. */
 export async function redoActivity(log: ActivityLog): Promise<UndoResult> {
   const check = checkRedo(log);
-  if (!check.ok || !check.patch || !log.table_name || !log.record_id) {
+  if (!check.ok || !log.table_name) {
+    throw new Error(redoBlockLabel(check.reason, false));
+  }
+  if (check.bulk && check.bulk.length > 0) {
+    let done = 0;
+    for (const row of check.bulk) {
+      const { data: current, error: readError } = await sb
+        .from(log.table_name)
+        .select("*")
+        .eq("id", row.id)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (!current) continue;
+      await guardPastAttendance(
+        log.table_name,
+        current as Record<string, unknown>
+      );
+      const { data: updated, error: updateError } = await sb
+        .from(log.table_name)
+        .update(row.patch)
+        .eq("id", row.id)
+        .select("id");
+      if (updateError) throw updateError;
+      if (updated && updated.length > 0) done += 1;
+    }
+    if (done === 0)
+      throw new Error(
+        "None of those records exist any more, so this cannot be redone."
+      );
+    const { error: markError } = await sb
+      .from("activity_log")
+      .update({ undone: false })
+      .eq("id", log.id);
+    if (markError)
+      throw new Error(
+        `The change was re-applied, but clearing the undone mark failed: ${markError.message}`
+      );
+    return { currentBeforeUndo: {} };
+  }
+  if (!check.patch || !log.record_id) {
     throw new Error(redoBlockLabel(check.reason, false));
   }
   const { data: current, error: readError } = await sb
@@ -299,18 +454,56 @@ export async function redoActivity(log: ActivityLog): Promise<UndoResult> {
 // Create ka undo: naya record kachre me (deleted_at) jayega, asal
 // delete nahi hoga — trash se wapas aa sakega. Sirf whitelist table.
 export function checkUndoCreate(log: ActivityLog): boolean {
-  return (
-    !log.undone &&
-    log.action === "create" &&
-    !!log.record_id &&
-    !!log.table_name &&
-    UNDOABLE_TABLES.has(log.table_name)
-  );
+  if (log.undone || log.action !== "create" || !log.table_name) return false;
+  if (!UNDOABLE_TABLES.has(log.table_name)) return false;
+  if (log.record_id) return true;
+  // Bulk create: after_data/before_data me naye record ki id suchi.
+  return bulkCreateIds(log).length > 0;
+}
+
+/** Bulk create ke naye record ki id — after_data ya before_data se. */
+export function bulkCreateIds(log: ActivityLog): string[] {
+  const ids: string[] = [];
+  for (const src of [log.after_data, log.before_data]) {
+    if (!Array.isArray(src)) continue;
+    for (const item of src) {
+      if (typeof item === "string" && item) ids.push(item);
+      else if (isPlainObject(item) && item.id != null)
+        ids.push(String(item.id));
+    }
+    if (ids.length > 0) break;
+  }
+  return Array.from(new Set(ids));
 }
 
 export async function undoCreate(log: ActivityLog): Promise<UndoResult> {
-  if (!checkUndoCreate(log) || !log.table_name || !log.record_id)
+  if (!checkUndoCreate(log) || !log.table_name)
     throw new Error("This creation cannot be undone from here.");
+  // Bulk create: saare naye record kachre me (deleted_at).
+  if (!log.record_id) {
+    const ids = bulkCreateIds(log);
+    let done = 0;
+    for (const id of ids) {
+      const { data: updated, error } = await sb
+        .from(log.table_name)
+        .update({ deleted_at: new Date().toISOString() })
+        .eq("id", id)
+        .select("id");
+      if (error) throw error;
+      if (updated && updated.length > 0) done += 1;
+    }
+    if (done === 0)
+      throw new Error("Those records no longer exist, so this cannot be undone.");
+    const { error: markError } = await sb
+      .from("activity_log")
+      .update({ undone: true })
+      .eq("id", log.id);
+    if (markError)
+      throw new Error(
+        `The records were moved to trash, but marking the log as undone failed: ${markError.message}`
+      );
+    return { currentBeforeUndo: {} };
+  }
   const { data: current, error: readError } = await sb
     .from(log.table_name)
     .select("*")

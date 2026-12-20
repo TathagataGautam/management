@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Plus, TrendingUp, TrendingDown, PiggyBank, Repeat, Download, Lock } from "lucide-react";
+import { Plus, TrendingUp, TrendingDown, PiggyBank, Repeat, Download, Lock, Pencil, Trash2, Search } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { logActivity } from "../lib/activity";
 import { useAppData } from "../lib/appContext";
@@ -44,11 +44,13 @@ import { SessionsPanel } from "../components/port/AccountsSessions";
 interface FeeRow {
   month: string;
   amount_paid: number;
+  paid_on?: string | null;
 }
 
 interface LibraryRow {
   month: string;
   amount: number;
+  paid_on?: string | null;
 }
 
 interface StaffPayRow {
@@ -114,6 +116,27 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const [method, setMethod] = useState("cash");
   const [entryDate, setEntryDate] = useState(todayISO());
   const [saving, setSaving] = useState(false);
+  // Badlav ke liye chuni entry (aay/kharch)
+  const [editEntry, setEditEntry] = useState<{
+    kind: "income" | "expense";
+    id: string;
+  } | null>(null);
+  // Kharch khoj + shreni chhantni
+  const [expenseQuery, setExpenseQuery] = useState("");
+  const [expenseCat, setExpenseCat] = useState("");
+  // Varshik: satra ya calendar varsh (Jan–Dec)
+  const [yearMode, setYearMode] = useState<"session" | "calendar">("session");
+  const [calYear, setCalYear] = useState(monthISO(0).slice(0, 4));
+  // Sthayi kharch jodna/badlana
+  const [recFormOpen, setRecFormOpen] = useState(false);
+  const [recEditId, setRecEditId] = useState<string | null>(null);
+  const [recName, setRecName] = useState("");
+  const [recCategory, setRecCategory] = useState("rent");
+  const [recAmount, setRecAmount] = useState("");
+  const [recDay, setRecDay] = useState("1");
+  const [recPaidTo, setRecPaidTo] = useState("");
+  const [recMethod, setRecMethod] = useState("cash");
+  const [recNote, setRecNote] = useState("");
 
   const selectedSession =
     sessions.find((s) => s.id === sessionId) ||
@@ -123,9 +146,12 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
 
   // Varshik 12 mahine: satra ke aarambh mahine se; satra na ho to
   // chune mahine ke calendar varsh se.
-  const yearStartYm = selectedSession?.start_date
-    ? selectedSession.start_date.slice(0, 7)
-    : `${month.slice(0, 4)}-01`;
+  const yearStartYm =
+    yearMode === "calendar"
+      ? `${calYear}-01`
+      : selectedSession?.start_date
+        ? selectedSession.start_date.slice(0, 7)
+        : `${month.slice(0, 4)}-01`;
   const yearMonths = useMemo(() => monthRange(yearStartYm, 12), [yearStartYm]);
   const rangeStart = `${yearMonths[0]}-01`;
   const rangeEnd = `${addMonths(yearMonths[11], 1)}-01`;
@@ -136,13 +162,14 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   // Mahina satra ke bahar ho (jaise purana satra chuna) to use satra
   // ke andar le aaiye, warna khali hisab dikhega.
   useEffect(() => {
+    if (yearMode === "calendar") return;
     if (!selectedSession || !sessionStartYm || !sessionEndYm) return;
     if (month < sessionStartYm || month > sessionEndYm) {
       const now = monthISO(0);
       setMonth(now >= sessionStartYm && now <= sessionEndYm ? now : sessionStartYm);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSession?.id]);
+  }, [selectedSession?.id, yearMode]);
 
   const load = async () => {
     setLoading(true);
@@ -167,32 +194,38 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           .order("date", { ascending: false })
           .limit(2000),
         // Kul sangrah aur vetan sirf Admin ke liye manga jata hai.
+        // Aay/kharch bhugtan tithi (paid_on) ke mahine se gina
+        // jayega — fees kis mahine ki hai, usse nahi.
         isAdmin
           ? sb
               .from("fees_payments")
-              .select("amount_paid,month")
+              .select("amount_paid,month,paid_on")
               .is("deleted_at", null)
-              .in("month", months)
-              .limit(5000)
+              .gte("paid_on", rangeStart)
+              .lt("paid_on", rangeEnd)
+              .limit(10000)
           : empty,
         isAdmin
           ? sb
               .from("library_payments")
-              .select("amount,month")
+              .select("amount,month,paid_on")
               .is("deleted_at", null)
-              .in("month", months)
-              .limit(5000)
+              .gte("paid_on", rangeStart)
+              .lt("paid_on", rangeEnd)
+              .limit(10000)
           : empty,
         isAdmin
           ? sb
               .from("staff_payments")
               .select("id,teacher_id,staff_id,month,type,amount,paid_on,method,receipt_no")
               .is("deleted_at", null)
-              .in("month", months)
+              .gte("paid_on", rangeStart)
+              .lt("paid_on", rangeEnd)
               .order("paid_on", { ascending: false })
-              .limit(2000)
+              .limit(5000)
           : empty,
-        sb.from("recurring_expenses").select("*").is("deleted_at", null).eq("active", true),
+        // Band sthayi kharch bhi dikhenge (chalu karne ke liye)
+        sb.from("recurring_expenses").select("*").is("deleted_at", null).order("name"),
       ]);
       setIncomes((incRes.data as IncomeEntry[]) || []);
       setExpenses((expRes.data as ExpenseEntry[]) || []);
@@ -228,11 +261,11 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     const row = (m?: string | null) => (m ? byMonth.get(m.slice(0, 7)) : undefined);
 
     feeRows.forEach((r) => {
-      const s = row(r.month);
+      const s = row(r.paid_on || r.month);
       if (s) s.fees += Number(r.amount_paid || 0);
     });
     libraryRows.forEach((r) => {
-      const s = row(r.month);
+      const s = row(r.paid_on || r.month);
       if (s) s.library += Number(r.amount || 0);
     });
     incomes.forEach((r) => {
@@ -240,7 +273,7 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       if (s) s.manual += Number(r.amount || 0);
     });
     staffPays.forEach((r) => {
-      const s = row(r.month || r.paid_on);
+      const s = row(r.paid_on || r.month);
       if (!s) return;
       if ((r.type || "salary").toLowerCase() === "advance") s.advance += Number(r.amount || 0);
       else s.salary += Number(r.amount || 0);
@@ -329,13 +362,38 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     () => recurring.filter((r) => isAdmin || !["salary", "advance"].includes((r.category || "").toLowerCase())),
     [recurring, isAdmin]
   );
+  const categoryPresets = useMemo(() => {
+    const preset = [
+      "rent",
+      "electricity",
+      "internet",
+      "printing",
+      "stationery",
+      "maintenance",
+      "transport",
+      ...(isAdmin ? ["salary", "advance"] : []),
+      "admission",
+      "other",
+    ];
+    const existing = [
+      ...expenses.map((e) => e.category),
+      ...incomes.map((i) => i.category),
+      ...recurring.map((r) => r.category),
+    ].filter(Boolean) as string[];
+    return Array.from(new Set([...preset, ...existing]));
+  }, [expenses, incomes, recurring, isAdmin]);
+
   const appliedRecurringIds = useMemo(
     () => new Set(monthExpenses.map((e) => e.recurring_id).filter(Boolean)),
     [monthExpenses]
   );
-  const unappliedRecurring = visibleRecurring.filter((r) => !appliedRecurringIds.has(r.id));
+  const unappliedRecurring = visibleRecurring.filter(
+    (r) => r.active && !appliedRecurringIds.has(r.id)
+  );
   const unappliedAmount = unappliedRecurring.reduce((s, r) => s + Number(r.amount || 0), 0);
-  const recurringExpected = visibleRecurring.reduce((s, r) => s + Number(r.amount || 0), 0);
+  const recurringExpected = visibleRecurring
+    .filter((r) => r.active)
+    .reduce((s, r) => s + Number(r.amount || 0), 0);
 
   // Vetan sheet (chuna mahina): sakriya shikshak/staff sab, chahe
   // is mahine vetan mila ho ya baki ho; suchi se bahar ke bhugtan
@@ -375,7 +433,7 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         })
       );
     const monthPays = staffPays.filter(
-      (p) => (p.month || (p.paid_on || "").slice(0, 7)) === month
+      (p) => (p.paid_on || p.month || "").slice(0, 7) === month
     );
     monthPays.forEach((p) => {
       const key = p.teacher_id
@@ -417,6 +475,10 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       electricity: ["Electricity", "बिजली"],
       internet: ["Internet", "इंटरनेट"],
       printing: ["Printing", "छपाई"],
+      stationery: ["Stationery", "स्टेशनरी"],
+      maintenance: ["Maintenance", "मरम्मत"],
+      transport: ["Transport", "यातायात"],
+      admission: ["Admission", "प्रवेश"],
       salary: ["Salary", "वेतन"],
       advance: ["Advance", "अग्रिम"],
       other: ["Other", "अन्य"],
@@ -425,6 +487,27 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     if (hit) return hi ? hit[1] : hit[0];
     return cat ? cat.charAt(0).toUpperCase() + cat.slice(1) : "—";
   };
+
+  const filteredExpenses = useMemo(() => {
+    const q = expenseQuery.trim().toLowerCase();
+    return monthExpenses.filter((e) => {
+      if (expenseCat && e.category !== expenseCat) return false;
+      if (!q) return true;
+      return [e.category, categoryLabel(e.category), e.paid_to || "", e.note || ""]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monthExpenses, expenseQuery, expenseCat, hi]);
+
+  const expenseCategoryTotals = useMemo(() => {
+    const m = new Map<string, number>();
+    filteredExpenses.forEach((e) =>
+      m.set(e.category, (m.get(e.category) || 0) + Number(e.amount || 0))
+    );
+    return Array.from(m.entries()).sort((a, b) => b[1] - a[1]);
+  }, [filteredExpenses]);
 
   const methodLabel = (m?: string | null): string => {
     const v = (m || "cash").toLowerCase();
@@ -442,6 +525,11 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     null;
 
   const openEntry = (kind: "income" | "expense") => {
+    setEditEntry(null);
+    setAmount("");
+    setNote("");
+    setPaidTo("");
+    setMethod("cash");
     setCategory(kind === "income" ? "other" : "rent");
     setEntryDate(month === monthISO(0) ? todayISO() : `${month}-01`);
     if (kind === "income") setAddIncome(true);
@@ -451,6 +539,19 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const submitEntry = async (kind: "income" | "expense", e: React.FormEvent) => {
     e.preventDefault();
     if (!isManager || saving) return;
+    if (
+      !isAdmin &&
+      kind === "expense" &&
+      ["salary", "advance"].includes(category.trim().toLowerCase())
+    ) {
+      toast(
+        hi
+          ? "वेतन/अग्रिम श्रेणी केवल Admin उपयोग कर सकता है।"
+          : "Only the Admin can use the salary/advance category.",
+        { tone: "error" }
+      );
+      return;
+    }
     if (!(Number(amount) > 0) || !entryDate) {
       toast(
         hi ? "कृपया रकम और तारीख़ सही भरिए।" : "Please enter a valid amount and date.",
@@ -461,10 +562,68 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     setSaving(true);
     try {
       const session = sessionForDate(entryDate);
+      if (editEntry && editEntry.kind === kind) {
+        const table = kind === "income" ? "income_entries" : "expenses";
+        const before =
+          kind === "income"
+            ? incomes.find((x) => x.id === editEntry.id)
+            : expenses.find((x) => x.id === editEntry.id);
+        const patch =
+          kind === "income"
+            ? {
+                date: entryDate,
+                category: category.trim() || "other",
+                amount: Number(amount),
+                note: note.trim() || null,
+                method,
+                session_id: session?.id || null,
+              }
+            : {
+                date: entryDate,
+                category: category.trim() || "other",
+                amount: Number(amount),
+                paid_to: paidTo.trim() || null,
+                note: note.trim() || null,
+                method,
+                month: entryDate.slice(0, 7),
+                session_id: session?.id || null,
+              };
+        const { error } = await sb.from(table).update(patch).eq("id", editEntry.id);
+        if (error) throw error;
+        await logActivity({
+          actor: profile,
+          action: "update",
+          tableName: table,
+          recordId: editEntry.id,
+          description: `${kind === "income" ? "Income" : "Expense"} edited ${formatINR(Number(amount))} (${category}, ${entryDate})`,
+          beforeData: before
+            ? {
+                date: before.date,
+                category: before.category,
+                amount: before.amount,
+                note: before.note ?? null,
+                method: before.method,
+              }
+            : null,
+          afterData: patch,
+        });
+        toast(
+          hi ? "प्रविष्टि सहेज दी गई है।" : "Entry saved.",
+          { tone: "success" }
+        );
+        if (kind === "income") setAddIncome(false);
+        else setAddExpense(false);
+        setEditEntry(null);
+        setAmount("");
+        setNote("");
+        setPaidTo("");
+        await load();
+        return;
+      }
       if (kind === "income") {
         const { error } = await sb.from("income_entries").insert({
           date: entryDate,
-          category,
+          category: category.trim() || "other",
           amount: Number(amount),
           note: note.trim() || null,
           method,
@@ -483,7 +642,7 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       } else {
         const { error } = await sb.from("expenses").insert({
           date: entryDate,
-          category,
+          category: category.trim() || "other",
           amount: Number(amount),
           paid_to: paidTo.trim() || null,
           note: note.trim() || null,
@@ -518,6 +677,237 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     } finally {
       setSaving(false);
     }
+  };
+
+  const startEditEntry = (
+    kind: "income" | "expense",
+    entry: IncomeEntry | ExpenseEntry
+  ) => {
+    setEditEntry({ kind, id: entry.id });
+    setCategory(entry.category || "other");
+    setAmount(String(entry.amount));
+    setEntryDate(entry.date);
+    setMethod(entry.method || "cash");
+    setNote(entry.note || "");
+    setPaidTo(kind === "expense" ? (entry as ExpenseEntry).paid_to || "" : "");
+    if (kind === "income") setAddIncome(true);
+    else setAddExpense(true);
+  };
+
+  // Hatana sirf Admin, naram (soft) — undo log ke saath.
+  const deleteEntry = async (
+    kind: "income" | "expense",
+    entry: IncomeEntry | ExpenseEntry
+  ) => {
+    if (!isAdmin) return;
+    if (
+      !window.confirm(
+        hi
+          ? `क्या ${formatINR(entry.amount)} की यह प्रविष्टि हटाई जाए?`
+          : `Remove this ${formatINR(entry.amount)} entry?`
+      )
+    )
+      return;
+    const table = kind === "income" ? "income_entries" : "expenses";
+    const { error } = await sb
+      .from(table)
+      .update({ deleted_at: new Date().toISOString() })
+      .eq("id", entry.id);
+    if (error) return toast(error.message, { tone: "error" });
+    await logActivity({
+      actor: profile,
+      action: "delete",
+      tableName: table,
+      recordId: entry.id,
+      description: `${kind === "income" ? "Income" : "Expense"} removed ${formatINR(entry.amount)} (${entry.category}, ${entry.date})`,
+      beforeData: { deleted_at: null },
+      afterData: { deleted_at: new Date().toISOString() },
+    });
+    toast(hi ? "प्रविष्टि हटा दी गई है।" : "Entry removed.", { tone: "success" });
+    await load();
+  };
+
+  const entryActions = (
+    kind: "income" | "expense",
+    entry: IncomeEntry | ExpenseEntry
+  ) => (
+    <span className="flex items-center gap-1 shrink-0">
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        onClick={() => startEditEntry(kind, entry)}
+      >
+        <Pencil size={13} /> {hi ? "बदलिए" : "Edit"}
+      </Button>
+      {isAdmin && (
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          onClick={() => deleteEntry(kind, entry)}
+        >
+          <Trash2 size={13} /> {hi ? "हटाइए" : "Remove"}
+        </Button>
+      )}
+    </span>
+  );
+
+  /* ---------- Sthayi kharch CRUD ---------- */
+  const openRecForm = (r?: RecurringExpense) => {
+    setRecEditId(r?.id || null);
+    setRecName(r?.name || "");
+    setRecCategory(r?.category || "rent");
+    setRecAmount(r ? String(r.amount) : "");
+    setRecDay(String(r?.day_of_month || 1));
+    setRecPaidTo(r?.paid_to || "");
+    setRecMethod(r?.method || "cash");
+    setRecNote(r?.note || "");
+    setRecFormOpen(true);
+  };
+
+  const saveRecurring = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isManager || saving) return;
+    if (
+      !isAdmin &&
+      ["salary", "advance"].includes(recCategory.trim().toLowerCase())
+    ) {
+      return toast(
+        hi
+          ? "वेतन/अग्रिम श्रेणी केवल Admin उपयोग कर सकता है।"
+          : "Only the Admin can use the salary/advance category.",
+        { tone: "error" }
+      );
+    }
+    if (!recName.trim() || !(Number(recAmount) > 0)) {
+      return toast(
+        hi ? "कृपया नाम और सही रकम भरिए।" : "Please enter a name and valid amount.",
+        { tone: "error" }
+      );
+    }
+    const payload = {
+      name: recName.trim(),
+      category: recCategory.trim() || "other",
+      amount: Number(recAmount),
+      day_of_month: Math.max(1, Math.min(28, Number(recDay || 1))),
+      paid_to: recPaidTo.trim() || null,
+      method: recMethod,
+      note: recNote.trim() || null,
+    };
+    setSaving(true);
+    try {
+      if (recEditId) {
+        const before = recurring.find((x) => x.id === recEditId);
+        const { error } = await sb
+          .from("recurring_expenses")
+          .update(payload)
+          .eq("id", recEditId);
+        if (error) throw error;
+        await logActivity({
+          actor: profile,
+          action: "update",
+          tableName: "recurring_expenses",
+          recordId: recEditId,
+          description: `Recurring expense edited: ${payload.name} ${formatINR(payload.amount)}`,
+          beforeData: before
+            ? {
+                name: before.name,
+                category: before.category,
+                amount: before.amount,
+                day_of_month: before.day_of_month,
+                paid_to: before.paid_to ?? null,
+                method: before.method,
+                note: before.note ?? null,
+              }
+            : null,
+          afterData: payload,
+        });
+      } else {
+        const { data, error } = await sb
+          .from("recurring_expenses")
+          .insert({ ...payload, active: true, created_by: profile?.id || null })
+          .select()
+          .single();
+        if (error) throw error;
+        await logActivity({
+          actor: profile,
+          action: "create",
+          tableName: "recurring_expenses",
+          recordId: data?.id,
+          description: `Recurring expense added: ${payload.name} ${formatINR(payload.amount)}`,
+        });
+      }
+      toast(
+        hi ? "स्थायी खर्च सहेज दिया गया है।" : "Recurring expense saved.",
+        { tone: "success" }
+      );
+      setRecFormOpen(false);
+      await load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleRecurring = async (r: RecurringExpense) => {
+    if (!isManager) return;
+    const { error } = await sb
+      .from("recurring_expenses")
+      .update({ active: !r.active })
+      .eq("id", r.id);
+    if (error) return toast(error.message, { tone: "error" });
+    await logActivity({
+      actor: profile,
+      action: "update",
+      tableName: "recurring_expenses",
+      recordId: r.id,
+      description: `Recurring expense ${r.active ? "stopped" : "started"}: ${r.name}`,
+      beforeData: { active: r.active },
+      afterData: { active: !r.active },
+    });
+    toast(
+      r.active
+        ? hi
+          ? "स्थायी खर्च बंद कर दिया गया है।"
+          : "Recurring expense stopped."
+        : hi
+          ? "स्थायी खर्च चालू कर दिया गया है।"
+          : "Recurring expense started.",
+      { tone: "success" }
+    );
+    await load();
+  };
+
+  const deleteRecurring = async (r: RecurringExpense) => {
+    if (!isAdmin) return;
+    if (
+      !window.confirm(
+        hi
+          ? `क्या स्थायी खर्च “${r.name}” हटाया जाए?`
+          : `Remove the recurring expense "${r.name}"?`
+      )
+    )
+      return;
+    const { error } = await sb
+      .from("recurring_expenses")
+      .update({ deleted_at: new Date().toISOString(), active: false })
+      .eq("id", r.id);
+    if (error) return toast(error.message, { tone: "error" });
+    await logActivity({
+      actor: profile,
+      action: "delete",
+      tableName: "recurring_expenses",
+      recordId: r.id,
+      description: `Recurring expense removed: ${r.name}`,
+      beforeData: { deleted_at: null, active: r.active },
+      afterData: { deleted_at: new Date().toISOString(), active: false },
+    });
+    toast(hi ? "स्थायी खर्च हटा दिया गया है।" : "Recurring expense removed.", {
+      tone: "success",
+    });
+    await load();
   };
 
   const applyRecurring = async () => {
@@ -573,7 +963,7 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
 
   const changeMonth = (value: string) => {
     if (!value) return;
-    if (selectedSession && sessionStartYm && sessionEndYm) {
+    if (yearMode === "session" && selectedSession && sessionStartYm && sessionEndYm) {
       if (value < sessionStartYm || value > sessionEndYm) {
         toast(
           hi
@@ -733,6 +1123,14 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         </p>
       )}
 
+      {effectiveTab !== "sessions" && (
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          {hi
+            ? "हिसाब का आधार: फीस, लाइब्रेरी और वेतन भुगतान तिथि (paid_on) के महीने में गिने जाते हैं; हाथ की आय/खर्च अपनी तिथि से।"
+            : "Basis: fees, library and salary are counted in the month of the payment date (paid_on); manual income/expenses by their own date."}
+        </p>
+      )}
+
       {!isAdmin && effectiveTab !== "sessions" && (
         <Card>
           <div className="flex items-start gap-3 text-sm">
@@ -864,8 +1262,11 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                           {i.note ? ` · ${i.note}` : ""}
                         </div>
                       </div>
-                      <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                        {formatINR(i.amount)}
+                      <span className="flex items-center gap-2">
+                        <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          {formatINR(i.amount)}
+                        </span>
+                        {entryActions("income", i)}
                       </span>
                     </div>
                   ))}
@@ -890,8 +1291,11 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                           {e.paid_to ? ` · ${e.paid_to}` : ""}
                         </div>
                       </div>
-                      <span className="font-mono font-semibold text-rose-700 dark:text-rose-400 tabular-nums">
-                        {formatINR(e.amount)}
+                      <span className="flex items-center gap-2">
+                        <span className="font-mono font-semibold text-rose-700 dark:text-rose-400 tabular-nums">
+                          {formatINR(e.amount)}
+                        </span>
+                        {entryActions("expense", e)}
                       </span>
                     </div>
                   ))}
@@ -907,8 +1311,8 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           <SectionHeader
             title={
               hi
-                ? `वार्षिक तालिका — ${selectedSession ? `सत्र ${selectedSession.name}` : formatMonthLabel(yearMonths[0], lang)}`
-                : `Yearly Table — ${selectedSession ? `Session ${selectedSession.name}` : formatMonthLabel(yearMonths[0], lang)}`
+                ? `वार्षिक तालिका — ${yearMode === "calendar" ? `वर्ष ${calYear}` : selectedSession ? `सत्र ${selectedSession.name}` : formatMonthLabel(yearMonths[0], lang)}`
+                : `Yearly Table — ${yearMode === "calendar" ? `Year ${calYear}` : selectedSession ? `Session ${selectedSession.name}` : formatMonthLabel(yearMonths[0], lang)}`
             }
             subtitle={
               hi
@@ -921,6 +1325,47 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
               </Button>
             }
           />
+          <div className="flex flex-wrap items-end gap-3 mb-4">
+            <Field label={hi ? "वर्ष का प्रकार" : "Year type"}>
+              <Select
+                value={yearMode}
+                onChange={(e) => {
+                  const mode = e.target.value as "session" | "calendar";
+                  setYearMode(mode);
+                  if (mode === "calendar" && month.slice(0, 4) !== calYear)
+                    setMonth(`${calYear}-01`);
+                }}
+                className="w-auto"
+              >
+                <option value="session">{hi ? "सत्र वर्ष" : "Session year"}</option>
+                <option value="calendar">
+                  {hi ? "Calendar वर्ष (जनवरी–दिसंबर)" : "Calendar year (Jan–Dec)"}
+                </option>
+              </Select>
+            </Field>
+            {yearMode === "calendar" && (
+              <Field label={hi ? "वर्ष" : "Year"}>
+                <Input
+                  type="number"
+                  min="2000"
+                  max="2100"
+                  value={calYear}
+                  onChange={(e) => {
+                    setCalYear(e.target.value);
+                    if (/^\d{4}$/.test(e.target.value))
+                      setMonth(`${e.target.value}-01`);
+                  }}
+                  className="w-28 tabular-nums font-mono"
+                />
+              </Field>
+            )}
+            <span className="text-xs text-slate-500 pb-2">
+              {formatMonthLabel(yearMonths[0], lang)} –{" "}
+              {formatMonthLabel(yearMonths[11], lang)} ·{" "}
+              {hi ? "वार्षिक बचत" : "Year savings"}{" "}
+              <span className="font-mono font-bold">{fmtSigned(yearTotals.net)}</span>
+            </span>
+          </div>
           <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
             <table className="w-full min-w-[760px] text-sm tabular-nums">
               <thead>
@@ -1146,16 +1591,79 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       {effectiveTab === "expenses" && (
         <Card>
           <SectionHeader title={hi ? `इस महीने के सभी खर्च — ${monthLabel}` : `All Monthly Expenses — ${monthLabel}`} />
-          {monthExpenses.length === 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+            <div className="relative">
+              <Search
+                size={15}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <Input
+                value={expenseQuery}
+                onChange={(e) => setExpenseQuery(e.target.value)}
+                placeholder={
+                  hi
+                    ? "खर्च खोजिए — श्रेणी, किसे दिया, टिप्पणी…"
+                    : "Search expenses — category, paid to, note…"
+                }
+                className="pl-8"
+              />
+            </div>
+            <Select
+              value={expenseCat}
+              onChange={(e) => setExpenseCat(e.target.value)}
+              aria-label={hi ? "श्रेणी चुनिए" : "Choose category"}
+            >
+              <option value="">{hi ? "सभी श्रेणियाँ" : "All categories"}</option>
+              {Array.from(new Set(monthExpenses.map((e) => e.category))).map((c) => (
+                <option key={c} value={c}>
+                  {categoryLabel(c)}
+                </option>
+              ))}
+            </Select>
+          </div>
+          {expenseCategoryTotals.length > 0 && (
+            <div className="flex flex-wrap gap-2 mb-3 text-xs tabular-nums">
+              {expenseCategoryTotals.map(([c, amt]) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setExpenseCat(expenseCat === c ? "" : c)}
+                  className={`px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                    expenseCat === c
+                      ? "border-navy-900 bg-navy-900 text-white dark:border-gold-500 dark:bg-gold-500 dark:text-navy-950"
+                      : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  {categoryLabel(c)} ·{" "}
+                  <span className="font-mono font-semibold">{formatINR(amt)}</span>
+                </button>
+              ))}
+              <span className="px-2.5 py-1.5 text-slate-500">
+                {hi ? "कुल" : "Total"}{" "}
+                <span className="font-mono font-bold text-rose-700 dark:text-rose-400">
+                  {formatINR(filteredExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0))}
+                </span>
+              </span>
+            </div>
+          )}
+          {filteredExpenses.length === 0 ? (
             <EmptyState
               icon={<TrendingDown size={18} />}
-              title={hi ? "इस महीने कोई खर्च दर्ज नहीं है" : "No expenses recorded this month"}
+              title={
+                monthExpenses.length === 0
+                  ? hi
+                    ? "इस महीने कोई खर्च दर्ज नहीं है"
+                    : "No expenses recorded this month"
+                  : hi
+                    ? "खोज से कोई खर्च नहीं मिला"
+                    : "No expenses match the search"
+              }
             />
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
-              {monthExpenses.map((e) => (
+              {filteredExpenses.map((e) => (
                 <div key={e.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
-                  <div>
+                  <div className="min-w-0">
                     <div className="font-medium">
                       {categoryLabel(e.category)}
                       {e.paid_to ? ` — ${e.paid_to}` : ""}
@@ -1166,7 +1674,10 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                       {e.note ? ` · ${e.note}` : ""}
                     </div>
                   </div>
-                  <span className="font-mono font-bold tabular-nums">{formatINR(e.amount)}</span>
+                  <span className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono font-bold tabular-nums">{formatINR(e.amount)}</span>
+                    {entryActions("expense", e)}
+                  </span>
                 </div>
               ))}
             </div>
@@ -1181,16 +1692,21 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             subtitle={
               isAdmin
                 ? hi
-                  ? `हर महीने कुल ${formatINR(recurringExpected)} · इस महीने बाकी ${formatINR(unappliedAmount)}`
-                  : `Expected every month ${formatINR(recurringExpected)} · Pending this month ${formatINR(unappliedAmount)}`
+                  ? `चालू स्थायी खर्च हर महीने कुल ${formatINR(recurringExpected)} · इस महीने बाकी ${formatINR(unappliedAmount)}`
+                  : `Active recurring expenses ${formatINR(recurringExpected)} every month · Pending this month ${formatINR(unappliedAmount)}`
                 : hi
                   ? `${monthLabel} के लिए लगाइए`
                   : `Apply for ${monthLabel}`
             }
             action={
-              <Button size="sm" onClick={applyRecurring}>
-                <Repeat size={14} /> {hi ? `${monthLabel} के लिए लगाइए` : `Apply for ${monthLabel}`}
-              </Button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button size="sm" variant="secondary" onClick={() => openRecForm()}>
+                  <Plus size={14} /> {hi ? "स्थायी खर्च जोड़िए" : "Add recurring"}
+                </Button>
+                <Button size="sm" onClick={applyRecurring}>
+                  <Repeat size={14} /> {hi ? `${monthLabel} के लिए लगाइए` : `Apply for ${monthLabel}`}
+                </Button>
+              </div>
             }
           />
           {visibleRecurring.length === 0 ? (
@@ -1203,33 +1719,64 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
               {visibleRecurring.map((r) => {
                 const applied = appliedRecurringIds.has(r.id);
                 return (
-                  <div key={r.id} className="py-3 flex items-center justify-between gap-3 text-sm">
-                    <div>
-                      <div className="font-medium">{r.name}</div>
+                  <div key={r.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-sm">
+                    <div className="min-w-0">
+                      <div className="font-medium">
+                        {r.name}
+                        {!r.active && (
+                          <span className="ml-2 text-xs font-semibold text-slate-500">
+                            {hi ? "(बंद)" : "(Stopped)"}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-xs text-slate-500">
                         {categoryLabel(r.category)} · {hi ? "तिथि" : "Day"} {r.day_of_month}
                         {r.paid_to ? ` · ${r.paid_to}` : ""}
+                        {r.note ? ` · ${r.note}` : ""}
                       </div>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2 flex-wrap shrink-0">
                       <span
-                        className={`text-xs font-semibold ${
-                          applied
-                            ? "text-emerald-700 dark:text-emerald-400"
-                            : "text-amber-700 dark:text-amber-400"
+                        className={`text-xs font-semibold px-2 py-1 rounded-lg ${
+                          !r.active
+                            ? "bg-slate-100 text-slate-500 dark:bg-slate-800"
+                            : applied
+                              ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400"
+                              : "bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400"
                         }`}
                       >
-                        {applied
+                        {!r.active
                           ? hi
-                            ? "इस महीने लग गया"
-                            : "Applied this month"
-                          : hi
-                            ? "इस महीने बाकी"
-                            : "Pending this month"}
+                            ? "बंद है"
+                            : "Stopped"
+                          : applied
+                            ? hi
+                              ? "इस महीने जुड़ गया"
+                              : "Added this month"
+                            : hi
+                              ? "इस महीने बाकी"
+                              : "Pending this month"}
                       </span>
                       <span className="font-mono font-semibold tabular-nums">
                         {formatINR(r.amount)}
                       </span>
+                      <Button size="sm" variant="secondary" onClick={() => openRecForm(r)}>
+                        <Pencil size={13} /> {hi ? "बदलिए" : "Edit"}
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => toggleRecurring(r)}>
+                        {r.active
+                          ? hi
+                            ? "बंद कीजिए"
+                            : "Stop"
+                          : hi
+                            ? "चालू कीजिए"
+                            : "Start"}
+                      </Button>
+                      {isAdmin && (
+                        <Button size="sm" variant="secondary" onClick={() => deleteRecurring(r)}>
+                          <Trash2 size={13} /> {hi ? "हटाइए" : "Remove"}
+                        </Button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1240,9 +1787,95 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       )}
 
       <Sheet
+        open={recFormOpen}
+        onClose={() => setRecFormOpen(false)}
+        title={
+          recEditId
+            ? hi
+              ? "स्थायी खर्च बदलिए"
+              : "Edit Recurring Expense"
+            : hi
+              ? "स्थायी खर्च जोड़िए"
+              : "Add Recurring Expense"
+        }
+        size="sm"
+        footer={
+          <Button type="submit" form="rec-form" disabled={saving}>
+            {saving ? (hi ? "सहेज रहे हैं…" : "Saving…") : hi ? "सहेजिए" : "Save"}
+          </Button>
+        }
+      >
+        <form id="rec-form" onSubmit={saveRecurring} className="space-y-3.5">
+          <Field label={hi ? "नाम" : "Name"} required>
+            <Input
+              value={recName}
+              onChange={(e) => setRecName(e.target.value)}
+              placeholder={hi ? "जैसे — अकादमी का किराया" : "e.g. Academy rent"}
+            />
+          </Field>
+          <Field label={hi ? "श्रेणी (चुनिए या अपना नाम लिखिए)" : "Category (choose or write your own)"}>
+            <Input
+              value={recCategory}
+              onChange={(e) => setRecCategory(e.target.value)}
+              list="hisab-categories"
+            />
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={hi ? "राशि (₹)" : "Amount (₹)"} required>
+              <Input
+                type="number"
+                min="1"
+                required
+                value={recAmount}
+                onChange={(e) => setRecAmount(e.target.value)}
+                className="font-mono tabular-nums"
+              />
+            </Field>
+            <Field label={hi ? "महीने की तिथि (1–28)" : "Day of month (1–28)"}>
+              <Input
+                type="number"
+                min="1"
+                max="28"
+                value={recDay}
+                onChange={(e) => setRecDay(e.target.value)}
+                className="font-mono tabular-nums"
+              />
+            </Field>
+          </div>
+          <Field label={hi ? "किसे दिया" : "Paid To"}>
+            <Input value={recPaidTo} onChange={(e) => setRecPaidTo(e.target.value)} />
+          </Field>
+          <Field label={hi ? "माध्यम" : "Method"}>
+            <Select value={recMethod} onChange={(e) => setRecMethod(e.target.value)}>
+              <option value="cash">{hi ? "नकद" : "Cash"}</option>
+              <option value="upi">UPI</option>
+              <option value="bank">{hi ? "बैंक" : "Bank"}</option>
+              <option value="other">{hi ? "अन्य" : "Other"}</option>
+            </Select>
+          </Field>
+          <Field label={hi ? "टिप्पणी" : "Note"}>
+            <Input value={recNote} onChange={(e) => setRecNote(e.target.value)} />
+          </Field>
+        </form>
+      </Sheet>
+      <datalist id="hisab-income-categories">
+        <option value="admission">{hi ? "प्रवेश" : "Admission"}</option>
+        <option value="fees">{hi ? "फीस" : "Fees"}</option>
+        <option value="library">{hi ? "लाइब्रेरी" : "Library"}</option>
+        <option value="other">{hi ? "अन्य" : "Other"}</option>
+      </datalist>
+      <datalist id="hisab-categories">
+        {categoryPresets.map((c) => (
+          <option key={c} value={c}>
+            {categoryLabel(c)}
+          </option>
+        ))}
+      </datalist>
+
+      <Sheet
         open={addIncome}
         onClose={() => setAddIncome(false)}
-        title={hi ? "आय की प्रविष्टि जोड़िए" : "Add Income Entry"}
+        title={editEntry?.kind === "income" ? (hi ? "आय की प्रविष्टि बदलिए" : "Edit Income Entry") : hi ? "आय की प्रविष्टि जोड़िए" : "Add Income Entry"}
         size="sm"
         footer={
           <Button type="submit" form="inc-form" disabled={saving}>
@@ -1254,11 +1887,12 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           <Field label={hi ? "तिथि" : "Date"}>
             <Input type="date" value={entryDate} onChange={(e) => setEntryDate(e.target.value)} />
           </Field>
-          <Field label={hi ? "श्रेणी" : "Category"}>
+          <Field label={hi ? "श्रेणी (चुनिए या अपना नाम लिखिए)" : "Category (choose or write your own)"}>
             <Input
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               placeholder={hi ? "जैसे — अन्य" : "e.g. other"}
+              list="hisab-income-categories"
             />
           </Field>
           <Field label={hi ? "राशि (₹)" : "Amount (₹)"} required>
@@ -1287,7 +1921,7 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       <Sheet
         open={addExpense}
         onClose={() => setAddExpense(false)}
-        title={hi ? "खर्च जोड़िए" : "Add Expense"}
+        title={editEntry?.kind === "expense" ? (hi ? "खर्च बदलिए" : "Edit Expense") : hi ? "खर्च जोड़िए" : "Add Expense"}
         size="sm"
         footer={
           <Button type="submit" form="exp-form" disabled={saving}>
@@ -1299,15 +1933,13 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           <Field label={hi ? "तिथि" : "Date"}>
             <Input type="date" value={entryDate} onChange={(e) => setEntryDate(e.target.value)} />
           </Field>
-          <Field label={hi ? "श्रेणी" : "Category"}>
-            <Select value={category} onChange={(e) => setCategory(e.target.value)}>
-              <option value="rent">{hi ? "किराया" : "Rent"}</option>
-              <option value="electricity">{hi ? "बिजली" : "Electricity"}</option>
-              <option value="internet">{hi ? "इंटरनेट" : "Internet"}</option>
-              <option value="printing">{hi ? "छपाई" : "Printing"}</option>
-              {isAdmin && <option value="salary">{hi ? "वेतन" : "Salary"}</option>}
-              <option value="other">{hi ? "अन्य" : "Other"}</option>
-            </Select>
+          <Field label={hi ? "श्रेणी (चुनिए या अपना नाम लिखिए)" : "Category (choose or write your own)"}>
+            <Input
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              placeholder={hi ? "जैसे — किराया" : "e.g. rent"}
+              list="hisab-categories"
+            />
           </Field>
           <Field label={hi ? "राशि (₹)" : "Amount (₹)"} required>
             <Input

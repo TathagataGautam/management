@@ -14,6 +14,9 @@ import {
   Undo2,
   Redo2,
   Trash2,
+  Share2,
+  UserPlus,
+  XCircle,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -29,6 +32,7 @@ import {
 } from "../lib/utils";
 import type { ActivityLog, Profile, Role } from "../lib/types";
 import {
+  canUndoLog,
   checkRedo,
   checkUndo,
   checkUndoCreate,
@@ -61,6 +65,7 @@ import { buildXlsx, parseXlsx, rowsToSheet } from "../lib/xlsx";
 import { ACADEMY_INFO } from "../lib/utils";
 import {
   AUTO_SMS_KEY,
+  cancelPendingSms,
   isAndroidApp,
   runPendingSms,
   sendSmsOneTap,
@@ -256,6 +261,16 @@ const GUIDE_SECTIONS: Array<[[string, string], [string, string]]> = [
   [["8. हटाना और वापस लाना", "8. Delete and Restore"], ["निष्क्रिय या हटाने से पहले पूरा नाम लिखना होगा। ग़लती हो जाए तो Settings की गतिविधि विवरण से पूर्ववत कीजिए।", "Type the full name before making inactive or deleting. If something goes wrong, undo it from Activity Log in Settings."]],
   [["9. प्रति (Backup)", "9. Backup"], ["रोज़ रात 8 बजे Admin पूरी प्रति उतारकर Drive पर रखिए।", "Every night at 8, Admin should download the full backup and keep it on Drive."]],
   [["10. SMS Template", "10. SMS Template"], ["Settings के ‘SMS Template’ में Admin हर SMS, WhatsApp संदेश, प्रवेश/नियुक्ति पत्र, रसीद की पंक्ति और शर्तें बदल सकता है। {name} जैसी जगह पर असली नाम और रकम अपने आप आएगी।", "In Settings → SMS Template, Admin can change every SMS, WhatsApp message, admission/joining letter, receipt note and terms. Places like {name} fill themselves with the real name and amount."]],
+  [["11. विद्यार्थी-अभिभावक लॉगिन (पोर्टल)", "11. Student-Parent Login (Portal)"], ["नया खाता बनाते समय नाम लिखकर भूमिका चुनिए — शिक्षक, स्टाफ या विद्यार्थी-अभिभावक। विद्यार्थी-अभिभावक उसी ईमेल से खाता बनाएँ जो विद्यार्थी के रिकॉर्ड में पोर्टल ईमेल के रूप में दर्ज है; भाई-बहन एक ही ईमेल पर हों तो सब एक ही खाते में दिखेंगे। लॉगिन करते ही पोर्टल खुलेगा — फीस, उपस्थिति, टेस्ट के अंक, तिथि-पत्रक और सूचना वहीं दिखेंगी। ईमेल जुड़ा न हो तो अकादमी से जुड़वाइए।", "While creating a new account, write the name and choose the role — Teacher, Staff or Student-Parent. A student-parent must use the same email that is recorded as the portal email in the student record; siblings on one email all appear in the same account. On login the portal opens directly — fees, attendance, test marks, date sheet and notices are shown there. If the email is not linked, please get it linked at the academy."]],
+  [["12. दस्तावेज़: भाषा और छवि", "12. Documents: Language and Image"], ["रसीद, पहचान-पत्र, प्रमाण-पत्र और परीक्षा प्रवेश-पत्र हिंदी या English — दोनों में बन सकते हैं; दस्तावेज़ खोलकर ऊपर से भाषा चुनिए। प्रवेश पत्र हमेशा हिंदी में रहेगा। ‘छवि साझा कीजिए’ से दस्तावेज़ की तस्वीर WhatsApp आदि पर जाएगी और ‘छवि उतारिए’ से फ़ोन में सहेज जाएगी। छापना हो तो ‘छापिए’ दबाइए।", "Receipt, identity card, certificate and exam admit card can be made in Hindi or English; open the document and choose the language at the top. The admission letter always stays in Hindi. Share Image sends a picture of the document to WhatsApp etc., and Download Image saves it on the phone. Use Print for a paper copy."]],
+  [["13. मेधा सूची, परिणाम पत्र और तिथि-पत्रक", "13. Merit List, Result Card and Date Sheet"], ["टेस्ट के परिणाम में ‘मेधा सूची दस्तावेज़’ से पूरी सूची बनेगी — पहले तीन स्थान पदक के साथ, अनुपस्थित अलग से। वहीं से छवि, छपाई और अंक पाने वाले सभी विद्यार्थियों को SMS होगा। हर विद्यार्थी के सामने ‘परिणाम पत्र’ से उसका अपना परिणाम पत्र बनेगा। परीक्षा तिथि-पत्रक में ‘दस्तावेज़ / भेजिए’ से तिथि-पत्रक अभिभावकों को SMS और WhatsApp से जाएगा, और ‘प्रवेश-पत्र’ से पूरे बैच के प्रवेश-पत्र एक साथ छपेंगे — हर एक अलग पन्ने पर।", "In a test result, Merit List Document makes the full list — the top three with medals, absent students separately. From there you can share the image, print, and SMS all scored students. Result Card beside each student makes that student's own result card. In Exam Date Sheets, Document / Send sends the date sheet to parents by SMS and WhatsApp, and Admit Cards prints the whole batch together — one card per page."]],
+  [["14. अवकाश और अतिरिक्त कक्षा SMS", "14. Holiday and Extra Class SMS"], ["संचालन (Operations) के सूचना हिस्से में ‘अवकाश / अतिरिक्त कक्षा SMS’ है। प्रकार, बैच (सभी या एक), तारीख़ और समय चुनिए; नीचे SMS जैसा जाएगा वैसा दिखेगा। भेजने पर अभिभावकों को SMS जाएगा — एक नंबर पर एक ही, भाई-बहन हों तो भी — और सूचना पट्ट पर भी लग जाएगा।", "In Operations → Notices there is Holiday / Extra Class SMS. Choose the type, batch (all or one), dates and time; the SMS is previewed below exactly as it will go. On sending, parents get the SMS — one per number, even for siblings — and it is also posted on the notice board."]],
+  [["15. पूछताछ बोर्ड और प्रवेश दर", "15. Enquiry Board and Admission Rate"], ["पूछताछ में ‘सूची’ और ‘बोर्ड’ — दो रूप हैं। बोर्ड में हर स्थिति का अलग खाना है; तीर दबाकर पूछताछ आगे-पीछे की स्थिति में ले जाइए। ऊपर प्रवेश दर भी दिखती है — कुल पूछताछ में से कितनों का प्रवेश हुआ।", "Enquiries can be seen as List or Board. The board has a column for each stage; use the arrows to move an enquiry forward or back. The admission rate is shown at the top — how many of all enquiries were admitted."]],
+  [["16. डैशबोर्ड: अनुपस्थित और बकाया", "16. Dashboard: Absent and Dues"], ["डैशबोर्ड पर आज अनुपस्थित विद्यार्थियों की सूची, लगातार 5 या अधिक दिन अनुपस्थित, आज की कक्षाएँ, उपस्थित शिक्षक/स्टाफ, इस माह का बकाया और फीस अनुमान दिखता है। अनुपस्थित और बकाया सूची से एक-एक को या सभी को SMS भेज सकते हैं; भेजे गए पर ‘SMS भेज दिया’ लिखा आएगा और उसी दिन दोबारा नहीं जाएगा।", "The dashboard shows today's absent students, those absent 5 or more days in a row, today's classes, teachers/staff present, this month's dues and the fee estimate. From the absent and dues lists you can SMS one parent or all; sent ones are marked SMS sent and will not go again the same day."]],
+  [["17. शिक्षक/स्टाफ का डैशबोर्ड", "17. Teacher/Staff Dashboard"], ["शिक्षक और स्टाफ को लॉगिन पर अपना डैशबोर्ड मिलता है — इस माह की उपस्थिति का गोल घेरा, पिछले 7 दिन, आज की कक्षाएँ और पूरे सप्ताह की समय-सारणी। अपनी कक्षा हरे रंग में अलग दिखेगी।", "Teachers and staff get their own dashboard on login — this month's attendance ring, the last 7 days, today's classes and the full week's timetable. Your own class is highlighted in green."]],
+  [["18. नए उपयोगकर्ता: प्रतीक्षा और अस्वीकार", "18. New Users: Pending and Reject"], ["Settings → उपयोगकर्ता और अधिकार में नए खाते ‘प्रतीक्षा में है’ के साथ दिखेंगे और टैब पर उनकी संख्या भी आएगी। ‘जोड़कर जोड़िए’ से संबंधित जोड़ने वाला फ़ॉर्म खुलेगा — नाम और ईमेल वहाँ भरकर रिकॉर्ड बनाइए, फिर भूमिका चालू कीजिए। ग़लत खाता हो तो ‘अस्वीकार कीजिए’ दबाइए; वह लॉगिन नहीं कर पाएगा। विद्यार्थी भूमिका में बैच के टिक नहीं होते — जुड़े विद्यार्थियों के नाम वहीं दिखते हैं।", "In Settings → Users & Rights, new accounts show as Pending and their count appears on the tab. Add and Link opens the related add form — fill the name and email there to create the record, then enable the role. For a wrong account, press Reject; it will not be able to log in. The student role has no batch ticks — the linked student names are shown there."]],
+  [["19. बैकअप साझा करना और स्थिति", "19. Sharing Backup and Its Status"], ["प्रति वाले हिस्से में अंतिम बैकअप की तारीख़ और कितने दिन हुए, यह दिखता है। 30 दिन से अधिक हो जाएँ तो डैशबोर्ड पर याद दिलाया जाएगा। ‘प्रति साझा कीजिए’ से बैकअप फ़ाइल Drive या WhatsApp पर भेज सकते हैं; डाउनलोड या साझा करते ही तारीख़ अपने आप दर्ज हो जाती है।", "The backup section shows the last backup date and how many days ago it was. If it is over 30 days old, the dashboard will remind you. Share Backup sends the backup file to Drive or WhatsApp; downloading or sharing records the date automatically."]],
+  [["20. अपना बदलाव वापस लेना, कचरा और SMS रद्द करना", "20. Undoing Your Change, Trash and Cancelling SMS"], ["गतिविधि विवरण में Admin सबका बदलाव वापस ले सकता है, और बाकी उपयोगकर्ता अपना किया बदलाव स्वयं वापस ले सकते हैं। हटाए गए रिकॉर्ड कचरे में मिलेंगे — वहाँ से वापस लाइए। बाकी SMS की सूची में ‘रद्द कीजिए’ से वह संदेश नहीं जाएगा; जो भेजा जा रहा है या जा चुका है, वह रद्द नहीं होगा।", "In the Activity Log, the Admin can undo anyone's change, and other users can undo their own changes themselves. Deleted records are in the Trash — restore them from there. In the pending SMS list, Cancel stops that message; one already sending or sent cannot be cancelled."]],
 ];
 
 export const SettingsView: React.FC<{ initialSub?: string }> = ({
@@ -366,10 +381,23 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
   const [parentLinks, setParentLinks] = useState<ParentLinkRow[]>([]);
   const [memberNames, setMemberNames] = useState<Record<string, string>>({});
   const [revokeConfirmId, setRevokeConfirmId] = useState<string | null>(null);
+  const [cancellingSmsId, setCancellingSmsId] = useState<string | null>(null);
+  const [lastBackupAt, setLastBackupAt] = useState<string>(
+    settings.last_backup_at || ""
+  );
+  const [linkedStudents, setLinkedStudents] = useState<
+    Array<{
+      id: string;
+      name: string;
+      profile_id?: string | null;
+      portal_email?: string | null;
+      family_id?: string | null;
+    }>
+  >([]);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
   const loadAdminData = useCallback(async () => {
-    const [pRes, pbRes, prRes, lRes] = await Promise.all([
+    const [pRes, pbRes, prRes, lRes, linkedRes] = await Promise.all([
       isAdmin
         ? sb.from("profiles").select("*").order("created_at", { ascending: false })
         : Promise.resolve({ data: [], error: null }),
@@ -380,7 +408,17 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         ? sb.from("profile_rights").select("profile_id,right_name")
         : Promise.resolve({ data: [], error: null }),
       sb.from("activity_log").select("*").order("created_at", { ascending: false }).limit(LOG_PAGE),
+      isAdmin
+        ? sb
+            .from("students")
+            .select("id,name,profile_id,portal_email,family_id")
+            .is("deleted_at", null)
+        : Promise.resolve({ data: [], error: null }),
     ]);
+    if (!linkedRes.error)
+      setLinkedStudents(
+        (linkedRes.data as typeof linkedStudents) || []
+      );
     setProfiles((pRes.data as Profile[]) || []);
     setLogs((lRes.data as ActivityLog[]) || []);
     setLogsHasMore(((lRes.data as ActivityLog[]) || []).length >= LOG_PAGE);
@@ -418,6 +456,10 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
   useEffect(() => {
     loadAdminData();
   }, [loadAdminData]);
+
+  useEffect(() => {
+    if (settings.last_backup_at) setLastBackupAt(settings.last_backup_at);
+  }, [settings.last_backup_at]);
 
   // ---- SMS screen ----
   const loadSms = useCallback(async () => {
@@ -562,6 +604,35 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     return () =>
       window.removeEventListener("tpa:sms-queue-changed", onChanged);
   }, [tab, isManager, loadSms]);
+
+  const cancelSmsRow = async (row: SmsRow) => {
+    if (cancellingSmsId || row.status !== "pending") return;
+    if (
+      !window.confirm(
+        hi
+          ? "यह SMS रद्द कर दिया जाए? फिर यह नहीं जाएगा।"
+          : "Cancel this SMS? It will not be sent."
+      )
+    )
+      return;
+    setCancellingSmsId(row.id);
+    try {
+      const ok = await cancelPendingSms(row.id);
+      toast(
+        ok
+          ? hi
+            ? "SMS रद्द कर दिया गया है।"
+            : "The SMS has been cancelled."
+          : hi
+            ? "यह SMS रद्द नहीं हो सका — संभव है कि यह भेजा जा रहा हो या जा चुका हो।"
+            : "This SMS could not be cancelled — it may already be sending or sent.",
+        { tone: ok ? "success" : "error" }
+      );
+      await loadSms();
+    } finally {
+      setCancellingSmsId(null);
+    }
+  };
 
   const smsSubjectName = (row: SmsRow): string => {
     if (row.student_id)
@@ -714,7 +785,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
             : ""}
         </div>
         {["pending", "sending", "failed"].includes(row.status) && (
-          <div className="mt-2">
+          <div className="mt-2 flex flex-wrap gap-2">
             <Button
               size="sm"
               variant="secondary"
@@ -737,6 +808,23 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                       ? "एक बार दबाकर SMS भेजिए"
                       : "Send SMS with one tap"}
             </Button>
+            {row.status === "pending" && (
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={cancellingSmsId === row.id}
+                onClick={() => cancelSmsRow(row)}
+              >
+                <XCircle size={13} />{" "}
+                {cancellingSmsId === row.id
+                  ? hi
+                    ? "रद्द हो रहा है…"
+                    : "Cancelling…"
+                  : hi
+                    ? "SMS रद्द कीजिए"
+                    : "Cancel SMS"}
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -787,6 +875,134 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     };
   };
 
+  const recordBackupTaken = async () => {
+    const now = new Date().toISOString();
+    const { error } = await sb.from("app_settings").upsert({
+      key: "last_backup_at",
+      value: now,
+      updated_at: now,
+    });
+    if (!error) {
+      setLastBackupAt(now);
+      void refreshCore(true);
+    }
+    return !error;
+  };
+
+  const blobToBase64 = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () =>
+        resolve(String(reader.result || "").split(",")[1] || "");
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+
+  /**
+   * Backup file sajha karna: Android app ka share, phir browser ka
+   * share, na ho to download. Sajha/download shuru hote hi
+   * last_backup_at darj ho jata hai.
+   */
+  const shareFullBackup = async () => {
+    if (!isAdmin || busy) return;
+    setBusy(true);
+    try {
+      const { tablesObj, counts, total } = await fetchAllBackupTables();
+      const filename = `tathagata-backup-${todayISO()}.json`;
+      const blob = new Blob(
+        [
+          JSON.stringify(
+            {
+              exported_at: new Date().toISOString(),
+              version: 2,
+              excluded_tables: BACKUP_EXCLUDED_TABLES,
+              counts,
+              tables: tablesObj,
+            },
+            null,
+            2
+          ),
+        ],
+        { type: "application/json" }
+      );
+      let shared = false;
+      const bridge = (
+        window as unknown as {
+          AndroidSms?: {
+            shareFile?: (
+              base64: string,
+              filename: string,
+              mime: string
+            ) => boolean;
+          };
+        }
+      ).AndroidSms;
+      if (bridge?.shareFile) {
+        try {
+          shared = bridge.shareFile(
+            await blobToBase64(blob),
+            filename,
+            "application/json"
+          );
+        } catch {
+          shared = false;
+        }
+      }
+      if (!shared && navigator.share) {
+        const file = new File([blob], filename, {
+          type: "application/json",
+        });
+        const nav = navigator as Navigator & {
+          canShare?: (data: { files: File[] }) => boolean;
+        };
+        if (!nav.canShare || nav.canShare({ files: [file] })) {
+          try {
+            await navigator.share({
+              files: [file],
+              title: hi ? "अकादमी बैकअप" : "Academy Backup",
+            });
+            shared = true;
+          } catch (err) {
+            if ((err as Error)?.name === "AbortError") {
+              toast(
+                hi
+                  ? "साझा करना रद्द कर दिया गया है — बैकअप की तारीख़ दर्ज नहीं हुई।"
+                  : "Sharing was cancelled — the backup date was not recorded."
+              );
+              return;
+            }
+            shared = false;
+          }
+        }
+      }
+      if (!shared) {
+        downloadBlob(filename, blob);
+      }
+      await recordBackupTaken();
+      toast(
+        shared
+          ? hi
+            ? `प्रति साझा करने के लिए दे दी गई है — ${BACKUP_TABLES.length} तालिकाएँ, कुल ${total} रिकॉर्ड।`
+            : `Backup handed over for sharing — ${BACKUP_TABLES.length} tables, ${total} records in total.`
+          : hi
+            ? `साझा नहीं हो सका, इसलिए प्रति डाउनलोड कर दी गई है — ${BACKUP_TABLES.length} तालिकाएँ, कुल ${total} रिकॉर्ड।`
+            : `Sharing was not available, so the backup has been downloaded — ${BACKUP_TABLES.length} tables, ${total} records in total.`,
+        { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "प्रति नहीं बन सकी। कृपया फिर प्रयास कीजिए।"
+            : "The backup could not be made. Please try again.",
+        { tone: "error" }
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const exportFullJsonBackup = async () => {
     if (!isAdmin) return;
     setBusy(true);
@@ -807,6 +1023,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         ),
         "application/json"
       );
+      await recordBackupTaken();
       toast(
         hi
           ? `पूरी प्रति डाउनलोड हो गई है — ${BACKUP_TABLES.length} तालिकाएँ, कुल ${total} रिकॉर्ड। SMS सूची और अभिभावक लिंक इसमें नहीं हैं।`
@@ -878,6 +1095,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         ),
       ]);
       downloadBlob(`tathagata-backup-${todayISO()}.xlsx`, blob);
+      await recordBackupTaken();
       toast(
         hi
           ? `Excel प्रति डाउनलोड हो गई है — ${BACKUP_TABLES.length} तालिकाएँ, कुल ${total} रिकॉर्ड। पहली शीट में तारीख़ और गिनती है।`
@@ -1129,6 +1347,50 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     }
   };
 
+  const isPendingProfile = (p: Profile): boolean =>
+    !p.active && !p.approved && !p.rejected;
+  const pendingProfiles = profiles.filter(isPendingProfile);
+
+  const linkedTeacherOf = (p: Profile) =>
+    teachers.find(
+      (tc) =>
+        tc.profile_id === p.id ||
+        (!!p.email &&
+          (tc.email || "").toLowerCase() === p.email.toLowerCase())
+    );
+  const linkedStaffOf = (p: Profile) =>
+    staff.find(
+      (st) =>
+        st.profile_id === p.id ||
+        (!!p.email &&
+          (st.email || "").toLowerCase() === p.email.toLowerCase())
+    );
+  const linkedStudentNamesOf = (p: Profile): string[] => {
+    const direct = linkedStudents.filter(
+      (st) =>
+        st.profile_id === p.id ||
+        (!!p.email &&
+          (st.portal_email || "").toLowerCase() === p.email.toLowerCase())
+    );
+    const familyIds = new Set(
+      direct.map((st) => st.family_id).filter(Boolean) as string[]
+    );
+    const all = linkedStudents.filter(
+      (st) =>
+        direct.some((d) => d.id === st.id) ||
+        (!!st.family_id && familyIds.has(st.family_id))
+    );
+    return Array.from(new Set(all.map((st) => st.name)));
+  };
+
+  /**
+   * Bhoomika/sthiti badalna, jude record ke saath:
+   * - shikshak/staff bhoomika chhodne ya khaata band karne par
+   *   juda shikshak/staff record nishkriya ho jata hai;
+   * - shikshak/staff bhoomika me aane/chalu hone par sakriya;
+   * - vidyarthi bhoomika me batch/adhikar tick saaf ho jate hain.
+   * Badlaav se pehle chetaavni me ye sab saaf likha aata hai.
+   */
   const updateUserRole = async (p: Profile, role: Role, active: boolean) => {
     if (p.id === profile?.id)
       return toast(
@@ -1137,17 +1399,170 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
           : "You cannot change your own role here.",
         { tone: "error" }
       );
+    const teacherRec = linkedTeacherOf(p);
+    const staffRec = linkedStaffOf(p);
+    const studentNames = linkedStudentNamesOf(p);
+    const warnings: string[] = [];
+    if (role !== p.role) {
+      warnings.push(
+        hi
+          ? `भूमिका ${roleLabel(p.role)} से ${roleLabel(role)} हो जाएगी।`
+          : `Role will change from ${roleLabel(p.role)} to ${roleLabel(role)}.`
+      );
+    }
+    if (active !== p.active) {
+      warnings.push(
+        active
+          ? hi
+            ? "लॉगिन चालू हो जाएगा।"
+            : "Login will be enabled."
+          : hi
+            ? "लॉगिन बंद हो जाएगा।"
+            : "Login will be disabled."
+      );
+    }
+    if (teacherRec && (role !== "teacher" || !active) && teacherRec.active) {
+      warnings.push(
+        hi
+          ? `जुड़ा शिक्षक रिकॉर्ड (${teacherRec.name}) निष्क्रिय कर दिया जाएगा।`
+          : `The linked teacher record (${teacherRec.name}) will be made inactive.`
+      );
+    }
+    if (staffRec && (role !== "staff" || !active) && staffRec.active) {
+      warnings.push(
+        hi
+          ? `जुड़ा स्टाफ रिकॉर्ड (${staffRec.name}) निष्क्रिय कर दिया जाएगा।`
+          : `The linked staff record (${staffRec.name}) will be made inactive.`
+      );
+    }
+    if (teacherRec && role === "teacher" && active && !teacherRec.active) {
+      warnings.push(
+        hi
+          ? `जुड़ा शिक्षक रिकॉर्ड (${teacherRec.name}) फिर सक्रिय कर दिया जाएगा।`
+          : `The linked teacher record (${teacherRec.name}) will be made active again.`
+      );
+    }
+    if (staffRec && role === "staff" && active && !staffRec.active) {
+      warnings.push(
+        hi
+          ? `जुड़ा स्टाफ रिकॉर्ड (${staffRec.name}) फिर सक्रिय कर दिया जाएगा।`
+          : `The linked staff record (${staffRec.name}) will be made active again.`
+      );
+    }
+    if (role === "teacher" && !teacherRec) {
+      warnings.push(
+        hi
+          ? "इस खाते से कोई शिक्षक रिकॉर्ड जुड़ा नहीं है — पहले शिक्षक जोड़कर ईमेल मिलाइए, तभी उपस्थिति/वेतन जुड़ेगा।"
+          : "No teacher record is linked to this account — add the teacher and match the email first, so attendance/salary connect."
+      );
+    }
+    if (role === "staff" && !staffRec) {
+      warnings.push(
+        hi
+          ? "इस खाते से कोई स्टाफ रिकॉर्ड जुड़ा नहीं है — पहले स्टाफ जोड़कर ईमेल मिलाइए, तभी उपस्थिति/वेतन जुड़ेगा।"
+          : "No staff record is linked to this account — add the staff member and match the email first, so attendance/salary connect."
+      );
+    }
+    if (role === "student") {
+      warnings.push(
+        studentNames.length > 0
+          ? hi
+            ? `पोर्टल में ये विद्यार्थी दिखेंगे: ${studentNames.join(", ")}। बैच और अधिकार के टिक हटा दिए जाएँगे।`
+            : `The portal will show: ${studentNames.join(", ")}. Batch and rights ticks will be removed.`
+          : hi
+            ? "इस ईमेल से कोई विद्यार्थी जुड़ा नहीं है — पोर्टल खाली दिखेगा। विद्यार्थी के रिकॉर्ड में पोर्टल ईमेल यही रखिए। बैच और अधिकार के टिक हटा दिए जाएँगे।"
+            : "No student is linked to this email — the portal will be empty. Set this as the portal email in the student record. Batch and rights ticks will be removed."
+      );
+    }
+    if (p.role === "student" && role !== "student" && studentNames.length > 0) {
+      warnings.push(
+        hi
+          ? `विद्यार्थी जुड़ाव (${studentNames.join(", ")}) वैसा ही रहेगा; भूमिका बदलने से वह नहीं हटेगा।`
+          : `The student link (${studentNames.join(", ")}) will stay; changing the role does not remove it.`
+      );
+    }
+    if (
+      !window.confirm(
+        (hi
+          ? `${p.name} की भूमिका/स्थिति बदल दी जाए?`
+          : `Change role/status of ${p.name}?`) +
+          (warnings.length ? `\n\n${warnings.join("\n")}` : "")
+      )
+    )
+      return;
+    const patch: Record<string, unknown> = { role, active };
+    if (active) {
+      patch.approved = true;
+      patch.rejected = false;
+    }
+    const { data, error } = await sb
+      .from("profiles")
+      .update(patch)
+      .eq("id", p.id)
+      .select("id");
+    if (error) return toast(error.message, { tone: "error" });
+    if (!data || data.length === 0)
+      return toast(
+        hi ? "बदलाव नहीं हुआ। कृपया फिर प्रयास कीजिए।" : "Nothing was changed. Please try again.",
+        { tone: "error" }
+      );
+    // Jude shikshak/staff record ki sakriyata bhoomika ke saath.
+    const syncErrors: string[] = [];
+    if (teacherRec) {
+      const shouldBeActive = role === "teacher" && active;
+      if (teacherRec.active !== shouldBeActive) {
+        const { error: syncError } = await sb
+          .from("teachers")
+          .update({ active: shouldBeActive })
+          .eq("id", teacherRec.id);
+        if (syncError) syncErrors.push(syncError.message);
+      }
+    }
+    if (staffRec) {
+      const shouldBeActive = role === "staff" && active;
+      if (staffRec.active !== shouldBeActive) {
+        const { error: syncError } = await sb
+          .from("staff")
+          .update({ active: shouldBeActive })
+          .eq("id", staffRec.id);
+        if (syncError) syncErrors.push(syncError.message);
+      }
+    }
+    if (role === "student") {
+      const [bRes, rRes] = await Promise.all([
+        sb.from("profile_batches").delete().eq("profile_id", p.id),
+        sb.from("profile_rights").delete().eq("profile_id", p.id),
+      ]);
+      if (bRes.error) syncErrors.push(bRes.error.message);
+      if (rRes.error) syncErrors.push(rRes.error.message);
+    }
+    toast(
+      syncErrors.length > 0
+        ? hi
+          ? `${p.name} की भूमिका बदल दी गई है, पर जुड़ा रिकॉर्ड नहीं बदल सका: ${syncErrors[0]}`
+          : `Role updated for ${p.name}, but the linked record could not be updated: ${syncErrors[0]}`
+        : hi
+          ? `${p.name} की जानकारी बदल दी गई है।`
+          : `Updated ${p.name}.`,
+      { tone: syncErrors.length > 0 ? "error" : "success" }
+    );
+    await refreshCore(true);
+    await loadAdminData();
+  };
+
+  const rejectProfile = async (p: Profile) => {
+    if (p.id === profile?.id) return;
     if (
       !window.confirm(
         hi
-          ? `${p.name} की भूमिका/स्थिति बदल दी जाए?`
-          : `Change role/status of ${p.name}?`
+          ? `${p.name} (${p.email || ""}) का खाता अस्वीकार कर दिया जाए? यह लॉगिन नहीं कर पाएगा।`
+          : `Reject the account of ${p.name} (${p.email || ""})? It will not be able to log in.`
       )
     )
       return;
     const { data, error } = await sb
       .from("profiles")
-      .update({ role, active })
+      .update({ rejected: true, approved: false, active: false })
       .eq("id", p.id)
       .select("id");
     if (error) return toast(error.message, { tone: "error" });
@@ -1157,10 +1572,59 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         { tone: "error" }
       );
     toast(
-      hi ? `${p.name} की जानकारी बदल दी गई है।` : `Updated ${p.name}.`,
-      { tone: "success" }
+      hi ? `${p.name} का खाता अस्वीकार कर दिया गया है।` : `Rejected ${p.name}.`,
+      {
+        tone: "success",
+        undoLabel: hi ? "वापस लीजिए" : "Undo",
+        onUndo: async () => {
+          const { error: undoError } = await sb
+            .from("profiles")
+            .update({ rejected: false })
+            .eq("id", p.id);
+          if (undoError) return toast(undoError.message, { tone: "error" });
+          await loadAdminData();
+        },
+      }
     );
     await loadAdminData();
+  };
+
+  /**
+   * "Jodkar jodiye": sambandhit jodne wala form khulta hai.
+   * Naam/email clipboard par bhi rakh diye jate hain aur
+   * localStorage me, taaki form me chipkana aasan ho.
+   * (Students/Staff form abhi prefill nahi padhte — isliye
+   * toast me naam/email saaf likha aata hai.)
+   */
+  const openAddAndLink = async (p: Profile) => {
+    const target =
+      p.role === "student"
+        ? "#/students/new"
+        : p.role === "staff"
+          ? "#/staff/staff"
+          : "#/staff/teachers";
+    try {
+      localStorage.setItem(
+        "tpa_prefill_person",
+        JSON.stringify({ name: p.name, email: p.email || "", role: p.role })
+      );
+    } catch {
+      // storage band ho to bhi link khulega
+    }
+    try {
+      await navigator.clipboard.writeText(
+        [p.name, p.email].filter(Boolean).join(" · ")
+      );
+    } catch {
+      // clipboard na mile to toast me naam/email hai hi
+    }
+    toast(
+      hi
+        ? `फ़ॉर्म में यही नाम और ईमेल भरिए — नाम: ${p.name}${p.email ? `, ईमेल: ${p.email}` : ""}। रिकॉर्ड बनने के बाद यहाँ आकर भूमिका चालू कीजिए।`
+        : `Fill this name and email in the form — Name: ${p.name}${p.email ? `, Email: ${p.email}` : ""}. After creating the record, come back here and enable the role.`,
+      { tone: "success" }
+    );
+    window.location.hash = target;
   };
 
   const toggleInMap = (
@@ -1294,6 +1758,58 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     }
   };
 
+  const removeLogo = async () => {
+    const previous = {
+      logo_data_url: settings.logo_data_url || "",
+      academy_logo_url: settings.academy_logo_url || "",
+    };
+    if (!previous.logo_data_url && !previous.academy_logo_url) return;
+    if (
+      !window.confirm(
+        hi
+          ? "अकादमी का लोगो हटा दिया जाए? फिर मूल लोगो दिखेगा।"
+          : "Remove the academy logo? The original logo will be shown again."
+      )
+    )
+      return;
+    const { error } = await sb
+      .from("app_settings")
+      .delete()
+      .in("key", ["logo_data_url", "academy_logo_url"]);
+    if (error) {
+      toast(
+        (hi ? "लोगो नहीं हटाया जा सका: " : "Logo could not be removed: ") +
+          error.message,
+        { tone: "error" }
+      );
+      return;
+    }
+    await refreshCore(true);
+    toast(
+      hi ? "लोगो हटा दिया गया है।" : "The logo has been removed.",
+      {
+        tone: "success",
+        undoLabel: hi ? "वापस लीजिए" : "Undo",
+        onUndo: async () => {
+          const rows = Object.entries(previous)
+            .filter(([, value]) => !!value)
+            .map(([key, value]) => ({
+              key,
+              value,
+              updated_at: new Date().toISOString(),
+            }));
+          if (rows.length > 0) {
+            const { error: undoError } = await sb
+              .from("app_settings")
+              .upsert(rows);
+            if (undoError) return toast(undoError.message, { tone: "error" });
+          }
+          await refreshCore(true);
+        },
+      }
+    );
+  };
+
   const roleLabel = (role: Role): string => {
     if (!hi) return role.charAt(0).toUpperCase() + role.slice(1);
     const labels: Record<string, string> = {
@@ -1364,7 +1880,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     );
   };
 
-  // Undo sirf Admin ko, aur sirf tab jab before_data surakshit ho
+  // Undo: Admin sabka, baaki upyogkarta sirf apna kiya badlaav
+  // (canUndoLog), aur sirf tab jab before_data surakshit ho
   // (lib/undo.ts ke niyam). Do baar tap: pehle pushti, phir undo.
   const handleUndo = async (log: ActivityLog) => {
     if (undoingId) return;
@@ -1386,7 +1903,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         prev.map((l) => (l.id === log.id ? { ...l, undone: true } : l))
       );
       setUndoConfirmId(null);
-      invalidateCache("dash:");
+      invalidateCache("dash");
       await refreshCore(true);
       toast(
         hi
@@ -1422,7 +1939,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         prev.map((l) => (l.id === log.id ? { ...l, undone: false } : l))
       );
       setRedoConfirmId(null);
-      invalidateCache("dash:");
+      invalidateCache("dash");
       await refreshCore(true);
       toast(
         hi
@@ -1441,32 +1958,54 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     }
   };
 
-  const TRASH_TABLES: Array<[string, string, string]> = [
-    ["students", "विद्यार्थी", "Student"],
-    ["teachers", "शिक्षक", "Teacher"],
-    ["staff", "स्टाफ", "Staff"],
-    ["library_members", "लाइब्रेरी सदस्य", "Library member"],
+  // [table, Hindi naam, English naam, pehchan wala column]
+  const TRASH_TABLES: Array<[string, string, string, string]> = [
+    ["students", "विद्यार्थी", "Student", "name"],
+    ["teachers", "शिक्षक", "Teacher", "name"],
+    ["staff", "स्टाफ", "Staff", "name"],
+    ["library_members", "लाइब्रेरी सदस्य", "Library member", "name"],
+    ["batches", "बैच", "Batch", "name"],
+    ["books", "पुस्तक", "Book", "title"],
+    ["notices", "सूचना", "Notice", "title"],
+    ["enquiries", "पूछताछ", "Enquiry", "name"],
+    ["tests", "परीक्षा", "Test", "title"],
+    ["exam_sheets", "परीक्षा तिथि-पत्रक", "Exam date sheet", "title"],
+    ["timetable", "समय-सारणी", "Timetable slot", "subject"],
+    ["inventory_items", "सामान", "Inventory item", "name"],
+    ["visitors", "आगंतुक", "Visitor", "name"],
+    ["leave_requests", "अवकाश आवेदन", "Leave application", "reason"],
+    ["fees_payments", "फीस रसीद", "Fee receipt", "receipt_no"],
+    ["library_payments", "लाइब्रेरी रसीद", "Library receipt", "receipt_no"],
+    ["student_behaviour_notes", "व्यवहार टिप्पणी", "Behaviour note", "note"],
+    ["families", "परिवार", "Family", "name"],
+    ["sessions", "सत्र", "Session", "name"],
   ];
   const loadTrash = async () => {
     if (!isAdmin) return;
     try {
       const rows: typeof trashRows = [];
-      for (const [table] of TRASH_TABLES) {
-        const { data } = await sb
-          .from(table)
-          .select("id,name,deleted_at")
-          .not("deleted_at", "is", null)
-          .order("deleted_at", { ascending: false })
-          .limit(50);
-        for (const r of (data || []) as Array<Record<string, unknown>>) {
-          rows.push({
-            table,
-            id: String(r.id),
-            name: String(r.name || ""),
-            deleted_at: (r.deleted_at as string) || null,
-          });
-        }
-      }
+      await Promise.all(
+        TRASH_TABLES.map(async ([table, , , labelCol]) => {
+          const { data, error } = await sb
+            .from(table)
+            .select(`id,${labelCol},deleted_at`)
+            .not("deleted_at", "is", null)
+            .order("deleted_at", { ascending: false })
+            .limit(30);
+          if (error) return;
+          for (const r of (data || []) as unknown as Array<Record<string, unknown>>) {
+            rows.push({
+              table,
+              id: String(r.id),
+              name: String(r[labelCol] || r.id),
+              deleted_at: (r.deleted_at as string) || null,
+            });
+          }
+        })
+      );
+      rows.sort((a, b) =>
+        String(b.deleted_at || "").localeCompare(String(a.deleted_at || ""))
+      );
       setTrashRows(rows);
     } finally {
       setTrashLoaded(true);
@@ -1495,11 +2034,25 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         beforeData: { deleted_at: row.deleted_at || null },
       });
       setTrashRows((prev) => prev.filter((r) => r.id !== row.id));
-      invalidateCache("dash:");
+      invalidateCache("dash");
       await refreshCore(true);
       toast(
         hi ? `${row.name} वापस आ गए हैं।` : `${row.name} has been restored.`,
-        { tone: "success" }
+        {
+          tone: "success",
+          undoLabel: hi ? "फिर हटाइए" : "Delete again",
+          onUndo: async () => {
+            const { error: undoError } = await sb
+              .from(row.table)
+              .update({
+                deleted_at: row.deleted_at || new Date().toISOString(),
+              })
+              .eq("id", row.id);
+            if (undoError) return toast(undoError.message, { tone: "error" });
+            setTrashRows((prev) => [row, ...prev]);
+            await refreshCore(true);
+          },
+        }
       );
     } catch (err) {
       toast(
@@ -1554,7 +2107,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 {
                   id: "rights",
                   label: hi ? "उपयोगकर्ता और अधिकार" : "Users & Rights",
-                  count: profiles.length,
+                  count: pendingProfiles.length || profiles.length,
                 },
               ]
             : []),
@@ -1653,9 +2206,41 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               }
             />
             <div className="space-y-4">
+              <div
+                className={`rounded-xl border px-3.5 py-3 text-sm ${
+                  !lastBackupAt ||
+                  Date.now() - new Date(lastBackupAt).getTime() >
+                    30 * 86400000
+                    ? "border-amber-300 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200"
+                    : "border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200"
+                }`}
+              >
+                {!lastBackupAt
+                  ? hi
+                    ? "अभी तक कोई बैकअप दर्ज नहीं है। कृपया आज ही बैकअप लीजिए।"
+                    : "No backup has been recorded yet. Please take one today."
+                  : hi
+                    ? `अंतिम बैकअप: ${formatDate(lastBackupAt.slice(0, 10), lang)} (${Math.max(0, Math.floor((Date.now() - new Date(lastBackupAt).getTime()) / 86400000))} दिन पहले)${Date.now() - new Date(lastBackupAt).getTime() > 30 * 86400000 ? " — 30 दिन से अधिक हो गए हैं, नया बैकअप लीजिए।" : ""}`
+                    : `Last backup: ${formatDate(lastBackupAt.slice(0, 10), lang)} (${Math.max(0, Math.floor((Date.now() - new Date(lastBackupAt).getTime()) / 86400000))} day(s) ago)${Date.now() - new Date(lastBackupAt).getTime() > 30 * 86400000 ? " — over 30 days old, please take a new backup." : ""}`}
+              </div>
               <div className="flex flex-wrap gap-2">
                 <Button
                   disabled={busy}
+                  onClick={shareFullBackup}
+                  className="w-full sm:w-auto"
+                >
+                  <Share2 size={15} />{" "}
+                  {busy
+                    ? hi
+                      ? "प्रति बन रही है…"
+                      : "Preparing backup…"
+                    : hi
+                      ? "प्रति साझा कीजिए"
+                      : "Share Backup"}
+                </Button>
+                <Button
+                  disabled={busy}
+                  variant="secondary"
                   onClick={exportFullJsonBackup}
                   className="w-full sm:w-auto"
                 >
@@ -2130,9 +2715,14 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
           <SectionHeader
             title={hi ? "उपयोगकर्ता और अधिकार" : "Users & Access Control"}
             subtitle={
-              hi
+              (hi
                 ? "भूमिका, लॉगिन चालू/बंद, बैच और अधिकार यहाँ से तय होते हैं। Admin और Principal को सभी बैच अपने आप मिलते हैं — बैच के टिक शिक्षक/स्टाफ के लिए हैं। टिक बदलकर सहेजिए दबाइए।"
-                : "Roles, active login, batches and rights are set here. Admin and Principal get every batch automatically — batch ticks are for teachers/staff. Change the ticks, then press Save."
+                : "Roles, active login, batches and rights are set here. Admin and Principal get every batch automatically — batch ticks are for teachers/staff. Change the ticks, then press Save.") +
+              (pendingProfiles.length > 0
+                ? hi
+                  ? ` ${pendingProfiles.length} खाते प्रतीक्षा में हैं।`
+                  : ` ${pendingProfiles.length} account(s) are pending.`
+                : "")
             }
           />
           {rightsError && (
@@ -2149,21 +2739,71 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
             </div>
           )}
           <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
-            {profiles.map((p) => (
+            {profiles.map((p) => {
+              const pending = isPendingProfile(p);
+              const linkedNames = linkedStudentNamesOf(p);
+              const teacherRec = linkedTeacherOf(p);
+              const staffRec = linkedStaffOf(p);
+              const needsRecord =
+                (p.role === "teacher" && !teacherRec) ||
+                (p.role === "staff" && !staffRec) ||
+                (p.role === "student" && linkedNames.length === 0);
+              return (
               <div key={p.id} className="py-3.5 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div>
                     <div className="text-sm font-medium text-slate-900 dark:text-white">
                       {p.name}
-                      {!p.active && (
+                      {pending ? (
+                        <span className="ml-2">
+                          <StatusText tone="warning">
+                            {hi ? "प्रतीक्षा में है" : "Pending"}
+                          </StatusText>
+                        </span>
+                      ) : p.rejected ? (
+                        <span className="ml-2">
+                          <StatusText tone="danger">
+                            {hi ? "अस्वीकार किया गया" : "Rejected"}
+                          </StatusText>
+                        </span>
+                      ) : !p.active ? (
                         <span className="ml-2">
                           <StatusText tone="danger">
                             {hi ? "बंद है" : "Disabled"}
                           </StatusText>
                         </span>
+                      ) : (
+                        <span className="ml-2">
+                          <StatusText tone="success">
+                            {hi ? "चालू है" : "Active"}
+                          </StatusText>
+                        </span>
                       )}
                     </div>
                     <div className="text-xs text-slate-500">{p.email || p.id}</div>
+                    {(teacherRec || staffRec || linkedNames.length > 0) && (
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {[
+                          teacherRec
+                            ? hi
+                              ? `शिक्षक रिकॉर्ड: ${teacherRec.name}${teacherRec.active ? "" : " (निष्क्रिय)"}`
+                              : `Teacher record: ${teacherRec.name}${teacherRec.active ? "" : " (inactive)"}`
+                            : "",
+                          staffRec
+                            ? hi
+                              ? `स्टाफ रिकॉर्ड: ${staffRec.name}${staffRec.active ? "" : " (निष्क्रिय)"}`
+                              : `Staff record: ${staffRec.name}${staffRec.active ? "" : " (inactive)"}`
+                            : "",
+                          linkedNames.length > 0
+                            ? hi
+                              ? `जुड़े विद्यार्थी: ${linkedNames.join(", ")}`
+                              : `Linked students: ${linkedNames.join(", ")}`
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <Select
@@ -2195,9 +2835,41 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                           ? "चालू कीजिए"
                           : "Enable"}
                     </Button>
+                    {(pending || needsRecord) && p.id !== profile?.id && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => openAddAndLink(p)}
+                      >
+                        <UserPlus size={13} />{" "}
+                        {hi ? "जोड़कर जोड़िए" : "Add & Link"}
+                      </Button>
+                    )}
+                    {pending && p.id !== profile?.id && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => rejectProfile(p)}
+                      >
+                        <XCircle size={13} />{" "}
+                        {hi ? "अस्वीकार कीजिए" : "Reject"}
+                      </Button>
+                    )}
                   </div>
                 </div>
 
+                {p.role === "student" ? (
+                  <div className="rounded-xl bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47] px-3.5 py-3 text-sm text-slate-700 dark:text-slate-200">
+                    {linkedNames.length > 0
+                      ? hi
+                        ? `पोर्टल में दिखने वाले विद्यार्थी: ${linkedNames.join(", ")}। विद्यार्थी भूमिका में बैच और अधिकार के टिक नहीं होते।`
+                        : `Students shown in the portal: ${linkedNames.join(", ")}. The student role has no batch or rights ticks.`
+                      : hi
+                        ? "इस ईमेल से कोई विद्यार्थी जुड़ा नहीं है — पोर्टल खाली दिखेगा। विद्यार्थी के रिकॉर्ड में पोर्टल ईमेल यही रखिए। विद्यार्थी भूमिका में बैच और अधिकार के टिक नहीं होते।"
+                        : "No student is linked to this email — the portal will be empty. Set this as the portal email in the student record. The student role has no batch or rights ticks."}
+                  </div>
+                ) : (
+                <>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
                     <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
@@ -2293,8 +2965,11 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                     </span>
                   )}
                 </div>
+                </>
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </Card>
       )}
@@ -2330,7 +3005,22 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 }}
               />
             </label>
+            {(settings.logo_data_url || settings.academy_logo_url) && (
+              <Button size="sm" variant="danger" onClick={removeLogo}>
+                <Trash2 size={13} />{" "}
+                {hi ? "लोगो हटाइए" : "Remove Logo"}
+              </Button>
+            )}
           </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {settings.logo_data_url || settings.academy_logo_url
+              ? hi
+                ? "लोगो हटाने पर मूल लोगो फिर दिखने लगेगा।"
+                : "Removing the logo brings back the original logo."
+              : hi
+                ? "अभी मूल लोगो चल रहा है।"
+                : "The original logo is in use."}
+          </p>
         </Card>
       )}
 
@@ -2340,8 +3030,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
             title={hi ? "गतिविधि विवरण" : "Activity Audit Log"}
             subtitle={
               hi
-                ? "किसने, कब, क्या बदला। जहाँ पहले की जानकारी सहेजी गई है, वहाँ एडमिन उस बदलाव को वापस ले सकता है और वापस लिए बदलाव को फिर से लगा सकता है।"
-                : "Who changed what, and when. Where the earlier data was saved, the Admin can undo that change and redo an undone change."
+                ? "किसने, कब, क्या बदला। जहाँ पहले की जानकारी सहेजी गई है, वहाँ एडमिन सबका बदलाव और बाकी उपयोगकर्ता अपना किया बदलाव वापस ले सकते हैं; वापस लिया बदलाव फिर से भी लगाया जा सकता है।"
+                : "Who changed what, and when. Where the earlier data was saved, the Admin can undo anyone's change and other users can undo their own; an undone change can be applied again."
             }
             action={
               <Button size="sm" variant="secondary" onClick={exportLogsCSV}>
@@ -2385,6 +3075,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
           </div>
           <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
             {filteredLogs.map((l) => {
+              const mineOrAdmin = canUndoLog(l, profile?.id, isAdmin);
               const check = checkUndo(l);
               const canUndo = check.ok || checkUndoCreate(l);
               const redoCheck = checkRedo(l);
@@ -2408,7 +3099,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                       )}
                       {l.table_name ? ` · ${l.table_name}` : ""}
                     </div>
-                    {isAdmin && !canUndo && !l.undone && (
+                    {mineOrAdmin && !canUndo && !l.undone && (
                       <div className="text-[11px] text-slate-400 mt-0.5">
                         {undoBlockLabel(check.reason, hi)}
                       </div>
@@ -2475,7 +3166,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                         </Button>
                       </div>
                     )}
-                    {isAdmin && l.undone && !redoCheck.ok && (
+                    {mineOrAdmin && l.undone && !redoCheck.ok && (
                       <div className="text-[11px] text-slate-400 mt-0.5">
                         {redoBlockLabel(redoCheck.reason, hi)}
                       </div>
@@ -2489,7 +3180,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                     ) : (
                       <StatusText tone="neutral">{l.action}</StatusText>
                     )}
-                    {isAdmin && canUndo && !confirming && (
+                    {mineOrAdmin && canUndo && !confirming && (
                       <Button
                         size="sm"
                         variant="secondary"
@@ -2498,7 +3189,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                         <Undo2 size={13} /> {hi ? "वापस लें" : "Undo"}
                       </Button>
                     )}
-                    {isAdmin && l.undone && redoCheck.ok && !confirmingRedo && (
+                    {mineOrAdmin && l.undone && redoCheck.ok && !confirmingRedo && (
                       <Button
                         size="sm"
                         variant="secondary"

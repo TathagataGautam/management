@@ -56,6 +56,19 @@ export const EmployeeDashboardView: React.FC<{
   const curMonth = monthISO(0);
 
   const [attCounts, setAttCounts] = useState({ present: 0, absent: 0, leave: 0, halfDay: 0 });
+  const [attRows, setAttRows] = useState<Array<{ date: string; status: string }>>([]);
+  const [slots, setSlots] = useState<
+    Array<{
+      id: string;
+      batch_id: string;
+      day_of_week: number;
+      start_time: string;
+      end_time: string;
+      subject: string;
+      teacher_id?: string | null;
+      note?: string | null;
+    }>
+  >([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [leaves, setLeaves] = useState<LeaveRow[]>([]);
   const [upcomingTests, setUpcomingTests] = useState<
@@ -119,14 +132,24 @@ export const EmployeeDashboardView: React.FC<{
       if (record?.id) {
         const tbl = isTeacher ? "teacher_attendance" : "staff_attendance";
         const col = isTeacher ? "teacher_id" : "staff_id";
+        const sevenAgo = new Date();
+        sevenAgo.setDate(sevenAgo.getDate() - 6);
+        const fromDate =
+          `${curMonth}-01` < sevenAgo.toLocaleDateString("en-CA")
+            ? `${curMonth}-01`
+            : sevenAgo.toLocaleDateString("en-CA");
         const { data } = await sb
           .from(tbl)
-          .select("status")
+          .select("date,status")
           .eq(col, record.id)
-          .gte("date", `${curMonth}-01`)
-          .lte("date", `${curMonth}-31`);
+          .gte("date", fromDate)
+          .lte("date", todayISO())
+          .is("deleted_at", null)
+          .order("date", { ascending: true });
         if (active && data) {
-          const rows = data as Array<{ status: string }>;
+          const allRows = data as Array<{ date: string; status: string }>;
+          setAttRows(allRows);
+          const rows = allRows.filter((r) => r.date.slice(0, 7) === curMonth);
           setAttCounts({
             present: rows.filter((r) => r.status === "present").length,
             absent: rows.filter((r) => r.status === "absent").length,
@@ -173,6 +196,44 @@ export const EmployeeDashboardView: React.FC<{
               )
             );
           setSalaryLoaded(true);
+        }
+      }
+
+      {
+        // Samay-saarani: apne batch ki kakshaein; shikshak ki apni
+        // kaksha batch tick na ho tab bhi dikhe.
+        const queries = [];
+        if (myBatchIds.length > 0) {
+          queries.push(
+            sb
+              .from("timetable")
+              .select("id,batch_id,day_of_week,start_time,end_time,subject,teacher_id,note")
+              .in("batch_id", myBatchIds)
+              .is("deleted_at", null)
+              .order("start_time")
+          );
+        }
+        if (isTeacher && record?.id) {
+          queries.push(
+            sb
+              .from("timetable")
+              .select("id,batch_id,day_of_week,start_time,end_time,subject,teacher_id,note")
+              .eq("teacher_id", record.id)
+              .is("deleted_at", null)
+              .order("start_time")
+          );
+        }
+        if (queries.length > 0) {
+          const results = await Promise.all(queries);
+          if (active) {
+            const merged = new Map<string, (typeof slots)[number]>();
+            for (const res of results) {
+              for (const row of (res.data || []) as typeof slots) {
+                merged.set(row.id, row);
+              }
+            }
+            setSlots(Array.from(merged.values()));
+          }
         }
       }
 
@@ -235,6 +296,78 @@ export const EmployeeDashboardView: React.FC<{
   });
   const hasSalaryInfo =
     monthlySalary > 0 || salaryPayments.length > 0 || myAdvances.length > 0;
+
+
+  const hi = lang === "hi";
+  const attTotal =
+    attCounts.present + attCounts.absent + attCounts.leave + attCounts.halfDay;
+  const attPct =
+    attTotal > 0
+      ? Math.round(
+          ((attCounts.present + attCounts.halfDay * 0.5) / attTotal) * 100
+        )
+      : 0;
+  const last7 = useMemo(() => {
+    const byDate = new Map(attRows.map((r) => [r.date, r.status]));
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date();
+      d.setDate(d.getDate() - (6 - i));
+      const iso = d.toLocaleDateString("en-CA");
+      return {
+        iso,
+        status: byDate.get(iso) || null,
+        label: d.toLocaleDateString(hi ? "hi-IN" : "en-IN", {
+          weekday: "narrow",
+        }),
+        day: d.getDate(),
+      };
+    });
+  }, [attRows, hi]);
+  const statusMeta = (status: string | null) =>
+    status === "present"
+      ? {
+          label: tx("Present", "उपस्थित"),
+          cls: "bg-emerald-600 text-white border-emerald-600",
+        }
+      : status === "absent"
+        ? {
+            label: tx("Absent", "अनुपस्थित"),
+            cls: "bg-rose-600 text-white border-rose-600",
+          }
+        : status === "leave"
+          ? {
+              label: tx("Leave", "अवकाश"),
+              cls: "bg-amber-500 text-white border-amber-500",
+            }
+          : status === "half_day"
+            ? {
+                label: tx("Half day", "आधा दिन"),
+                cls: "bg-teal-500 text-white border-teal-500",
+              }
+            : {
+                label: tx("Not marked", "दर्ज नहीं"),
+                cls: "bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-[#1F2F47]",
+              };
+  const todayDow = new Date().getDay();
+  const dayNames = hi
+    ? ["रविवार", "सोमवार", "मंगलवार", "बुधवार", "गुरुवार", "शुक्रवार", "शनिवार"]
+    : ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const fmtSlotTime = (v?: string | null): string => {
+    const m = /^(\d{1,2}):(\d{2})/.exec(v || "");
+    if (!m) return v || "";
+    const h = Number(m[1]);
+    const ap = hi ? (h >= 12 ? "अपराह्न" : "पूर्वाह्न") : h >= 12 ? "PM" : "AM";
+    return `${h % 12 || 12}:${m[2]} ${ap}`;
+  };
+  const sortedSlots = [...slots].sort(
+    (a, b) =>
+      [1, 2, 3, 4, 5, 6, 0].indexOf(a.day_of_week) -
+        [1, 2, 3, 4, 5, 6, 0].indexOf(b.day_of_week) ||
+      String(a.start_time).localeCompare(String(b.start_time))
+  );
+  const todaySlots = sortedSlots.filter((sl) => sl.day_of_week === todayDow);
+  const ringR = 34;
+  const ringC = 2 * Math.PI * ringR;
 
   const roleLabel = isTeacher
     ? tx("Faculty Member", "शिक्षक सदस्य")
@@ -327,6 +460,221 @@ export const EmployeeDashboardView: React.FC<{
           onClick={() => onNavigate({ id: "students" })}
         />
       </div>
+
+
+      {/* Upasthiti gol ghara + pichhle 7 din, aur aaj ki kakshaein */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card>
+          <SectionHeader
+            title={tx("My Attendance", "मेरी उपस्थिति")}
+            subtitle={formatMonthLabel(curMonth, lang)}
+          />
+          <div className="flex items-center gap-5 flex-wrap">
+            <div className="relative w-[92px] h-[92px] shrink-0">
+              <svg viewBox="0 0 92 92" className="w-full h-full -rotate-90">
+                <circle
+                  cx="46"
+                  cy="46"
+                  r={ringR}
+                  fill="none"
+                  strokeWidth="10"
+                  className="stroke-slate-200 dark:stroke-slate-700"
+                />
+                <circle
+                  cx="46"
+                  cy="46"
+                  r={ringR}
+                  fill="none"
+                  stroke="#059669"
+                  strokeWidth="10"
+                  strokeLinecap="round"
+                  strokeDasharray={ringC}
+                  strokeDashoffset={ringC - (ringC * attPct) / 100}
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span className="text-lg font-bold tabular-nums text-slate-900 dark:text-white">
+                  {attTotal > 0 ? `${attPct}%` : "—"}
+                </span>
+                <span className="text-[10px] text-slate-500">
+                  {tx("present", "उपस्थित")}
+                </span>
+              </div>
+            </div>
+            <div className="text-sm space-y-1 tabular-nums">
+              <div>
+                <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-600 mr-2" />
+                {tx("Present", "उपस्थित")}: <b>{attCounts.present}</b>
+              </div>
+              <div>
+                <span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-600 mr-2" />
+                {tx("Absent", "अनुपस्थित")}: <b>{attCounts.absent}</b>
+              </div>
+              <div>
+                <span className="inline-block w-2.5 h-2.5 rounded-full bg-amber-500 mr-2" />
+                {tx("Leave", "अवकाश")}: <b>{attCounts.leave}</b>
+              </div>
+              <div>
+                <span className="inline-block w-2.5 h-2.5 rounded-full bg-teal-500 mr-2" />
+                {tx("Half day", "आधा दिन")}: <b>{attCounts.halfDay}</b>
+              </div>
+            </div>
+          </div>
+          <div className="mt-4">
+            <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2">
+              {tx("Last 7 days", "पिछले 7 दिन")}
+            </div>
+            <div className="flex gap-1.5">
+              {last7.map((d) => {
+                const meta = statusMeta(d.status);
+                return (
+                  <div
+                    key={d.iso}
+                    title={`${formatDate(d.iso, lang)} — ${meta.label}`}
+                    className={`flex-1 rounded-lg border px-1 py-1.5 text-center ${meta.cls}`}
+                  >
+                    <div className="text-[10px] leading-tight">{d.label}</div>
+                    <div className="text-sm font-bold leading-tight tabular-nums">
+                      {d.day}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </Card>
+
+        <Card>
+          <SectionHeader
+            title={tx("Today's Classes", "आज की कक्षाएँ")}
+            subtitle={dayNames[todayDow]}
+          />
+          {todaySlots.length === 0 ? (
+            <EmptyState
+              icon={<Clock size={20} />}
+              title={tx(
+                "No classes for you today.",
+                "आज आपकी कोई कक्षा नहीं है।"
+              )}
+            />
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+              {todaySlots.map((slot) => {
+                const mine = isTeacher && slot.teacher_id === record?.id;
+                return (
+                  <div
+                    key={slot.id}
+                    className={`py-2.5 flex items-center justify-between gap-3 ${
+                      mine
+                        ? "rounded-lg bg-emerald-50 dark:bg-emerald-950/30 px-2.5 -mx-2.5"
+                        : ""
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                        {slot.subject}
+                        {mine && (
+                          <span className="ml-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                            {tx("Your class", "आपकी कक्षा")}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {[
+                          batches.find((b) => b.id === slot.batch_id)?.name,
+                          teachers.find((tc) => tc.id === slot.teacher_id)
+                            ?.name,
+                          slot.note,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    </div>
+                    <span className="text-xs font-medium tabular-nums shrink-0">
+                      {fmtSlotTime(slot.start_time)}
+                      {slot.end_time
+                        ? ` – ${fmtSlotTime(slot.end_time)}`
+                        : ""}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {/* Poori samay-saarani */}
+      <Card>
+        <SectionHeader
+          title={tx("Full Timetable", "पूरी समय-सारणी")}
+          subtitle={tx(
+            "Classes of your assigned batches for the whole week",
+            "पूरे सप्ताह आपके बैचों की कक्षाएँ"
+          )}
+        />
+        {sortedSlots.length === 0 ? (
+          <EmptyState
+            icon={<Clock size={20} />}
+            title={tx(
+              "No timetable has been added for your batches yet.",
+              "आपके बैचों की समय-सारणी अभी नहीं जोड़ी गई है।"
+            )}
+          />
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {[1, 2, 3, 4, 5, 6, 0]
+              .filter((dow) => sortedSlots.some((sl) => sl.day_of_week === dow))
+              .map((dow) => (
+                <div
+                  key={dow}
+                  className={`rounded-xl border p-3 ${
+                    dow === todayDow
+                      ? "border-emerald-300 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/20"
+                      : "border-slate-200 dark:border-[#1F2F47]"
+                  }`}
+                >
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                    {dayNames[dow]}
+                    {dow === todayDow
+                      ? ` · ${tx("Today", "आज")}`
+                      : ""}
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                    {sortedSlots
+                      .filter((sl) => sl.day_of_week === dow)
+                      .map((slot) => {
+                        const mine =
+                          isTeacher && slot.teacher_id === record?.id;
+                        return (
+                          <div
+                            key={slot.id}
+                            className="py-1.5 flex items-center justify-between gap-2 text-sm"
+                          >
+                            <span className="min-w-0 truncate">
+                              <span className="font-medium">{slot.subject}</span>
+                              <span className="text-xs text-slate-500">
+                                {" "}
+                                ·{" "}
+                                {batches.find((b) => b.id === slot.batch_id)
+                                  ?.name || ""}
+                                {mine
+                                  ? ` · ${tx("Your class", "आपकी कक्षा")}`
+                                  : ""}
+                              </span>
+                            </span>
+                            <span className="text-xs tabular-nums shrink-0">
+                              {fmtSlotTime(slot.start_time)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              ))}
+          </div>
+        )}
+      </Card>
 
       {/* मेरा वेतन — इस महीने का वेतन, मिला/बाकी, अग्रिम कटौती, पिछले महीने */}
       <Card>
