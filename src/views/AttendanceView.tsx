@@ -1025,9 +1025,9 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                                 return (
                                   <div
                                     key={s.id}
-                                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                                    className="py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5"
                                   >
-                                    <div className="min-w-0">
+                                    <div className="min-w-0 flex-1 basis-32">
                                       <div className="flex items-center gap-2">
                                         <span className="text-sm font-medium text-slate-900 dark:text-white truncate">
                                           {s.name}
@@ -1078,7 +1078,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                                                 });
                                               }}
                                               className={cn(
-                                                "min-w-[48px] min-h-[44px] rounded-lg border text-sm font-bold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
+                                                "w-11 h-11 sm:w-12 shrink-0 inline-flex items-center justify-center rounded-lg border text-sm font-bold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
                                                 active
                                                   ? activeStyle
                                                   : "bg-white dark:bg-[#0D1626] border-slate-200 dark:border-[#243651] text-slate-600 dark:text-slate-300"
@@ -1091,7 +1091,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                                       )}
                                     </div>
                                     {st === "leave" && (
-                                      <div className="sm:w-48">
+                                      <div className="w-full sm:w-48 shrink-0">
                                         <Input
                                           disabled={attendanceReadOnly}
                                           placeholder={
@@ -1231,7 +1231,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                 const st: StaffStatus = tMarks[tr.id] || "present";
                 return (
                   <div key={tr.id} className="py-2.5 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
                         {tr.name}
                       </div>
@@ -1260,7 +1260,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                             disabled={attendanceReadOnly}
                             onClick={() => setTMarks((m) => ({ ...m, [tr.id]: opt }))}
                             className={cn(
-                              "min-w-[44px] min-h-[42px] rounded-lg border text-xs font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
+                              "w-10 h-11 sm:w-11 shrink-0 inline-flex items-center justify-center rounded-lg border text-xs font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
                               active
                                 ? cls
                                 : "bg-white dark:bg-[#0D1626] border-slate-200 dark:border-[#243651] text-slate-600 dark:text-slate-300"
@@ -1299,7 +1299,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                 const st: StaffStatus = sMarks[stf.id] || "present";
                 return (
                   <div key={stf.id} className="py-2.5 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
                         {stf.name}
                       </div>
@@ -1331,7 +1331,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
                             disabled={attendanceReadOnly}
                             onClick={() => setSMarks((m) => ({ ...m, [stf.id]: opt }))}
                             className={cn(
-                              "min-w-[44px] min-h-[42px] rounded-lg border text-xs font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
+                              "w-10 h-11 sm:w-11 shrink-0 inline-flex items-center justify-center rounded-lg border text-xs font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
                               active
                                 ? cls
                                 : "bg-white dark:bg-[#0D1626] border-slate-200 dark:border-[#243651] text-slate-600 dark:text-slate-300"

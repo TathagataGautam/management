@@ -44,7 +44,7 @@ const MarkButtons: React.FC<{
         disabled={disabled}
         onClick={() => onChange(opt)}
         className={cn(
-          "min-w-[44px] min-h-[42px] rounded-lg border text-xs font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
+          "w-11 h-11 shrink-0 inline-flex items-center justify-center rounded-lg border text-xs font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
           value === opt
             ? opt === "present"
               ? "bg-emerald-700 text-white border-emerald-700"
@@ -230,7 +230,7 @@ export const LibraryAttendancePanel: React.FC<{ date: string }> = ({ date }) => 
         <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
           {members.map((m) => (
             <div key={m.id} className="py-2.5 flex items-center justify-between gap-3">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
                   {m.name}
                 </div>

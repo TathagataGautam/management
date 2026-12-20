@@ -2190,10 +2190,11 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 {filteredStudents.map((s) => {
                   const batch = batchMap.get(s.batch_id || "");
                   const fee = Number(s.fee_amount ?? batch?.monthly_fee ?? batch?.fee_amount ?? 0);
+                  const due = studentDue(s);
                   return (
                     <div key={s.id} className="py-3.5 first:pt-0 last:pb-0 space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
                           <EditableAvatar
                             name={s.name}
                             photoUrl={s.photo_url}
@@ -2240,25 +2241,23 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                                   ? "निष्क्रिय"
                                   : "Inactive"}
                           </StatusText>
-                          {studentDue(s) > 0 && (
-                            <div className="mt-0.5">
-                              <span className="inline-block text-[11px] font-semibold px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 tabular-nums">
-                                {hi
-                                  ? `बकाया ${formatINR(studentDue(s))}`
-                                  : `Due ${formatINR(studentDue(s))}`}
-                              </span>
-                            </div>
-                          )}
                         </div>
                       </div>
-                      <div className="flex justify-end">
+                      <div className="grid grid-cols-2 gap-2">
+                        {due > 0 && (
+                          <div className="flex items-center justify-center min-h-[40px] px-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 text-xs font-semibold tabular-nums text-center">
+                            {hi
+                              ? `बकाया ${formatINR(due)}`
+                              : `Due ${formatINR(due)}`}
+                          </div>
+                        )}
                         <button
                           type="button"
                           aria-expanded={openStudentId === s.id}
                           onClick={() =>
                             setOpenStudentId(openStudentId === s.id ? null : s.id)
                           }
-                          className="shrink-0 inline-flex items-center gap-1 min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                          className={`inline-flex items-center justify-center gap-1 min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer ${due > 0 ? "" : "col-span-2"}`}
                         >
                           {hi ? "कार्रवाई" : "Actions"}
                           <ChevronDown
