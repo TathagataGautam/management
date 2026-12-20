@@ -1615,7 +1615,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                   return match && (listFilter === "all" || (listFilter === "active" ? tr.active : !tr.active));
                 })
                 .map((tr) => (
-                <div key={tr.id} className="py-3 flex items-center justify-between gap-3">
+                <div key={tr.id} className="py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <EditableAvatar
                       name={tr.name}
@@ -1628,16 +1628,16 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                       onSaved={() => refreshCore(true)}
                     />
                     <div className="min-w-0">
-                      <button type="button" onClick={() => void openProfile("teacher", tr)} className="text-sm font-medium text-slate-900 dark:text-white text-left cursor-pointer hover:underline">
+                      <button type="button" onClick={() => void openProfile("teacher", tr)} className="text-sm font-medium text-slate-900 dark:text-white text-left cursor-pointer hover:underline break-words">
                         {tr.name}
                       </button>
-                      <div className="text-xs text-slate-500">
+                      <div className="text-xs text-slate-500 break-words [overflow-wrap:anywhere]">
                         {[tr.qualification, tr.mobile, tr.email].filter(Boolean).join(" · ") ||
                           (hi ? "शिक्षक" : "Faculty")}
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap [&>button]:shrink-0">
                     <StatusText tone={tr.active ? "success" : "danger"}>
                       {tr.active ? (hi ? "सक्रिय" : "Active") : hi ? "निष्क्रिय" : "Inactive"}
                     </StatusText>
@@ -1753,7 +1753,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                   return match && (listFilter === "all" || (listFilter === "active" ? st.active : !st.active));
                 })
                 .map((st) => (
-                <div key={st.id} className="py-3 flex items-center justify-between gap-3">
+                <div key={st.id} className="py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <EditableAvatar
                       name={st.name}
@@ -1766,16 +1766,16 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                       onSaved={() => refreshCore(true)}
                     />
                     <div className="min-w-0">
-                      <button type="button" onClick={() => void openProfile("staff", st)} className="text-sm font-medium text-slate-900 dark:text-white text-left cursor-pointer hover:underline">
+                      <button type="button" onClick={() => void openProfile("staff", st)} className="text-sm font-medium text-slate-900 dark:text-white text-left cursor-pointer hover:underline break-words">
                         {st.name}
                       </button>
-                      <div className="text-xs text-slate-500">
+                      <div className="text-xs text-slate-500 break-words [overflow-wrap:anywhere]">
                         {[st.post, st.mobile, st.email].filter(Boolean).join(" · ") ||
                           (hi ? "स्टाफ" : "Staff")}
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap [&>button]:shrink-0">
                     <StatusText tone={st.active ? "success" : "danger"}>
                       {st.active ? (hi ? "सक्रिय" : "Active") : hi ? "निष्क्रिय" : "Inactive"}
                     </StatusText>
