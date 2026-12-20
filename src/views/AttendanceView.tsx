@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Save, CheckCheck, Search, CalendarCheck, ChevronDown, Send } from "lucide-react";
+import { Save, CheckCheck, Search, CalendarCheck, ChevronDown, Send, Lock, ShieldCheck } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
@@ -522,9 +522,28 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
         })}
       </div>
 
-      {attendanceReadOnly && tab !== "reports" && (
-        <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 px-3.5 py-3 text-sm text-amber-900 dark:text-amber-200">
-          {pastReadOnlyMessage}
+      {isPastDate && tab !== "reports" && (
+        <div
+          role="status"
+          className={cn(
+            "rounded-xl border px-3.5 py-3 text-sm font-medium flex items-start gap-2.5",
+            attendanceReadOnly
+              ? "border-amber-300 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/20 text-amber-900 dark:text-amber-200"
+              : "border-emerald-300 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-200"
+          )}
+        >
+          {attendanceReadOnly ? (
+            <Lock size={18} className="shrink-0 mt-0.5" />
+          ) : (
+            <ShieldCheck size={18} className="shrink-0 mt-0.5" />
+          )}
+          <span>
+            {attendanceReadOnly
+              ? pastReadOnlyMessage
+              : hi
+                ? "यह पिछली तारीख़ है। पिछली तारीख़ की उपस्थिति केवल Admin बदल सकता है — आप Admin हैं, इसलिए आप बदल सकते हैं। Principal और teacher केवल आज की उपस्थिति बदल सकते हैं।"
+                : "This is a past date. Only the Admin can change past attendance — you are the Admin, so you can change it. Principal and teachers can change only today's attendance."}
+          </span>
         </div>
       )}
 

@@ -187,3 +187,7 @@ Baki: phone par asal camera/gallery se live janch.
 - Site par pichhli tarikh chunte hi gair-Admin ko suchna dikhti hai aur P/A/L, sab-upasthit, avkash karan, save button band ho jate hain (AttendanceView + LibraryAttendancePanel). Margdarshika me bhi line jodi.
 - Database-star rok: schema_past_attendance_admin.sql (schema.sql Section 51) — insert/update policy me is_super_admin ya date = aaj (Asia/Kolkata); delete pehle se sirf Admin. Backup restore Admin karta hai, isliye purani upasthiti restore hogi.
 Baki: Supabase me schema_past_attendance_admin.sql chalana; phone par Principal/teacher login se pichhli tarikh live janch.
+
+## Pichhli attendance Admin-only suchna (20 Dec 2026)
+- Pichhli tarikh chunte hi Attendance screen par saaf suchna: Admin ko "aap Admin hain, aap badal sakte hain", Principal/teacher ko tala (lock) suchna aur P/A/L/save band. Chaaro upasthiti (vidyarthi/shikshak/staff/library) par lagu.
+- Database rok ke liye schema_past_attendance_admin.sql Supabase me chalana baki hai.
