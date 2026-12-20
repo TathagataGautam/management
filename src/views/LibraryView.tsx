@@ -1971,14 +1971,13 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                           type="button"
                           aria-expanded={openMemberId === m.id}
                           onClick={() => setOpenMemberId(openMemberId === m.id ? null : m.id)}
-                          className="shrink-0 inline-flex items-center gap-1 min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                          className="shrink-0 inline-flex lg:hidden items-center gap-1 min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                         >
                           {hi ? "कार्रवाई" : "Actions"}
                           <ChevronDown size={14} className={openMemberId === m.id ? "rotate-180 transition-transform" : "transition-transform"} />
                         </button>
                         </div>
-                        {openMemberId === m.id && (
-                        <div className="flex items-center gap-2 flex-wrap [&>button]:shrink-0">
+                        <div className={(openMemberId === m.id ? "flex" : "hidden") + " lg:flex items-center gap-2 flex-wrap [&>button]:shrink-0"}>
                           {isManager && (
                             <Button
                               size="sm"
@@ -2036,7 +2035,6 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                             </Button>
                           )}
                         </div>
-                        )}
                       </div>
                     );
                   })}
