@@ -167,7 +167,7 @@ export const JoiningLetterSheet: React.FC<{
           <img
             src={logoSrc}
             alt=""
-            className="w-14 h-14 rounded-full object-cover border-2 border-[#c8a23a]"
+            className="w-14 h-14 rounded-full object-cover border-2 border-[#c8a23a] shrink-0"
           />
           <div>
             <div className="text-xl font-extrabold text-[#14532d] leading-tight">

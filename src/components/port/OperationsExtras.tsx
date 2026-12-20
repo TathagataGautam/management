@@ -335,7 +335,7 @@ export const DashboardLinkPanel: React.FC = () => {
             <img
               src={created.qr}
               alt={tx("Dashboard link QR code", "डैशबोर्ड लिंक का QR कोड")}
-              className="w-32 h-32 rounded-lg border border-slate-200 bg-white p-1.5 shrink-0"
+              className="w-32 h-32 aspect-square object-contain rounded-lg border border-slate-200 bg-white p-1.5 shrink-0"
             />
             <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold text-slate-900 dark:text-white">

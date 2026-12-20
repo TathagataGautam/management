@@ -3179,7 +3179,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
             className="print-card border border-slate-300 rounded-xl p-5 bg-white text-slate-900 space-y-3"
           >
             <div className="flex items-center gap-3 pb-3 border-b border-slate-200">
-              <img src={logoSrc} alt={hi ? "अकादमी का चिह्न" : "Academy logo"} className="w-10 h-10 rounded-lg object-cover" />
+              <img src={logoSrc} alt={hi ? "अकादमी का चिह्न" : "Academy logo"} className="w-10 h-10 rounded-lg object-cover shrink-0" />
               <div>
                 <div className="font-display font-bold text-navy-900">{ACADEMY_INFO.nameHi}</div>
                 <div className="text-[11px] text-slate-600 tabular-nums">

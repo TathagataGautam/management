@@ -2706,7 +2706,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                   src={portalLink.qr}
                   alt={hi ? "QR कोड" : "QR Code"}
                   referrerPolicy="no-referrer"
-                  className="w-48 h-48 rounded-xl border border-slate-200 p-2 bg-white"
+                  className="w-48 h-48 aspect-square object-contain shrink-0 rounded-xl border border-slate-200 p-2 bg-white"
                 />
                 <div className="w-full p-2.5 rounded-lg bg-slate-50 dark:bg-[#0D1626] border border-slate-200 dark:border-[#1F2F47] text-xs font-mono break-all">
                   {portalLink.url}
@@ -2822,7 +2822,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                 src={logoSrc}
                 alt={hi ? "अकादमी का चिह्न" : "Academy logo"}
                 referrerPolicy="no-referrer"
-                className="w-10 h-10 rounded-lg object-cover"
+                className="w-10 h-10 rounded-lg object-cover shrink-0"
               />
               <div>
                 <div className="font-display font-bold text-navy-900">{ACADEMY_INFO.nameHi}</div>

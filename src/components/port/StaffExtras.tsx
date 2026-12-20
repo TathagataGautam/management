@@ -527,7 +527,7 @@ export const SalaryPortalButton: React.FC<{
             <img
               src={link.qr}
               alt={tx("Salary portal QR code", "वेतन पोर्टल का QR कोड")}
-              className="w-48 h-48 rounded-xl border border-slate-200 p-2 bg-white"
+              className="w-48 h-48 aspect-square object-contain shrink-0 rounded-xl border border-slate-200 p-2 bg-white"
             />
             <p className="text-xs text-slate-500">
               {tx(

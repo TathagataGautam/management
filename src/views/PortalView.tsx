@@ -562,7 +562,7 @@ const UpiPaymentSection: React.FC<{
               <img
                 src={qrSrc}
                 alt={hi ? "UPI QR कोड" : "UPI QR code"}
-                className="w-44 h-44 rounded-xl border border-slate-200 bg-white p-1.5"
+                className="w-44 h-44 aspect-square object-contain shrink-0 rounded-xl border border-slate-200 bg-white p-1.5"
               />
             )}
             <div className="text-xs text-slate-500 text-center leading-relaxed">
@@ -2553,7 +2553,7 @@ export const PortalView: React.FC<{
         >
           <div ref={docCardRef} className="bg-white text-[#1c2b1e] border border-[#d8e2d9] rounded-xl p-5">
             <div className="flex items-center gap-3 pb-2 border-b-[2.5px] border-[#c8a23a]">
-              <img src={ACADEMY_INFO.defaultLogo} alt="" className="w-12 h-12 rounded-full object-cover border-2 border-[#c8a23a]" />
+              <img src={ACADEMY_INFO.defaultLogo} alt="" className="w-12 h-12 rounded-full object-cover border-2 border-[#c8a23a] shrink-0" />
               <div>
                 <div className="text-lg font-extrabold text-[#14532d] leading-tight">
                   {lang === "hi" ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn}

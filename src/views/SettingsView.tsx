@@ -2990,7 +2990,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
             <img
               src={logoSrc}
               alt={hi ? "वर्तमान लोगो" : "Current logo"}
-              className="w-16 h-16 rounded-xl object-cover border border-slate-200"
+              className="w-16 h-16 rounded-xl object-cover border border-slate-200 shrink-0"
             />
             <label className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-lg bg-navy-900 text-white text-xs font-medium cursor-pointer">
               <ImageIcon size={14} />{" "}

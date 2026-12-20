@@ -248,7 +248,7 @@ export const AdminMfa: React.FC = () => {
             <img
               src={enroll.qrCode}
               alt={hi ? "2FA QR कोड" : "2FA QR code"}
-              className="w-44 h-44 rounded-xl border border-slate-200 bg-white p-2 shrink-0"
+              className="w-44 h-44 aspect-square object-contain rounded-xl border border-slate-200 bg-white p-2 shrink-0"
             />
             <div className="space-y-3 min-w-0">
               <div>

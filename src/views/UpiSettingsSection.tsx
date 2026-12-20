@@ -167,9 +167,9 @@ export const UpiSettingsSection: React.FC = () => {
             <img
               src={qrSrc}
               alt={hi ? "UPI QR कोड" : "UPI QR code"}
-              className="w-28 h-28 rounded-xl border border-slate-200 bg-white p-1"
+              className="w-28 h-28 aspect-square object-contain shrink-0 rounded-xl border border-slate-200 bg-white p-1"
             />
-            <p className="text-xs text-slate-500 leading-relaxed">
+            <p className="text-xs text-slate-500 leading-relaxed flex-1 min-w-0">
               {hi
                 ? "पोर्टल पर ऐसा ही QR दिखेगा। रकम अभिभावक के चुने हिस्से के अनुसार अपने आप भर जाएगी।"
                 : "The portal shows a QR like this; the amount fills in from the parent's selected shares."}
