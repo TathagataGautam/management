@@ -210,3 +210,22 @@ export async function compressImage(
 
 export const cn = (...classes: Array<string | false | null | undefined>): string =>
   classes.filter(Boolean).join(" ");
+
+// SMS ginati: Devanagari (Unicode/UCS-2) 70 akshar = 1 SMS, uske baad
+// har 67 par ek aur; English (GSM) 160 = 1 SMS, uske baad har 153 par ek aur.
+export const computeSmsStats = (
+  text: string
+): { chars: number; segments: number; encoding: "GSM" | "Unicode"; limit: number } => {
+  const s = text || "";
+  const isUnicode = /[^\u0000-\u007F]/.test(s);
+  const chars = s.length;
+  if (chars === 0) {
+    return { chars: 0, segments: 0, encoding: isUnicode ? "Unicode" : "GSM", limit: isUnicode ? 70 : 160 };
+  }
+  if (isUnicode) {
+    const segments = chars <= 70 ? 1 : Math.ceil(chars / 67);
+    return { chars, segments, encoding: "Unicode", limit: chars <= 70 ? 70 : segments * 67 };
+  }
+  const segments = chars <= 160 ? 1 : Math.ceil(chars / 153);
+  return { chars, segments, encoding: "GSM", limit: chars <= 160 ? 160 : segments * 153 };
+};

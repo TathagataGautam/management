@@ -121,6 +121,11 @@ import {
   TableSkeleton,
   useToast,
 } from "../components/ui/Primitives";
+import {
+  FamilyEditButton,
+  FeeCollectionReportPanel,
+  GlobalInstallmentsPanel,
+} from "../components/port/FeesExtras";
 
 export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const {
@@ -138,8 +143,12 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const { toast } = useToast();
 
   const [tab, setTab] = useState(
-    initialSub &&
-      ["defaulters", "online", "family", "heads", "history"].includes(initialSub)
+    initialSub === "reports"
+      ? "report"
+      : initialSub &&
+      ["defaulters", "online", "family", "heads", "history", "installments", "report"].includes(
+        initialSub === "reports" ? "report" : initialSub
+      )
       ? initialSub
       : "collect"
   );
@@ -1302,8 +1311,14 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
               label: hi ? "ऑनलाइन अनुरोध" : "Online Requests",
               count: onlineReqs.length,
             },
+            { id: "installments", label: hi ? "किस्तें" : "Instalments" },
+            // Sangrah report = kul sangrah, sirf Admin
+            ...(isAdmin
+              ? [{ id: "report", label: hi ? "संग्रह रिपोर्ट" : "Collection Report" }]
+              : []),
           ]}
         />
+        {tab !== "installments" && tab !== "report" && (
         <div className="flex items-center gap-2">
           <Input
             type="month"
@@ -1318,7 +1333,11 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
             </Button>
           )}
         </div>
+        )}
       </div>
+
+      {tab === "installments" && <GlobalInstallmentsPanel />}
+      {tab === "report" && isAdmin && <FeeCollectionReportPanel />}
 
       {tab === "collect" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -1953,6 +1972,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                           {formatINR(familyTotalDue)}
                         </span>
                       </span>
+                      <FamilyEditButton family={fam} onSaved={loadPayments} />
                       <Button
                         type="button"
                         size="sm"

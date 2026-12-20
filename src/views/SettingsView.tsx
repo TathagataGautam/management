@@ -56,6 +56,7 @@ import {
 } from "../components/ui/Primitives";
 import { UpiSettingsSection } from "./UpiSettingsSection";
 import { AdminMfa } from "../components/AdminMfa";
+import { LoginsPanel, TermsPanel } from "../components/port/SettingsExtras";
 import { buildXlsx, parseXlsx, rowsToSheet } from "../lib/xlsx";
 import { ACADEMY_INFO } from "../lib/utils";
 import {
@@ -286,7 +287,10 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     if (sub === "history") return "history";
     if (sub === "guide") return "guide";
     if (sub === "sms" && isManager) return "sms";
-    if (["backup", "rights", "brand", "birthday", "security", "upi"].includes(sub) && isAdmin)
+    if (
+      ["backup", "rights", "brand", "birthday", "security", "upi", "logins", "terms"].includes(sub) &&
+      isAdmin
+    )
       return sub;
     return null;
   };
@@ -1626,6 +1630,14 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                   id: "security",
                   label: hi ? "सुरक्षा (2FA)" : "Security (2FA)",
                 },
+                {
+                  id: "terms",
+                  label: hi ? "नियम और शर्तें" : "Terms",
+                },
+                {
+                  id: "logins",
+                  label: hi ? "लॉगिन" : "Logins",
+                },
               ]
             : []),
           {
@@ -1911,6 +1923,10 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
       )}
 
       {tab === "security" && isAdmin && <AdminMfa />}
+
+      {tab === "terms" && isAdmin && <TermsPanel />}
+
+      {tab === "logins" && isAdmin && <LoginsPanel />}
 
       {tab === "sms" && isManager && (
         <div className="space-y-4">

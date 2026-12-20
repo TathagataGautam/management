@@ -17,7 +17,7 @@ import { Button, Sheet } from "./ui/Primitives";
    (Hindi chuna to poori Devanagari, English to poori English),
    sharten naram shabdon me, vetan sirf Admin ko dikhe/chhupe. */
 
-const JOINING_TERMS_HI = [
+export const JOINING_TERMS_HI = [
   "कक्षा शुरू होने से थोड़ा पहले आ जाइए, ताकि पढ़ाई समय पर शुरू हो सके।",
   "अपने बैच की उपस्थिति रोज़ लगाइए और फीस के हिसाब में सहयोग कीजिए।",
   "छुट्टी चाहिए हो तो पहले बता दीजिए, ताकि उस दिन की व्यवस्था हो सके।",
@@ -41,7 +41,7 @@ export const JoiningLetterSheet: React.FC<{
   salary?: number;
   onClose: () => void;
 }> = ({ person, salary, onClose }) => {
-  const { logoSrc, isAdmin } = useAppData();
+  const { logoSrc, isAdmin, settings } = useAppData();
   const { lang } = useI18n();
   const hi = lang === "hi";
   const [showSalary, setShowSalary] = useState(false);
@@ -51,7 +51,11 @@ export const JoiningLetterSheet: React.FC<{
   }, [person?.name, person?.joining_date]);
   if (!person) return null;
 
-  const terms = hi ? JOINING_TERMS_HI : DEFAULT_JOINING_TERMS_EN;
+  const savedTerms = (v?: string) =>
+    v && v.trim() ? v.split("\n").map((x) => x.trim()).filter(Boolean) : null;
+  const terms = hi
+    ? savedTerms(settings.joining_terms_hi) || JOINING_TERMS_HI
+    : savedTerms(settings.joining_terms_en) || DEFAULT_JOINING_TERMS_EN;
   const rows: Array<[string, string]> = (
     [
       [hi ? "नाम" : "Name", person.name],

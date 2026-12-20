@@ -156,9 +156,15 @@ h1, h2, h3, .font-display {
 
 /* Clean print layout for Receipts, Salary Slips, ID Cards, Letters & Reports */
 @media print {
-  body {
+  html, body {
     background: #FFFFFF !important;
     color: #000000 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  main {
+    padding: 0 !important;
+    max-width: none !important;
   }
   .no-print {
     display: none !important;
@@ -170,9 +176,17 @@ h1, h2, h3, .font-display {
     box-shadow: none !important;
     border: 1px solid #CBD5E1 !important;
     break-inside: avoid;
+    page-break-inside: avoid;
   }
-  /* Vetan parchi (Sheet ke andar hai, Sheet .no-print hai):
-     parchi khuli ho to print me sirf parchi aaye. */
+  /* Rasid/parchi Sheet ke andar hai aur Sheet .no-print hai:
+     print-area khula ho to uske .no-print purvaj dikhne dein
+     (display:none wale purvaj ke andar ki cheez print nahi hoti),
+     baaki sab visibility se chhupa rahega. */
+  body:has(.print-area) .no-print:has(.print-area) {
+    display: block !important;
+    position: static !important;
+    background: none !important;
+  }
   body:has(.print-area) * {
     visibility: hidden;
   }

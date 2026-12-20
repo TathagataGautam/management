@@ -17,11 +17,16 @@ import {
   TableSkeleton,
   useToast,
 } from "../components/ui/Primitives";
+import {
+  AbsentStreakPanel,
+  LibraryAttendancePanel,
+} from "../components/port/AttendanceExtras";
+import { renderAbsentTemplate } from "../components/port/OperationsExtras";
 
 type StudentStatus = "present" | "absent" | "leave";
 type StaffStatus = "present" | "absent" | "leave" | "half_day";
 
-export const AttendanceView: React.FC = () => {
+export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const {
     students,
     batches,
@@ -29,6 +34,8 @@ export const AttendanceView: React.FC = () => {
     staff,
     profile,
     isManager,
+    hasRight,
+    settings,
     canAccessBatch,
     loadingCore,
   } = useAppData();
@@ -36,7 +43,16 @@ export const AttendanceView: React.FC = () => {
   const hi = lang === "hi";
   const { toast } = useToast();
 
-  const [tab, setTab] = useState<"students" | "staff">("students");
+  const canLibraryAttendance = hasRight("library_attendance");
+  const [tab, setTab] = useState<"students" | "staff" | "library" | "reports">(
+    initialSub === "library" && canLibraryAttendance
+      ? "library"
+      : initialSub === "reports" || initialSub === "streaks"
+        ? "reports"
+        : initialSub === "staff" && isManager
+          ? "staff"
+          : "students"
+  );
   const [date, setDate] = useState(todayISO());
   const [batchId, setBatchId] = useState<string>("all");
   const [query, setQuery] = useState("");
@@ -264,10 +280,19 @@ export const AttendanceView: React.FC = () => {
       const firstName = s.name.trim().split(/\s+/)[0] || s.name;
       const fullMessage = `${firstName} आज अनुपस्थित रहे। कृपया कारण बताएँ: 8959483233। -तथागत PSC Academy`;
       // Ek hi SMS rahe: lamba naam ho to chhota hastakshar.
-      const message =
+      const fallbackMessage =
         fullMessage.length <= 70
           ? fullMessage
           : `${firstName} आज अनुपस्थित रहे। कृपया कारण बताएँ: 8959483233। -तथागत`;
+      // Operations me Admin ne sandesh badla ho to wahi jayega;
+      // 70 akshar se lamba bane to chhota tay sandesh (ek SMS).
+      const savedTemplate =
+        settings.absent_sms_template || settings.sms_tpl_absent;
+      const templated = savedTemplate
+        ? renderAbsentTemplate(savedTemplate, firstName, date)
+        : "";
+      const message =
+        templated && templated.length <= 70 ? templated : fallbackMessage;
       const { error } = await sb.from("sms_queue").insert({
         kind: "absent_alert",
         student_id: s.id,
@@ -435,20 +460,22 @@ export const AttendanceView: React.FC = () => {
   return (
     <div className="space-y-4 pb-20">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        {isManager ? (
-          <SegmentedTabs
-            active={tab}
-            onChange={(id) => setTab(id as "students" | "staff")}
-            tabs={[
-              { id: "students", label: hi ? "विद्यार्थी उपस्थिति" : "Student Attendance" },
-              { id: "staff", label: hi ? "शिक्षक और स्टाफ" : "Faculty & Staff" },
-            ]}
-          />
-        ) : (
-          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-            {hi ? "विद्यार्थी उपस्थिति" : "Student Attendance"}
-          </h2>
-        )}
+        <SegmentedTabs
+          active={tab}
+          onChange={(id) =>
+            setTab(id as "students" | "staff" | "library" | "reports")
+          }
+          tabs={[
+            { id: "students", label: hi ? "विद्यार्थी उपस्थिति" : "Student Attendance" },
+            ...(canLibraryAttendance
+              ? [{ id: "library", label: hi ? "लाइब्रेरी उपस्थिति" : "Library Attendance" }]
+              : []),
+            ...(isManager
+              ? [{ id: "staff", label: hi ? "शिक्षक और स्टाफ" : "Faculty & Staff" }]
+              : []),
+            { id: "reports", label: hi ? "रिपोर्ट और लंबी अनुपस्थिति" : "Reports & Streaks" },
+          ]}
+        />
 
         <div className="flex items-center gap-2">
           <Input
@@ -877,7 +904,21 @@ export const AttendanceView: React.FC = () => {
         </div>
       )}
 
+      {tab === "library" && canLibraryAttendance && (
+        <LibraryAttendancePanel date={date} />
+      )}
+
+      {tab === "reports" && (
+        <AbsentStreakPanel
+          students={students.filter(
+            (s) => s.active && canAccessBatch(s.batch_id)
+          )}
+          batches={visibleBatches}
+        />
+      )}
+
       {/* Sticky Thumb-Zone Save Bar */}
+      {(tab === "students" || tab === "staff") && (
       <div className="fixed bottom-[64px] lg:bottom-5 right-4 left-4 lg:left-auto z-20 flex justify-end pointer-events-none no-print">
         <Button
           size="lg"
@@ -901,6 +942,7 @@ export const AttendanceView: React.FC = () => {
                 : "Save Staff Attendance"}
         </Button>
       </div>
+      )}
     </div>
   );
 };

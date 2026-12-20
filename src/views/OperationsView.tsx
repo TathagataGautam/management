@@ -17,6 +17,7 @@ import {
   Button, Card, EmptyState, ErrorBanner, Field, Input, SectionHeader,
   SegmentedTabs, Select, Sheet, StatusText, Textarea, useToast,
 } from "../components/ui/Primitives";
+import { DashboardLinkPanel } from "../components/port/OperationsExtras";
 import { TimeSelect } from "../components/TimeSelect";
 
 /*
@@ -160,13 +161,16 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
     if (sub === "leave" || sub === "leaves") return "leave";
     if (sub === "visitors" || sub === "visitor") return "visitors";
     if (sub === "inventory" || sub === "stock") return "inventory";
+    if (sub === "sms" || sub === "links" || sub === "dashboard-link")
+      return "smslinks";
     return "notices";
   };
   const [tab, setTab] = useState(tabFromSub(initialSub));
   useEffect(() => setTab(tabFromSub(initialSub)), [initialSub]);
   // Teacher/staff ko enquiry/visitor/stock RLS se milta hi nahi — tab chhupao.
   const visibleTab =
-    !isManager && ["enquiries", "visitors", "inventory"].includes(tab)
+    !isManager &&
+    ["enquiries", "visitors", "inventory", "smslinks"].includes(tab)
       ? "notices"
       : tab;
 
@@ -612,6 +616,10 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
       ? [
           { id: "visitors", label: L.visitors, count: insideNow },
           { id: "inventory", label: L.inventory, count: lowCount },
+          {
+            id: "smslinks",
+            label: hi ? "SMS और लिंक" : "SMS & Links",
+          },
         ]
       : []),
   ];
@@ -655,6 +663,9 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
       </div>
 
       {loadError && <ErrorBanner message={loadError} onRetry={load} />}
+
+      {/* ---------- SMS & dashboard links (manager) ---------- */}
+      {visibleTab === "smslinks" && isManager && <DashboardLinkPanel />}
 
       {/* ---------- Notices ---------- */}
       {visibleTab === "notices" && (

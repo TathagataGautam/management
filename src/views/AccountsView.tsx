@@ -27,6 +27,7 @@ import {
   StatCard,
   useToast,
 } from "../components/ui/Primitives";
+import { SessionsPanel } from "../components/port/AccountsSessions";
 
 // Hisab ki gehrai (feature-gap dhara 11 + 6/14):
 // - Satra chunav: satra ke pehle mahine se 12 mahine ki varshik talika.
@@ -87,13 +88,13 @@ const monthRange = (startYm: string, count = 12): string[] =>
 
 const fmtSigned = (n: number): string => (n < 0 ? `−${formatINR(-n)}` : formatINR(n));
 
-export const AccountsView: React.FC = () => {
+export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const { sessions, teachers, staff, profile, isAdmin, isManager } = useAppData();
   const { lang } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
 
-  const [tab, setTab] = useState("overview");
+  const [tab, setTab] = useState(initialSub === "sessions" ? "sessions" : "overview");
   const [month, setMonth] = useState(monthISO(0));
   const [sessionId, setSessionId] = useState("");
   const [loading, setLoading] = useState(true);
@@ -681,6 +682,11 @@ export const AccountsView: React.FC = () => {
               label: hi ? "स्थायी खर्च" : "Recurring",
               count: visibleRecurring.length,
             },
+            {
+              id: "sessions",
+              label: hi ? "सत्र" : "Sessions",
+              count: sessions.length || undefined,
+            },
           ]}
         />
         <div className="flex items-center gap-2 flex-wrap">
@@ -727,7 +733,7 @@ export const AccountsView: React.FC = () => {
         </p>
       )}
 
-      {!isAdmin && (
+      {!isAdmin && effectiveTab !== "sessions" && (
         <Card>
           <div className="flex items-start gap-3 text-sm">
             <Lock size={18} className="shrink-0 mt-0.5 text-slate-400" />
@@ -740,7 +746,7 @@ export const AccountsView: React.FC = () => {
         </Card>
       )}
 
-      {isAdmin && (
+      {isAdmin && effectiveTab !== "sessions" && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
           <StatCard
             label={hi ? `कुल आय — ${monthLabel}` : `Total Income — ${monthLabel}`}
@@ -776,6 +782,13 @@ export const AccountsView: React.FC = () => {
             tone="gold"
           />
         </div>
+      )}
+
+      {effectiveTab === "sessions" && (
+        <SessionsPanel
+          selectedSessionId={selectedSession?.id || sessionId}
+          onSelectSession={changeSession}
+        />
       )}
 
       {effectiveTab === "overview" && (

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { shareText } from "../lib/smsBridge";
 import { useI18n } from "../lib/i18n";
+import { useAppData } from "../lib/appContext";
 import {
   Award,
   Download,
@@ -251,6 +252,12 @@ export const StudentDocumentSheet: React.FC<{
 }> = ({ student: s, batch, logoSrc, initialType, onClose }) => {
   const { toast } = useToast();
   const { lang } = useI18n();
+  const { settings } = useAppData();
+  // Settings se badli sharten (Admin) — na hon to tay Devanagari sharten.
+  const admissionTerms =
+    settings.admission_terms_hi && settings.admission_terms_hi.trim()
+      ? settings.admission_terms_hi.split("\n").map((x) => x.trim()).filter(Boolean)
+      : ADMISSION_TERMS_HI;
   const hi = lang === "hi";
   const docRef = useRef<HTMLDivElement>(null);
   const [type, setType] = useState<StudentDocType>(initialType);
@@ -437,7 +444,7 @@ export const StudentDocumentSheet: React.FC<{
         ...feeRowsOf(s, batch).map(([k, v]) => `${k}: ${v}`),
         "",
         "नियम और शर्तें:",
-        ...ADMISSION_TERMS_HI.map((x, i) => `${i + 1}. ${x}`),
+        ...admissionTerms.map((x, i) => `${i + 1}. ${x}`),
         "",
         "ऊपर की शर्तें मानकर प्रवेश लिया गया है।",
         ...foot,
@@ -812,7 +819,7 @@ export const StudentDocumentSheet: React.FC<{
             </div>
             <h3 style={{ margin: "14px 0 2px", color: "#14532d" }}>नियम और शर्तें</h3>
             <ol className="lh-terms">
-              {ADMISSION_TERMS_HI.map((line) => (
+              {admissionTerms.map((line) => (
                 <li key={line}>{line}</li>
               ))}
             </ol>

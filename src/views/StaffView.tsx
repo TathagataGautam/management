@@ -57,6 +57,11 @@ import {
 } from "../components/PhotoCrop";
 import { applyPhotoChange } from "../lib/photo";
 import { JoiningLetterSheet, type JoiningPerson } from "../components/JoiningLetter";
+import {
+  PayrollHeadsPanel,
+  PrivateRecordButton,
+  SalaryPortalButton,
+} from "../components/port/StaffExtras";
 
 // Vetan/advance sirf Admin ko (tab hi Admin ko dikhta hai, data bhi
 // sirf Admin ke liye manga jata hai; RLS me bhi sirf Admin hai).
@@ -107,7 +112,13 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
   const [nameConfirmBusy, setNameConfirmBusy] = useState(false);
 
   const [tab, setTab] = useState(
-    initialSub === "staff" ? "staff" : initialSub === "payroll" ? "payroll" : "teachers"
+    initialSub === "staff"
+      ? "staff"
+      : initialSub === "payroll"
+        ? "payroll"
+        : initialSub === "heads"
+          ? "heads"
+          : "teachers"
   );
   const [editTeacher, setEditTeacher] = useState<Partial<Teacher> | null>(null);
   const [editStaff, setEditStaff] = useState<Partial<StaffMember> | null>(null);
@@ -1055,6 +1066,11 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                     label: hi ? "वेतन और अग्रिम" : "Salary & Advances",
                     count: payments.length,
                   },
+                  {
+                    id: "heads",
+                    label: hi ? "वेतन मदें" : "Payroll Heads",
+                    count: headPresets.length || undefined,
+                  },
                 ]
               : []),
           ]}
@@ -1070,7 +1086,11 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
               <Plus size={14} /> {hi ? "स्टाफ जोड़िए" : "Add Staff"}
             </Button>
           )}
-          {tab === "payroll" && isAdmin && (
+          {tab === "heads" && isAdmin && (
+        <PayrollHeadsPanel onChanged={loadPayroll} />
+      )}
+
+      {tab === "payroll" && isAdmin && (
             <Button size="sm" onClick={() => setPaySheet(true)}>
               <Wallet size={14} /> {hi ? "भुगतान दर्ज कीजिए" : "Record Payout"}
             </Button>
@@ -1111,6 +1131,22 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                       <Button size="sm" variant="secondary" onClick={() => setJoiningPerson({ ...tr, post: hi ? "शिक्षक" : "Teacher", salaryKey: `teacher:${tr.id}` })}>
                         {hi ? "नियुक्ति पत्र" : "Joining Letter"}
                       </Button>
+                    )}
+                    {isAdmin && (
+                      <PrivateRecordButton
+                        kind="teacher"
+                        personId={tr.id}
+                        personName={tr.name}
+                        onSaved={loadPayroll}
+                      />
+                    )}
+                    {isAdmin && (
+                      <SalaryPortalButton
+                        kind="teacher"
+                        personId={tr.id}
+                        personName={tr.name}
+                        mobile={tr.mobile}
+                      />
                     )}
                     {isManager &&
                       (tr.active ? (
@@ -1168,6 +1204,22 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                       <Button size="sm" variant="secondary" onClick={() => setJoiningPerson({ ...st, salaryKey: `staff:${st.id}` })}>
                         {hi ? "नियुक्ति पत्र" : "Joining Letter"}
                       </Button>
+                    )}
+                    {isAdmin && (
+                      <PrivateRecordButton
+                        kind="staff"
+                        personId={st.id}
+                        personName={st.name}
+                        onSaved={loadPayroll}
+                      />
+                    )}
+                    {isAdmin && (
+                      <SalaryPortalButton
+                        kind="staff"
+                        personId={st.id}
+                        personName={st.name}
+                        mobile={st.mobile}
+                      />
                     )}
                     {isManager &&
                       (st.active ? (

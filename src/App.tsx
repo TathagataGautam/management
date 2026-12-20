@@ -92,17 +92,17 @@ const AuthenticatedApp: React.FC<{
       case "students":
         return <StudentsView initialSub={route.sub} />;
       case "attendance":
-        return <AttendanceView />;
+        return <AttendanceView initialSub={route.sub} />;
       case "fees":
         return <FeesView initialSub={route.sub} />;
       case "library":
         return <LibraryView initialSub={route.sub} />;
       case "academics":
-        return <AcademicsView />;
+        return <AcademicsView initialSub={route.sub} />;
       case "staff":
         return <StaffView initialSub={route.sub} />;
       case "accounts":
-        return <AccountsView />;
+        return <AccountsView initialSub={route.sub} />;
       case "operations":
         return <OperationsView initialSub={route.sub} />;
       case "reports":

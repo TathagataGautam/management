@@ -35,6 +35,10 @@ import {
   useToast,
 } from "../components/ui/Primitives";
 import { TimeSelect } from "../components/TimeSelect";
+import {
+  ExamSheetsPanel,
+  ResultSmsButtons,
+} from "../components/port/AcademicsExtras";
 
 /* ------------------------------------------------------------------ */
 /* Types & helpers                                                     */
@@ -327,7 +331,7 @@ const STR = {
 /* View                                                                */
 /* ------------------------------------------------------------------ */
 
-export const AcademicsView: React.FC = () => {
+export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
   const { batches, students, teachers, profile, isManager, myBatchIds, loadingCore } =
     useAppData();
   const { lang } = useI18n();
@@ -335,7 +339,7 @@ export const AcademicsView: React.FC = () => {
   const L = hi ? STR.hi : STR.en;
   const { toast } = useToast();
 
-  const [tab, setTab] = useState("tests");
+  const [tab, setTab] = useState(initialSub === "sheets" ? "sheets" : "tests");
   const [tests, setTests] = useState<TestItem[]>([]);
   const [slots, setSlots] = useState<TimetableSlot[]>([]);
   const [marksSummary, setMarksSummary] = useState<
@@ -929,6 +933,20 @@ export const AcademicsView: React.FC = () => {
           <Button variant="secondary" size="sm" onClick={downloadCsv}>
             <Download size={14} /> {L.csv}
           </Button>
+          {canManage && hasMarks && (
+            <ResultSmsButtons
+              testId={selectedTest.id}
+              testTitle={selectedTest.title}
+              batchId={selectedTest.batch_id}
+              merit={result.merit.map((r) => ({
+                student: r.student,
+                rank: r.rank,
+                total: Number(r.mark.total),
+                pct: Number(r.mark.percentage),
+              }))}
+              batchStudents={batchStudents}
+            />
+          )}
           {canManage && (
             <Button variant="ghost" size="sm" onClick={() => deleteTest(selectedTest)}>
               <Trash2 size={14} /> {L.deleteTest}
@@ -1162,9 +1180,13 @@ export const AcademicsView: React.FC = () => {
           tabs={[
             { id: "tests", label: L.testsTab, count: visibleTests.length },
             { id: "timetable", label: L.timetableTab, count: sortedSlots.length },
+            {
+              id: "sheets",
+              label: hi ? "परीक्षा तिथि-पत्रक" : "Exam Date Sheets",
+            },
           ]}
         />
-        {tab === "tests" ? (
+        {tab === "sheets" ? null : tab === "tests" ? (
           visibleBatches.length > 0 && (
             <Button size="sm" onClick={openNewTest}>
               <Plus size={14} /> {L.newTest}
@@ -1279,6 +1301,11 @@ export const AcademicsView: React.FC = () => {
             )}
           </Card>
         )
+      ) : tab === "sheets" ? (
+        <ExamSheetsPanel
+          batches={visibleBatches}
+          canManageBatch={canManageBatch}
+        />
       ) : (
         <Card>
           <SectionHeader title={L.weeklyTimetable} />

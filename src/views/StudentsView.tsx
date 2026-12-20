@@ -48,6 +48,7 @@ import {
   type StudentDocType,
 } from "../components/Documents";
 import { BehaviourNotes } from "../components/BehaviourNotes";
+import { StudentDocumentsPanel } from "../components/port/StudentDocuments";
 import {
   Avatar,
   PhotoField,
@@ -162,7 +163,7 @@ const parseBatchSubjects = (
 };
 
 export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
-  const { students, batches, profile, isManager, isAdmin, hasRight, logoSrc, refreshCore, canAccessBatch } =
+  const { students, batches, profile, isManager, isAdmin, hasRight, logoSrc, settings, refreshCore, canAccessBatch } =
     useAppData();
   const { lang, t } = useI18n();
   const hi = lang === "hi";
@@ -1136,7 +1137,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           p_student: s.id,
           p_member: null,
           p_family: null,
-          p_days: 180,
+          p_days: Math.max(1, Math.min(730, Number(settings.parent_link_days || 180) || 180)),
           p_label: "parent_link",
         }
       );
@@ -2669,6 +2670,8 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                     </div>
                   )}
                 </div>
+
+                <StudentDocumentsPanel studentId={s.id} />
 
                 <BehaviourNotes student={s} />
               </div>

@@ -159,3 +159,8 @@ Baki saaf: APK + phone SMS/photo janch; Admin 2FA lagana; backup se naye Supabas
 - Photo jaanch: EmployeeDashboard me photo_url seedha img me ja raha tha (private bucket ka rasta, photo nahi dikhti) — Avatar (signed URL) kiya. Avatar/PhotoField/Documents (ID/patra/admit) me tooti photo par naam ke akshar / "फ़ोटो" vikalp. Crop ka gola chhote phone ke hisab se chhota hota hai (264 se kam), kinara nahi katega.
 - List/profile/ID me photo pehle se signed URL se aa rahi thi (Avatar/usePhotoUrl), crop 300x300 <30KB, save par refresh — jaanch me sahi paya.
 Baki: phone par asal teacher login se vetan + photo live jaanch.
+
+## Web -> Management milan (20 Dec 2026)
+- Web (academy-web-repo) ki har cheez management se milayi. Chhuti cheezen jodi: Library defaulters/fines/payments tabs, fine system, payments receipt, member documents, portal-link QR, link academy student, collect month; Portal employee salary portal, language/print, tabs/sibling, expiry, poori jankari; student documents, family edit, library attendance, 5+ din absent streak, exam date sheet banana, merit/admit Queue SMS, global instalments (waive), collection report method-wise (Admin), sessions list/switch, absent SMS template, parent_link_days, family link, payroll heads CRUD, private record, salary link QR, logins tab, terms editing; computeSmsStats, print rules.
+- Management pehle se aage: undo/redo, naam likhkar delete/inactive, parent link dashboard, photo crop, alumni, naya session/bulk, salary slip/heads, 2FA, xlsx backup, gap fees, samay dropdown, batch vishay, niyukti patra, margdarshika, naam तथागत PSC Academy, teacher vetan dashboard, UPI.
+Baki: push parent karega; phone live janch; documents bucket/table aur kuch schema live hone ki pushti; APK SMS janch; Admin 2FA lagana.
