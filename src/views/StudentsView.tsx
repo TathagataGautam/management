@@ -314,6 +314,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const [docStudent, setDocStudent] = useState<{ s: Student; type: StudentDocType } | null>(null);
   const [saving, setSaving] = useState(false);
   const [sendingLinkId, setSendingLinkId] = useState<string | null>(null);
+  const [openStudentId, setOpenStudentId] = useState<string | null>(null);
   const [nameConfirm, setNameConfirm] = useState<NameConfirmRequest | null>(
     null
   );
@@ -1912,7 +1913,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 mb-4">
+          <div className="grid grid-cols-5 gap-1 md:flex md:flex-wrap md:items-center md:gap-1.5 mb-4">
             {(
               [
                 ["all", hi ? "सब" : "All"],
@@ -1929,8 +1930,8 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 aria-pressed={listFilter === id}
                 className={
                   listFilter === id
-                    ? "min-h-[36px] px-3.5 rounded-full text-xs font-semibold bg-navy-900 text-white dark:bg-gold-500 dark:text-navy-950 cursor-pointer"
-                    : "min-h-[36px] px-3.5 rounded-full text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                    ? "min-h-[36px] min-w-0 px-1 md:px-3.5 rounded-full text-[11px] md:text-xs whitespace-nowrap text-center font-semibold bg-navy-900 text-white dark:bg-gold-500 dark:text-navy-950 cursor-pointer"
+                    : "min-h-[36px] min-w-0 px-1 md:px-3.5 rounded-full text-[11px] md:text-xs whitespace-nowrap text-center font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
                 }
               >
                 {label}
@@ -2250,7 +2251,28 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                           )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          aria-expanded={openStudentId === s.id}
+                          onClick={() =>
+                            setOpenStudentId(openStudentId === s.id ? null : s.id)
+                          }
+                          className="shrink-0 inline-flex items-center gap-1 min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          {hi ? "कार्रवाई" : "Actions"}
+                          <ChevronDown
+                            size={14}
+                            className={
+                              openStudentId === s.id
+                                ? "rotate-180 transition-transform"
+                                : "transition-transform"
+                            }
+                          />
+                        </button>
+                      </div>
+                      {openStudentId === s.id && (
+                      <div className="grid grid-cols-2 gap-2 [&>button]:w-full [&>button]:min-h-[40px] [&>button]:justify-center [&>button]:text-center [&>a]:w-full [&>a]:min-h-[40px] [&>a]:justify-center [&>a]:text-center">
                         {s.mobile && (
                           <a
                             href={`tel:${s.mobile}`}
@@ -2355,6 +2377,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                           </button>
                         )}
                       </div>
+                      )}
                     </div>
                   );
                 })}
