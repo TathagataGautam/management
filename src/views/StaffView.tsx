@@ -50,7 +50,7 @@ import {
   useToast,
 } from "../components/ui/Primitives";
 import {
-  Avatar,
+  EditableAvatar,
   PhotoField,
   emptyPhotoChange,
   type PhotoChange,
@@ -1215,7 +1215,16 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
               {teachers.map((tr) => (
                 <div key={tr.id} className="py-3 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <Avatar name={tr.name} photoUrl={tr.photo_url} className="w-10 h-10" />
+                    <EditableAvatar
+                      name={tr.name}
+                      photoUrl={tr.photo_url}
+                      kind="teachers"
+                      recordId={tr.id}
+                      hi={hi}
+                      canEdit={isManager}
+                      className="w-10 h-10"
+                      onSaved={() => refreshCore(true)}
+                    />
                     <div className="min-w-0">
                       <div className="text-sm font-medium text-slate-900 dark:text-white">{tr.name}</div>
                       <div className="text-xs text-slate-500">
@@ -1288,7 +1297,16 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
               {staff.map((st) => (
                 <div key={st.id} className="py-3 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <Avatar name={st.name} photoUrl={st.photo_url} className="w-10 h-10" />
+                    <EditableAvatar
+                      name={st.name}
+                      photoUrl={st.photo_url}
+                      kind="staff"
+                      recordId={st.id}
+                      hi={hi}
+                      canEdit={isManager}
+                      className="w-10 h-10"
+                      onSaved={() => refreshCore(true)}
+                    />
                     <div className="min-w-0">
                       <div className="text-sm font-medium text-slate-900 dark:text-white">{st.name}</div>
                       <div className="text-xs text-slate-500">

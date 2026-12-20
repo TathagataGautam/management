@@ -176,3 +176,8 @@ Baki: schema_templates.sql chalana; phone par Templates screen + ek-ek SMS/patra
 ## SMS Template tab phone par dikhai (20 Dec 2026)
 - TemplatesPanel sahi judaa tha, sirf Admin ko; par tab ka naam "संदेश और पत्र" tha aur phone par khisakne wali patti me paanchva tha — isliye nahi dikha.
 - Tab ka naam saaf "SMS Template" kiya, SMS tab ke turant baad aage rakha; panel shirshak "SMS Template — संदेश और पत्र"; #/settings/sms-template pata bhi khulta hai.
+
+## Profile photo par direct click (20 Dec 2026)
+- Student suchi (desktop/mobile) + student profile, teacher/staff suchi me photo par seedha click: camera/gallery khulta hai, chunte hi gol crop, 300x300 <30KB hokar seedha save; form kholna nahi padta. Camera ka chhota nishan photo par dikhta hai. Sirf Manager (Admin/Principal) ko click chalega, baki ko photo vaise hi dikhegi.
+- Form me bhi photo par click chalega (student/teacher/staff), button vaise hi hai.
+Baki: phone par asal camera/gallery se live janch.

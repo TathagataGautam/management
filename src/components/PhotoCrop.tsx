@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Camera, Trash2 } from "lucide-react";
-import { usePhotoUrl } from "../lib/photo";
+import { Camera, Loader2, Trash2 } from "lucide-react";
+import { uploadPhoto, usePhotoUrl, type PhotoKind } from "../lib/photo";
 import { initials } from "../lib/utils";
 import { Button, Sheet, useToast } from "./ui/Primitives";
 
@@ -111,44 +111,32 @@ async function exportCrop(c: CropState, view: number): Promise<Blob> {
     OUT,
     OUT
   );
-  for (const quality of [0.86, 0.78, 0.68, 0.58, 0.48, 0.38]) {
+  for (const quality of [0.86, 0.78, 0.68, 0.58, 0.48, 0.38, 0.28, 0.2, 0.14]) {
     const blob = await new Promise<Blob | null>((res) =>
       canvas.toBlob(res, "image/jpeg", quality)
     );
     if (blob && blob.size < MAX_BYTES) return blob;
-    if (blob && quality === 0.38) return blob;
   }
   throw new Error("Photo could not be prepared");
 }
 
-export const PhotoField: React.FC<{
-  name: string;
-  photoUrl?: string | null;
-  change: PhotoChange;
-  onChange: (change: PhotoChange) => void;
-  hi: boolean;
-  canEdit?: boolean;
-}> = ({ name, photoUrl, change, onChange, hi, canEdit = true }) => {
+/**
+ * फ़ोटो चुनना (camera/gallery) + गोल crop — साझा हिस्सा।
+ * फ़ाइल चुनते ही crop खुलता है; तैयार 300x300 (<30KB) Blob onBlob को
+ * जाता है। onBlob false लौटाए तो crop खुला रहता है (फिर प्रयास के लिए)।
+ */
+function usePhotoCropPicker(
+  hi: boolean,
+  onBlob: (blob: Blob) => Promise<boolean> | boolean
+) {
   const { toast } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
   const [crop, setCrop] = useState<CropState | null>(null);
   const [view, setView] = useState<number>(VIEW_MAX);
   const [busy, setBusy] = useState(false);
-  const [pendingUrl, setPendingUrl] = useState<string | null>(null);
-  const [failedPreview, setFailedPreview] = useState<string | null>(null);
-  const existingUrl = usePhotoUrl(change.remove ? null : photoUrl);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pinchDist = useRef<number | null>(null);
 
-  useEffect(() => {
-    if (!change.blob) {
-      setPendingUrl(null);
-      return;
-    }
-    const url = URL.createObjectURL(change.blob);
-    setPendingUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [change.blob]);
 
   useEffect(
     () => () => {
@@ -159,7 +147,6 @@ export const PhotoField: React.FC<{
     []
   );
 
-  const previewUrl = pendingUrl || existingUrl;
 
   const pickFile = (file: File | undefined) => {
     if (!file) return;
@@ -221,8 +208,7 @@ export const PhotoField: React.FC<{
     setBusy(true);
     try {
       const blob = await exportCrop(crop, view);
-      onChange({ blob, remove: false });
-      closeCrop();
+      if ((await onBlob(blob)) !== false) closeCrop();
     } catch {
       toast(
         hi ? "फ़ोटो तैयार नहीं हो सकी। फिर प्रयास कीजिए।" : "The photo could not be prepared. Please try again.",
@@ -280,71 +266,22 @@ export const PhotoField: React.FC<{
   const dispW = crop ? crop.w * base * crop.zoom : 0;
   const dispH = crop ? crop.h * base * crop.zoom : 0;
 
-  return (
-    <div>
-      <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-        {hi ? "फ़ोटो" : "Photo"}
-      </span>
-      <div className="flex items-center gap-3">
-        {previewUrl && previewUrl !== failedPreview ? (
-          <img
-            src={previewUrl}
-            alt={name}
-            onError={() => setFailedPreview(previewUrl)}
-            className="w-16 h-16 rounded-full object-cover shrink-0"
-          />
-        ) : (
-          <div className="w-16 h-16 rounded-full bg-navy-50 dark:bg-navy-800 text-navy-800 dark:text-gold-400 text-base font-bold flex items-center justify-center shrink-0">
-            {initials(name || "?")}
-          </div>
-        )}
-        {canEdit && (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => fileRef.current?.click()}
-            >
-              <Camera size={14} />
-              {previewUrl
-                ? hi
-                  ? "फ़ोटो बदलिए"
-                  : "Change Photo"
-                : hi
-                  ? "फ़ोटो लगाइए"
-                  : "Add Photo"}
-            </Button>
-            {(previewUrl || change.blob) && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => onChange({ blob: null, remove: !!photoUrl })}
-              >
-                <Trash2 size={14} />
-                {hi ? "फ़ोटो हटाइए" : "Remove Photo"}
-              </Button>
-            )}
-            <span className="text-[11px] text-slate-500">
-              {hi
-                ? "गोल काटकर 300×300, 30KB से कम में सहेजी जाएगी।"
-                : "Cropped in a circle to 300×300, under 30 KB."}
-            </span>
-          </div>
-        )}
-      </div>
-      <input
-        ref={fileRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          pickFile(e.target.files?.[0]);
-          e.target.value = "";
-        }}
-      />
+  const openPicker = () => fileRef.current?.click();
 
+  const fileInput = (
+    <input
+      ref={fileRef}
+      type="file"
+      accept="image/*"
+      className="hidden"
+      onChange={(e) => {
+        pickFile(e.target.files?.[0]);
+        e.target.value = "";
+      }}
+    />
+  );
+
+  const cropSheet = (
       <Sheet
         open={!!crop}
         onClose={closeCrop}
@@ -436,6 +373,232 @@ export const PhotoField: React.FC<{
           </div>
         )}
       </Sheet>
+  );
+
+  return { openPicker, fileInput, cropSheet, busy };
+}
+
+export const PhotoField: React.FC<{
+  name: string;
+  photoUrl?: string | null;
+  change: PhotoChange;
+  onChange: (change: PhotoChange) => void;
+  hi: boolean;
+  canEdit?: boolean;
+}> = ({ name, photoUrl, change, onChange, hi, canEdit = true }) => {
+  const [pendingUrl, setPendingUrl] = useState<string | null>(null);
+  const [failedPreview, setFailedPreview] = useState<string | null>(null);
+  const existingUrl = usePhotoUrl(change.remove ? null : photoUrl);
+  const { openPicker, fileInput, cropSheet } = usePhotoCropPicker(hi, (blob) => {
+    onChange({ blob, remove: false });
+    return true;
+  });
+
+  useEffect(() => {
+    if (!change.blob) {
+      setPendingUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(change.blob);
+    setPendingUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [change.blob]);
+
+  const previewUrl = pendingUrl || existingUrl;
+
+  return (
+    <div>
+      <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+        {hi ? "फ़ोटो" : "Photo"}
+      </span>
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          disabled={!canEdit}
+          onClick={openPicker}
+          title={
+            canEdit
+              ? hi
+                ? "फ़ोटो पर दबाकर camera/gallery से बदलिए"
+                : "Tap the photo to change it from camera/gallery"
+              : undefined
+          }
+          aria-label={
+            canEdit
+              ? hi
+                ? "फ़ोटो बदलिए"
+                : "Change photo"
+              : name
+          }
+          className={`relative shrink-0 rounded-full ${
+            canEdit ? "cursor-pointer" : "cursor-default"
+          }`}
+        >
+          {previewUrl && previewUrl !== failedPreview ? (
+            <img
+              src={previewUrl}
+              alt={name}
+              onError={() => setFailedPreview(previewUrl)}
+              className="w-16 h-16 rounded-full object-cover shrink-0"
+            />
+          ) : (
+            <div className="w-16 h-16 rounded-full bg-navy-50 dark:bg-navy-800 text-navy-800 dark:text-gold-400 text-base font-bold flex items-center justify-center shrink-0">
+              {initials(name || "?")}
+            </div>
+          )}
+          {canEdit && (
+            <span className="absolute bottom-0 right-0 w-6 h-6 rounded-full bg-emerald-700 text-white ring-2 ring-white dark:ring-slate-900 flex items-center justify-center">
+              <Camera size={13} />
+            </span>
+          )}
+        </button>
+        {canEdit && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={openPicker}
+            >
+              <Camera size={14} />
+              {previewUrl
+                ? hi
+                  ? "फ़ोटो बदलिए"
+                  : "Change Photo"
+                : hi
+                  ? "फ़ोटो लगाइए"
+                  : "Add Photo"}
+            </Button>
+            {(previewUrl || change.blob) && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => onChange({ blob: null, remove: !!photoUrl })}
+              >
+                <Trash2 size={14} />
+                {hi ? "फ़ोटो हटाइए" : "Remove Photo"}
+              </Button>
+            )}
+            <span className="text-[11px] text-slate-500">
+              {hi
+                ? "फ़ोटो पर दबाइए — camera/gallery से चुनकर गोल कटेगी, 300×300, 30KB से कम।"
+                : "Tap the photo — pick from camera/gallery; cropped in a circle to 300×300, under 30 KB."}
+            </span>
+          </div>
+        )}
+      </div>
+      {fileInput}
+      {cropSheet}
     </div>
+  );
+};
+
+/**
+ * सूची/प्रोफ़ाइल की फ़ोटो पर सीधा दबाकर बदलना — पुराने system जैसा।
+ * दबाते ही camera/gallery खुलता है, चुनते ही गोल crop, फिर 300x300
+ * (<30KB) होकर सीधे सहेज जाती है; form खोलना नहीं पड़ता।
+ * canEdit न हो तो सिर्फ़ फ़ोटो दिखती है।
+ */
+export const EditableAvatar: React.FC<{
+  name: string;
+  photoUrl?: string | null;
+  kind: PhotoKind;
+  recordId?: string | null;
+  hi: boolean;
+  canEdit?: boolean;
+  className?: string;
+  textClassName?: string;
+  onSaved?: (path: string) => void | Promise<void>;
+}> = ({
+  name,
+  photoUrl,
+  kind,
+  recordId,
+  hi,
+  canEdit = false,
+  className = "w-10 h-10",
+  textClassName = "text-xs",
+  onSaved,
+}) => {
+  const { toast } = useToast();
+  const [saved, setSaved] = useState<{ id: string; path: string } | null>(null);
+  const editable = canEdit && !!recordId;
+
+  // सूची ताज़ा होकर नई फ़ोटो आ जाए तो स्थानीय प्रति छोड़ दीजिए
+  useEffect(() => {
+    if (saved && photoUrl === saved.path) setSaved(null);
+  }, [photoUrl, saved]);
+
+  const { openPicker, fileInput, cropSheet, busy } = usePhotoCropPicker(
+    hi,
+    async (blob) => {
+      if (!recordId) return false;
+      try {
+        const path = await uploadPhoto(kind, recordId, blob, photoUrl);
+        setSaved({ id: recordId, path });
+        toast(hi ? "फ़ोटो सहेज गई।" : "Photo saved.");
+        await onSaved?.(path);
+        return true;
+      } catch {
+        toast(
+          hi
+            ? "फ़ोटो सहेज नहीं सकी। फिर प्रयास कीजिए।"
+            : "The photo could not be saved. Please try again.",
+          { tone: "error" }
+        );
+        return false;
+      }
+    }
+  );
+
+  const effectiveUrl =
+    saved && recordId && saved.id === recordId ? saved.path : photoUrl;
+
+  if (!editable) {
+    return (
+      <Avatar
+        name={name}
+        photoUrl={effectiveUrl}
+        className={className}
+        textClassName={textClassName}
+      />
+    );
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={(e) => {
+          e.stopPropagation();
+          openPicker();
+        }}
+        title={
+          hi
+            ? "फ़ोटो पर दबाकर camera/gallery से बदलिए"
+            : "Tap the photo to change it from camera/gallery"
+        }
+        aria-label={hi ? `${name} की फ़ोटो बदलिए` : `Change photo of ${name}`}
+        className="relative shrink-0 rounded-full cursor-pointer disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+      >
+        <Avatar
+          name={name}
+          photoUrl={effectiveUrl}
+          className={className}
+          textClassName={textClassName}
+        />
+        <span className="absolute -bottom-0.5 -right-0.5 w-[18px] h-[18px] rounded-full bg-emerald-700 text-white ring-2 ring-white dark:ring-slate-900 flex items-center justify-center pointer-events-none">
+          {busy ? (
+            <Loader2 size={10} className="animate-spin" />
+          ) : (
+            <Camera size={10} />
+          )}
+        </span>
+      </button>
+      {fileInput}
+      {cropSheet}
+    </>
   );
 };

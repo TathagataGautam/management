@@ -58,7 +58,7 @@ import {
 import { BehaviourNotes } from "../components/BehaviourNotes";
 import { StudentDocumentsPanel } from "../components/port/StudentDocuments";
 import {
-  Avatar,
+  EditableAvatar,
   PhotoField,
   emptyPhotoChange,
   type PhotoChange,
@@ -1474,10 +1474,15 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                         >
                           <td className="py-2.5 pr-3">
                             <div className="flex items-center gap-2.5">
-                              <Avatar
+                              <EditableAvatar
                                 name={s.name}
                                 photoUrl={s.photo_url}
+                                kind="students"
+                                recordId={s.id}
+                                hi={hi}
+                                canEdit={isManager}
                                 className="w-9 h-9"
+                                onSaved={() => refreshCore(true)}
                               />
                               <div className="min-w-0">
                                 <button
@@ -1675,10 +1680,15 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                     <div key={s.id} className="py-3.5 first:pt-0 last:pb-0 space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <Avatar
+                          <EditableAvatar
                             name={s.name}
                             photoUrl={s.photo_url}
+                            kind="students"
+                            recordId={s.id}
+                            hi={hi}
+                            canEdit={isManager}
                             className="w-10 h-10"
+                            onSaved={() => refreshCore(true)}
                           />
                           <div className="min-w-0">
                             <button
@@ -2301,11 +2311,16 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             return (
               <div className="space-y-4">
                 <div className="flex items-center gap-3">
-                  <Avatar
+                  <EditableAvatar
                     name={s.name}
                     photoUrl={s.photo_url}
+                    kind="students"
+                    recordId={s.id}
+                    hi={hi}
+                    canEdit={isManager}
                     className="w-16 h-16"
                     textClassName="text-base"
+                    onSaved={() => refreshCore(true)}
                   />
                   <div className="min-w-0">
                     <div className="text-lg font-bold text-slate-900 dark:text-white truncate">
