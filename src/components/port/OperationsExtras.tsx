@@ -404,8 +404,8 @@ export const DashboardLinkPanel: React.FC = () => {
 
       <p className="text-xs text-slate-500 dark:text-slate-400 px-0.5">
         {tx(
-          "Absent, fees, birthday and every other message can be changed in Settings → Templates (Admin only).",
-          "अनुपस्थिति, फीस, जन्मदिन और बाकी सारे संदेश Settings के ‘संदेश और पत्र’ में बदले जा सकते हैं (केवल Admin)।"
+          "Absent, fees, birthday and every other message can be changed in Settings → SMS Template (Admin only).",
+          "अनुपस्थिति, फीस, जन्मदिन और बाकी सारे संदेश Settings के ‘SMS Template’ में बदले जा सकते हैं (केवल Admin)।"
         )}
       </p>
     </div>

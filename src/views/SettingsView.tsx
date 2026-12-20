@@ -255,7 +255,7 @@ const GUIDE_SECTIONS: Array<[[string, string], [string, string]]> = [
   [["7. हिसाब और वेतन", "7. Accounts and Salary"], ["आय, ख़र्च और बचत महीने-वार दिखते हैं। कुल संग्रह और वेतन केवल Admin को दिखता है।", "Income, expenses and savings show month-wise. Total collection and salary are visible only to Admin."]],
   [["8. हटाना और वापस लाना", "8. Delete and Restore"], ["निष्क्रिय या हटाने से पहले पूरा नाम लिखना होगा। ग़लती हो जाए तो Settings की गतिविधि विवरण से पूर्ववत कीजिए।", "Type the full name before making inactive or deleting. If something goes wrong, undo it from Activity Log in Settings."]],
   [["9. प्रति (Backup)", "9. Backup"], ["रोज़ रात 8 बजे Admin पूरी प्रति उतारकर Drive पर रखिए।", "Every night at 8, Admin should download the full backup and keep it on Drive."]],
-  [["10. संदेश और पत्र", "10. Templates"], ["Settings के ‘संदेश और पत्र’ में Admin हर SMS, WhatsApp संदेश, प्रवेश/नियुक्ति पत्र, रसीद की पंक्ति और शर्तें बदल सकता है। {name} जैसी जगह पर असली नाम और रकम अपने आप आएगी।", "In Settings → Templates, Admin can change every SMS, WhatsApp message, admission/joining letter, receipt note and terms. Places like {name} fill themselves with the real name and amount."]],
+  [["10. SMS Template", "10. SMS Template"], ["Settings के ‘SMS Template’ में Admin हर SMS, WhatsApp संदेश, प्रवेश/नियुक्ति पत्र, रसीद की पंक्ति और शर्तें बदल सकता है। {name} जैसी जगह पर असली नाम और रकम अपने आप आएगी।", "In Settings → SMS Template, Admin can change every SMS, WhatsApp message, admission/joining letter, receipt note and terms. Places like {name} fill themselves with the real name and amount."]],
 ];
 
 export const SettingsView: React.FC<{ initialSub?: string }> = ({
@@ -287,7 +287,12 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     if (sub === "sms" && isManager) return "sms";
     // Purane pate (#/settings/birthday, #/settings/terms) ab ek hi
     // Templates hisse par khulte hain.
-    if (["birthday", "terms", "templates"].includes(sub) && isAdmin)
+    if (
+      ["birthday", "terms", "templates", "sms-template", "sms-templates"].includes(
+        sub
+      ) &&
+      isAdmin
+    )
       return "templates";
     if (
       ["backup", "rights", "brand", "security", "upi", "logins"].includes(sub) &&
@@ -1534,6 +1539,16 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 },
               ]
             : []),
+          // SMS Template tab aage rakha hai taaki phone par bina
+          // patti khiskaye dikh jaye; naam bhi saaf "SMS Template".
+          ...(isAdmin
+            ? [
+                {
+                  id: "templates",
+                  label: "SMS Template",
+                },
+              ]
+            : []),
           ...(isAdmin
             ? [
                 {
@@ -1548,14 +1563,6 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 {
                   id: "brand",
                   label: hi ? "अकादमी लोगो" : "Academy Logo",
-                },
-              ]
-            : []),
-          ...(isAdmin
-            ? [
-                {
-                  id: "templates",
-                  label: hi ? "संदेश और पत्र" : "Templates",
                 },
               ]
             : []),

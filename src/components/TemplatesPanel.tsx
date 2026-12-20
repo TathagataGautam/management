@@ -206,7 +206,7 @@ export const TemplatesPanel: React.FC = () => {
     <div className="space-y-4">
       <Card>
         <SectionHeader
-          title={hi ? "संदेश और पत्र (Templates)" : "Messages & Letters (Templates)"}
+          title={hi ? "SMS Template — संदेश और पत्र" : "SMS Template — Messages & Letters"}
           subtitle={
             hi
               ? "SMS, WhatsApp, प्रवेश/नियुक्ति पत्र, रसीद और शर्तें — सब यहीं से बदलिए। {name} जैसी जगह पर असली नाम, रकम और तिथि अपने आप आएगी।"

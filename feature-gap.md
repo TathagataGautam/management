@@ -172,3 +172,7 @@ Baki: push parent karega; phone live janch; documents bucket/table aur kuch sche
 - Niyam vaise hi: janmadin sirf button par, poora naam jaisa likha; SMS 70 akshar me laane ke liye naam chhota, link kabhi kata nahi; pravesh-patra sharten hamesha Devanagari, niyukti patra chuni bhasha me. Purani kunji (birthday_sms_template, absent_sms_template, sms_tpl_absent, admission_terms, joining_terms) padhi aur save par likhi bhi jati hain.
 - Naya schema: schema_templates.sql (schema.sql Section 50) — Supabase me chalana baki hai. Isse template sab sakriya login padhenge (badalna sirf Admin) aur sms_queue me absent_streak prakar judega. Na chala ho to Admin/Principal ke badle sandesh chalenge, teacher ke bheje SMS me mool sandesh ja sakta hai; lagatar anupasthiti SMS purane prakar se jayega.
 Baki: schema_templates.sql chalana; phone par Templates screen + ek-ek SMS/patra live jaanch.
+
+## SMS Template tab phone par dikhai (20 Dec 2026)
+- TemplatesPanel sahi judaa tha, sirf Admin ko; par tab ka naam "संदेश और पत्र" tha aur phone par khisakne wali patti me paanchva tha — isliye nahi dikha.
+- Tab ka naam saaf "SMS Template" kiya, SMS tab ke turant baad aage rakha; panel shirshak "SMS Template — संदेश और पत्र"; #/settings/sms-template pata bhi khulta hai.
