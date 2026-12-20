@@ -1206,10 +1206,10 @@ export const PortalView: React.FC<{
   const todayStr = todayISO();
 
   return (
-    <div className="min-h-dvh bg-[#F4F6FA] dark:bg-[#09111E] py-6 px-3 sm:px-5">
+    <div className="min-h-dvh bg-[#F4F6FA] dark:bg-[#09111E] py-4 sm:py-6 px-3 sm:px-5 overflow-x-clip">
       <div className="max-w-3xl mx-auto space-y-4">
         {/* Header Brand Bar */}
-        <div className="bg-navy-900 text-white rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-3">
+        <div className="bg-navy-900 text-white rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <img
               src={ACADEMY_INFO.defaultLogo}
@@ -1224,7 +1224,7 @@ export const PortalView: React.FC<{
               <div className="text-xs text-gold-300 truncate">{portalSubtitle}</div>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0 print:hidden">
+          <div className="flex flex-wrap items-center gap-2 sm:shrink-0 print:hidden">
             <button
               type="button"
               onClick={() => setLang((l) => (l === "en" ? "hi" : "en"))}
@@ -1295,7 +1295,7 @@ export const PortalView: React.FC<{
           <div className="space-y-4">
             {/* Sibling Switcher */}
             {students.length > 1 && (
-              <div className="flex items-center gap-2 overflow-x-auto pb-1 print:hidden">
+              <div className="flex flex-wrap items-stretch gap-2 print:hidden">
                 {students.map((st, idx) => (
                   <button
                     key={st.id}
@@ -1304,7 +1304,7 @@ export const PortalView: React.FC<{
                       setStudentIdx(idx);
                       setTab("overview");
                     }}
-                    className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap border cursor-pointer transition-colors ${
+                    className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold whitespace-normal leading-snug text-left border cursor-pointer transition-colors ${
                       idx === studentIdx
                         ? "bg-navy-900 text-white border-navy-900 dark:bg-gold-500 dark:text-navy-950 dark:border-gold-500"
                         : "bg-white dark:bg-[#101B2E] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-[#1F2F47]"

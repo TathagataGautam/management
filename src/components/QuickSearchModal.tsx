@@ -339,7 +339,7 @@ export const QuickSearchModal: React.FC<{
 
   return (
     <div
-      className="fixed inset-0 z-[65] flex items-start justify-center pt-14 sm:pt-20 px-4 bg-navy-950/60 backdrop-blur-[2px] animate-fade-in no-print"
+      className="fixed inset-0 z-[65] flex items-start justify-center pt-10 sm:pt-20 px-3 sm:px-4 bg-navy-950/60 backdrop-blur-[2px] animate-fade-in no-print"
       onClick={onClose}
     >
       <div
@@ -365,7 +365,7 @@ export const QuickSearchModal: React.FC<{
             type="button"
             onClick={onClose}
             aria-label={L("Close", "बंद करें")}
-            className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
           >
             <X size={18} />
           </button>

@@ -389,7 +389,7 @@ export const TemplatesPanel: React.FC = () => {
         })
       )}
 
-      <div className="sticky bottom-3 z-10">
+      <div className="sticky bottom-20 lg:bottom-3 z-10">
         <Card className="flex flex-wrap items-center justify-between gap-2.5 shadow-lg">
           <span className="text-sm text-slate-700 dark:text-slate-200">
             {changed.length > 0

@@ -800,13 +800,13 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
-            className="w-auto tabular-nums"
+            className="w-full sm:w-auto tabular-nums"
           />
         </div>
       </div>
 
       {/* Horizontal Touch Date Scroller */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+      <div className="grid grid-cols-7 gap-1.5">
         {recentDays.map((d) => {
           const active = d.iso === date;
           return (
@@ -815,7 +815,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
               type="button"
               onClick={() => setDate(d.iso)}
               className={cn(
-                "min-w-[54px] min-h-[58px] px-2.5 py-2 rounded-xl flex flex-col items-center justify-center border transition-colors cursor-pointer shrink-0 tabular-nums",
+                "min-w-0 min-h-[56px] px-0.5 py-2 rounded-xl flex flex-col items-center justify-center border transition-colors cursor-pointer tabular-nums",
                 active
                   ? "bg-navy-900 text-white border-navy-900 dark:bg-gold-500 dark:text-navy-950 dark:border-gold-500"
                   : "bg-white dark:bg-[#101B2E] border-slate-200 dark:border-[#1F2F47] text-slate-700 dark:text-slate-300"
@@ -1378,7 +1378,7 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
 
       {/* Sticky Thumb-Zone Save Bar */}
       {(tab === "students" || tab === "staff") && (
-        <div className="fixed bottom-[64px] lg:bottom-5 right-4 left-4 lg:left-auto z-20 flex justify-end gap-2 pointer-events-none no-print">
+        <div className="fixed bottom-[calc(70px+env(safe-area-inset-bottom))] lg:bottom-5 right-3 left-3 lg:left-auto z-20 flex justify-end gap-2 pointer-events-none no-print">
           {tab === "students" ? (
             <>
               <Button

@@ -1122,7 +1122,7 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
             </div>
           </div>
           {enqView === "board" ? (
-            <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
+            <div className="flex flex-col md:flex-row gap-3 md:overflow-x-auto pb-2">
               {ENQ_STATUSES.map((status, colIdx) => {
                 const q = enqSearch.trim().toLowerCase();
                 const col = enquiries
@@ -1141,7 +1141,7 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
                 return (
                   <div
                     key={status}
-                    className="w-64 shrink-0 rounded-xl border border-slate-200 dark:border-[#1F2F47] bg-slate-50 dark:bg-[#0D1626] p-2.5"
+                    className="w-full md:w-64 md:shrink-0 rounded-xl border border-slate-200 dark:border-[#1F2F47] bg-slate-50 dark:bg-[#0D1626] p-2.5"
                   >
                     <div className="flex items-center justify-between px-1 pb-2">
                       <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">

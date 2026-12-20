@@ -1828,7 +1828,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
 
       {tab === "payroll" && isAdmin && (
         <div className="space-y-4">
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {[
               {
                 label: hi

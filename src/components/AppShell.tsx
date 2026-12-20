@@ -278,7 +278,7 @@ export const AppShell: React.FC<{
           onClick={() => setDrawerOpen(false)}
         >
           <div
-            className="w-72 max-w-[85vw] h-full shadow-2xl animate-drawer-in"
+            className="w-[min(320px,88vw)] h-full shadow-2xl animate-drawer-in"
             onClick={(e) => e.stopPropagation()}
           >
             {renderSidebarNav(true)}
@@ -296,8 +296,8 @@ export const AppShell: React.FC<{
         <OfflineBanner />
 
         {/* Compact Top Header (<= 56px on mobile, 64px on desktop) */}
-        <header className="sticky top-0 z-20 h-[54px] lg:h-16 px-3 sm:px-6 bg-white/95 dark:bg-[#101B2E]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#1F2F47] flex items-center justify-between gap-3 no-print safe-pt">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <header className="sticky top-0 z-20 min-h-[54px] lg:h-16 px-2.5 sm:px-6 bg-white/95 dark:bg-[#101B2E]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#1F2F47] flex items-center justify-between gap-3 no-print safe-pt">
+          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
@@ -325,7 +325,7 @@ export const AppShell: React.FC<{
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
@@ -436,7 +436,7 @@ export const AppShell: React.FC<{
         </header>
 
         {/* Scrollable Workspace Content */}
-        <main className="flex-1 w-full max-w-[1400px] mx-auto px-3.5 sm:px-6 py-4 sm:py-6 pb-20 lg:pb-8">
+        <main className="flex-1 w-full min-w-0 max-w-[1400px] mx-auto px-3 sm:px-6 py-3.5 sm:py-6 pb-24 lg:pb-8">
           {coreError && (
             <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
               {lang === "hi"
@@ -450,7 +450,7 @@ export const AppShell: React.FC<{
         {/* Mobile Fixed Bottom Tab Bar (<= 60px + safe area) */}
         <nav
           aria-label={lang === "hi" ? "मुख्य सूची" : "Primary mobile navigation"}
-          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-[58px] bg-white/95 dark:bg-[#101B2E]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#1F2F47] grid grid-cols-5 items-center safe-pb no-print"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 min-h-[62px] bg-white/95 dark:bg-[#101B2E]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#1F2F47] grid grid-cols-5 items-center safe-pb no-print"
         >
           {bottomTabs.map((tab) => {
             const Icon = tab.icon;
@@ -465,7 +465,7 @@ export const AppShell: React.FC<{
                     : handleSelect(tab.id)
                 }
                 className={cn(
-                  "flex flex-col items-center justify-center gap-0.5 h-full min-h-[44px] cursor-pointer transition-colors",
+                  "flex flex-col items-center justify-center gap-0.5 h-full min-h-[52px] min-w-0 px-0.5 cursor-pointer transition-colors",
                   active
                     ? "text-navy-900 dark:text-gold-400"
                     : "text-slate-500 dark:text-slate-400"
@@ -475,7 +475,7 @@ export const AppShell: React.FC<{
                   size={20}
                   className={cn(active && "text-gold-600 dark:text-gold-400")}
                 />
-                <span className="text-[10px] font-medium leading-none tracking-tight">
+                <span className="text-[10px] font-medium leading-tight tracking-tight max-w-full truncate">
                   {tab.label}
                 </span>
               </button>

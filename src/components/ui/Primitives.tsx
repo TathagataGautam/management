@@ -27,15 +27,15 @@ export const Button: React.FC<ButtonProps> = ({
       "bg-red-700 text-white hover:bg-red-800 dark:bg-red-600 dark:hover:bg-red-500",
   };
   const sizes = {
-    sm: "min-h-[36px] px-3 py-1.5 text-xs gap-1.5",
-    md: "min-h-[42px] px-4 py-2 text-sm gap-2",
+    sm: "min-h-[40px] px-3 py-1.5 text-xs gap-1.5",
+    md: "min-h-[44px] px-4 py-2 text-sm gap-2",
     lg: "min-h-[48px] px-5 py-2.5 text-sm gap-2",
   };
   return (
     <button
       {...props}
       className={cn(
-        "inline-flex items-center justify-center rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99]",
+        "inline-flex items-center justify-center rounded-lg font-medium whitespace-normal text-center leading-snug max-w-full transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99]",
         variants[variant],
         sizes[size],
         className
@@ -52,8 +52,8 @@ export const Card: React.FC<{
 }> = ({ children, className, padded = true }) => (
   <div
     className={cn(
-      "bg-white dark:bg-[#101B2E] border border-slate-200 dark:border-[#1F2F47] rounded-xl",
-      padded && "p-4 sm:p-5",
+      "bg-white dark:bg-[#101B2E] border border-slate-200 dark:border-[#1F2F47] rounded-xl min-w-0 max-w-full",
+      padded && "p-3.5 sm:p-5",
       className
     )}
   >
@@ -67,7 +67,7 @@ export const SectionHeader: React.FC<{
   subtitle?: string;
   action?: React.ReactNode;
 }> = ({ title, subtitle, action }) => (
-  <div className="flex items-start justify-between gap-3 mb-4">
+  <div className="flex flex-col min-[520px]:flex-row min-[520px]:items-start min-[520px]:justify-between gap-3 mb-4">
     <div className="min-w-0">
       <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100 leading-tight">
         {title}
@@ -78,7 +78,7 @@ export const SectionHeader: React.FC<{
         </p>
       )}
     </div>
-    {action && <div className="shrink-0 flex items-center gap-2">{action}</div>}
+    {action && <div className="flex flex-wrap items-center gap-2 [&>button]:flex-1 min-[520px]:[&>button]:flex-none">{action}</div>}
   </div>
 );
 
@@ -104,7 +104,7 @@ export const StatCard: React.FC<{
       type={onClick ? "button" : undefined}
       onClick={onClick}
       className={cn(
-        "w-full text-left bg-white dark:bg-[#101B2E] border border-slate-200 dark:border-[#1F2F47] rounded-xl p-4 transition-colors",
+        "w-full min-w-0 text-left bg-white dark:bg-[#101B2E] border border-slate-200 dark:border-[#1F2F47] rounded-xl p-3.5 sm:p-4 transition-colors",
         onClick && "hover:border-slate-300 dark:hover:border-slate-600 cursor-pointer"
       )}
     >
@@ -121,11 +121,11 @@ export const StatCard: React.FC<{
           {icon}
         </span>
       </div>
-      <div className="mt-2 font-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums leading-tight">
+      <div className="mt-2 font-display text-[1.35rem] sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums leading-tight break-words">
         {value}
       </div>
       {meta && (
-        <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
+        <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums leading-snug">
           {meta}
         </div>
       )}
@@ -154,7 +154,7 @@ export const StatusText: React.FC<{
 
 /* -------------------- Form Controls -------------------- */
 const fieldBase =
-  "w-full min-h-[42px] px-3 py-2 rounded-lg text-sm bg-white dark:bg-[#0D1626] border border-slate-200 dark:border-[#243651] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-gold-500 focus:ring-2 focus:ring-gold-500/20 transition-colors";
+  "w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg text-sm bg-white dark:bg-[#0D1626] border border-slate-200 dark:border-[#243651] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-gold-500 focus:ring-2 focus:ring-gold-500/20 transition-colors";
 
 export const Field: React.FC<{
   label: string;
@@ -162,7 +162,7 @@ export const Field: React.FC<{
   required?: boolean;
   children: React.ReactNode;
 }> = ({ label, hint, required, children }) => (
-  <label className="block">
+  <label className="block min-w-0">
     <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
       {label}
       {required && <span className="text-rose-600 ml-0.5">*</span>}
@@ -294,13 +294,13 @@ export const Sheet: React.FC<{
         <div className="sm:hidden pt-2.5 pb-1 flex justify-center">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
         </div>
-        <div className="flex items-start justify-between gap-3 px-5 py-3.5 border-b border-slate-200 dark:border-[#1F2F47]">
+        <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-[#1F2F47]">
           <div className="min-w-0">
-            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white truncate">
+            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white leading-snug break-words">
               {title}
             </h3>
             {subtitle && (
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
                 {subtitle}
               </p>
             )}
@@ -314,9 +314,9 @@ export const Sheet: React.FC<{
             <X size={18} />
           </button>
         </div>
-        <div className="p-5 overflow-y-auto flex-1">{children}</div>
+        <div className="p-4 sm:p-5 overflow-y-auto overflow-x-hidden flex-1 min-w-0">{children}</div>
         {footer && (
-          <div className="px-5 py-3.5 border-t border-slate-200 dark:border-[#1F2F47] flex items-center justify-end gap-2 bg-slate-50/70 dark:bg-[#0D1626] rounded-b-none sm:rounded-b-2xl safe-pb">
+          <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 dark:border-[#1F2F47] flex flex-wrap items-center justify-end gap-2 bg-slate-50/70 dark:bg-[#0D1626] rounded-b-none sm:rounded-b-2xl safe-pb [&>button]:flex-1 sm:[&>button]:flex-none">
             {footer}
           </div>
         )}
@@ -442,7 +442,7 @@ export const SegmentedTabs: React.FC<{
   active: string;
   onChange: (id: string) => void;
 }> = ({ tabs, active, onChange }) => (
-  <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0D1626] border border-slate-200/80 dark:border-[#1F2F47] overflow-x-auto max-w-full">
+  <div className="flex flex-wrap items-stretch gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0D1626] border border-slate-200/80 dark:border-[#1F2F47] max-w-full">
     {tabs.map((tab) => {
       const isActive = tab.id === active;
       return (
@@ -451,7 +451,7 @@ export const SegmentedTabs: React.FC<{
           type="button"
           onClick={() => onChange(tab.id)}
           className={cn(
-            "px-3 py-1.5 min-h-[34px] rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums",
+            "px-2.5 py-1.5 min-h-[44px] rounded-md text-xs font-medium whitespace-normal leading-snug text-center flex-1 basis-[calc(50%-0.25rem)] sm:basis-auto transition-colors cursor-pointer tabular-nums",
             isActive
               ? "bg-white dark:bg-[#192842] text-navy-900 dark:text-white shadow-xs"
               : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
@@ -503,7 +503,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         <div
           role="status"
           className={cn(
-            "fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-[60] max-w-[92vw] flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-medium shadow-lg no-print animate-fade-in",
+            "fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-[60] w-[calc(100vw-1.5rem)] sm:w-auto max-w-[92vw] flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-medium shadow-lg no-print animate-fade-in",
             item.tone === "error"
               ? "bg-rose-900 text-white"
               : item.tone === "success"
@@ -511,7 +511,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 : "bg-slate-900 text-white"
           )}
         >
-          <span>{item.message}</span>
+          <span className="min-w-0 flex-1 leading-snug">{item.message}</span>
           {item.onUndo && (
             <button
               type="button"

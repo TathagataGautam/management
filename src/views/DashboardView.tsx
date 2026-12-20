@@ -870,7 +870,7 @@ export const DashboardView: React.FC<{
           </p>
         </div>
 
-        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+        <div className="flex flex-wrap items-stretch gap-2 [&>button]:flex-1 sm:[&>button]:flex-none">
           <Button size="sm" onClick={() => onNavigate({ id: "fees" })}>
             <Wallet size={14} />
             {t("collectFee")}

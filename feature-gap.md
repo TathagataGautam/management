@@ -211,3 +211,11 @@ Baki: Supabase me schema_past_attendance_admin.sql chalana (pichhli browser kosh
 - Academics: test edit, timetable edit/note/aaj ki class, date-sheet edit/prefill/bhejna, admit batch print-all, result card, poori merit document+SMS sabko, chhutti/atirikt kaksha SMS, behaviour SMS, enquiry board+dar.
 - Dashboard/Portal/Docs/Settings: absent list/SMS, aaj class, batch ladke/ladkiyan, KPI/due/estimate/backup reminder; logged-in student/parent portal + signup role; document image share/download + bhasha toggle; backup share+tarikh, pending user, login history, own undo, trash vistaar, SMS cancel, guide vistaar, logo hatana.
 Baki saaf: push parent karega; phone live janch; kuch schema/RPC live pushti (parent_view fields, sms kind holiday, login_history); teacher batch tick login judne par hi save; Add&Link form prefill; logged-in portal UPI/merit.
+
+## Mobile UI 360px (20 Dec 2026 raat)
+- Login: mobile par brand patti chhoti, marketing hissa chhupa, form turant dikhta hai.
+- Header/bottom menu/drawer 360px ke hisaab se; main padding aur bottom jagah theek.
+- Button/tab/section-header/sheet footer wrap hote hain, kata nahi; tab khiskane wali patti nahi, ek screen par saaf rows.
+- Input 16px (zoom nahi), 44px touch; table sirf apne dabbe me khisakti hai, page sideways nahi.
+- Dashboard quick action, attendance 7 din, enquiry board, portal header/sibling, staff payroll stats, document preview mobile par theek.
+Baki: push parent karega; phone par 360px live janch.

@@ -211,7 +211,7 @@ export const AuthView: React.FC<{
   return (
     <div className="min-h-dvh grid grid-cols-1 lg:grid-cols-12 bg-[#F4F6FA] dark:bg-[#09111E]">
       {/* Left Institutional Navy Brand Panel */}
-      <aside className="lg:col-span-5 xl:col-span-5 bg-navy-900 text-white px-6 py-8 sm:px-10 lg:px-12 lg:py-12 flex flex-col justify-between relative overflow-hidden">
+      <aside className="lg:col-span-5 xl:col-span-5 bg-navy-900 text-white px-5 py-5 sm:px-10 sm:py-8 lg:px-12 lg:py-12 flex flex-col justify-between relative overflow-hidden">
         <div
           aria-hidden="true"
           className="absolute -right-24 -top-24 w-72 h-72 rounded-full border border-gold-500/15"
@@ -228,14 +228,14 @@ export const AuthView: React.FC<{
             className="w-12 h-12 rounded-xl object-cover ring-2 ring-gold-500/50 bg-white shrink-0"
           />
           <div>
-            <div className="font-display text-lg font-bold tracking-tight leading-tight">
+            <div className="font-display text-base sm:text-lg font-bold tracking-tight leading-tight">
               {lang === "hi" ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn}
             </div>
             <div className="text-xs text-gold-300/90 mt-0.5">{t("appSub")}</div>
           </div>
         </div>
 
-        <div className="relative my-8 lg:my-0 max-w-md">
+        <div className="relative hidden sm:block my-8 lg:my-0 max-w-md">
           <h1 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-white leading-tight [text-wrap:balance]">
             {hi
               ? "कोचिंग और लाइब्रेरी का व्यवस्थित प्रबंधन।"
@@ -282,7 +282,7 @@ export const AuthView: React.FC<{
       </aside>
 
       {/* Right Form Panel */}
-      <main className="lg:col-span-7 xl:col-span-7 flex flex-col justify-between p-6 sm:p-10 lg:p-12">
+      <main className="lg:col-span-7 xl:col-span-7 flex flex-col justify-between px-5 py-4 sm:p-10 lg:p-12 min-w-0">
         <div className="flex justify-end">
           <button
             type="button"
@@ -294,7 +294,7 @@ export const AuthView: React.FC<{
           </button>
         </div>
 
-        <div className="w-full max-w-md mx-auto my-8">
+        <div className="w-full max-w-md mx-auto my-5 sm:my-8 min-w-0">
           {mode !== "login" && mode !== "reset" && mode !== "mfa" && (
             <button
               type="button"

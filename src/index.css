@@ -154,6 +154,53 @@ h1, h2, h3, .font-display {
   }
 }
 
+
+/* Mobile-first safety: 360px par koi screen kata hua na dikhe.
+   Page sideways nahi khisakta; badi table sirf apne dabbe me khisakti hai. */
+@media screen and (max-width: 767px) {
+  html, body, #root {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+  }
+  body { -webkit-tap-highlight-color: transparent; }
+  main, section, article, form, fieldset { min-width: 0; max-width: 100%; }
+  main .grid > *, main .flex > * { min-width: 0; }
+  img, svg, canvas, video { max-width: 100%; }
+  button, a { touch-action: manipulation; }
+  button { max-width: 100%; overflow-wrap: anywhere; }
+  a { overflow-wrap: anywhere; }
+  input:not([type="checkbox"]):not([type="radio"]),
+  select, textarea {
+    font-size: 16px !important; /* phone par apne-aap zoom nahi hoga */
+    min-height: 44px;
+    max-width: 100%;
+  }
+  input[type="date"], input[type="time"], input[type="month"] {
+    min-width: 0;
+    width: 100%;
+  }
+  .overflow-x-auto {
+    max-width: 100%;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+  }
+  table { max-width: 100%; font-size: 13px; }
+  th, td { overflow-wrap: anywhere; }
+  .recharts-wrapper, .recharts-surface { max-width: 100% !important; }
+  /* 2-column wale chhote card rahenge, par 3+ column mobile par 2 me aayenge */
+  main .grid-cols-3, main .grid-cols-4, main .grid-cols-6,
+  main .grid-cols-8, main .grid-cols-10, main .grid-cols-12 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  h1 { font-size: 1.25rem; line-height: 1.3; overflow-wrap: anywhere; }
+  h2 { overflow-wrap: anywhere; }
+}
+@media screen and (max-width: 380px) {
+  main .grid-cols-2 { gap: 0.625rem; }
+}
+
 /* Clean print layout for Receipts, Salary Slips, ID Cards, Letters & Reports */
 @media print {
   html, body {

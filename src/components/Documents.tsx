@@ -203,6 +203,19 @@ const DOC_CSS = `
 .tpa-doc .id-photo{width:96px;height:118px;margin:0 auto 8px;border:1.5px solid #14532d;border-radius:8px;overflow:hidden;
   display:flex;align-items:center;justify-content:center;color:#5f7266;font-size:13px;background:#f2f9f4}
 .tpa-doc .id-photo img{width:100%;height:100%;object-fit:cover;display:block}
+@media screen and (max-width:640px){
+  .tpa-doc{padding:14px;font-size:13.5px}
+  .tpa-doc .lh-head{gap:10px}
+  .tpa-doc .lh-logo{width:44px;height:44px}
+  .tpa-doc .lh-name{font-size:17px}
+  .tpa-doc .lh-cols{flex-direction:column-reverse}
+  .tpa-doc .lh-photo{margin:0 auto}
+  .tpa-doc .lh-row{gap:10px}
+  .tpa-doc .lh-sign{gap:12px}
+  .tpa-doc .lh-table{font-size:12px}
+  .tpa-doc .lh-table th,.tpa-doc .lh-table td{padding:5px}
+  .tpa-doc .id-box{padding:12px}
+}
 @media print{
   @page{size:A4;margin:12mm}
   body{background:#fff}
