@@ -2783,7 +2783,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             </div>
             <Field label={hi ? "दिन चुनिए" : "Choose Days"}>
               <div className="space-y-2">
-                <div className="flex flex-wrap gap-1.5">
+                <div className="grid grid-cols-7 gap-1 sm:flex sm:flex-wrap sm:gap-1.5">
                   {(hi ? BATCH_DAYS_HI : BATCH_DAYS_EN).map((label, day) => {
                     const on = batchDaysSel.includes(day);
                     return (
@@ -2798,7 +2798,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               : [...batchDaysSel, day].sort((a, b) => a - b)
                           )
                         }
-                        className={`min-h-[44px] px-3 rounded-lg text-sm font-medium cursor-pointer border ${
+                        className={`min-h-[44px] px-0.5 sm:px-3 rounded-lg text-[11px] sm:text-sm font-medium cursor-pointer border ${
                           on
                             ? "bg-emerald-700 text-white border-emerald-700"
                             : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-transparent"
@@ -2809,25 +2809,25 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                     );
                   })}
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap">
                   <button
                     type="button"
                     onClick={() => setBatchDaysSel([0, 1, 2, 3, 4, 5])}
-                    className="min-h-[36px] px-3 rounded-lg text-xs font-medium cursor-pointer bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    className="min-h-[36px] px-1 sm:px-3 rounded-lg text-xs font-medium cursor-pointer bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
                   >
                     {hi ? "सोम–शनि" : "Mon–Sat"}
                   </button>
                   <button
                     type="button"
                     onClick={() => setBatchDaysSel([0, 1, 2, 3, 4, 5, 6])}
-                    className="min-h-[36px] px-3 rounded-lg text-xs font-medium cursor-pointer bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    className="min-h-[36px] px-1 sm:px-3 rounded-lg text-xs font-medium cursor-pointer bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
                   >
                     {hi ? "हर दिन" : "Every day"}
                   </button>
                   <button
                     type="button"
                     onClick={() => setBatchDaysSel([])}
-                    className="min-h-[36px] px-3 rounded-lg text-xs font-medium cursor-pointer bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    className="min-h-[36px] px-1 sm:px-3 rounded-lg text-xs font-medium cursor-pointer bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
                   >
                     {hi ? "साफ़ कीजिए" : "Clear"}
                   </button>
@@ -2836,7 +2836,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             </Field>
             <Field label={hi ? "विषय चुनिए (पूर्णांक सहित)" : "Choose Subjects (with Max Marks)"}>
               <div className="space-y-2">
-                <div className="flex flex-wrap gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
                   {[
                     ...BATCH_SUBJECT_PRESETS,
                     ...batchSubjects
@@ -2856,7 +2856,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               : [...batchSubjects, { name: en, max: 50 }]
                           )
                         }
-                        className={`min-h-[44px] px-3 rounded-lg text-sm font-medium cursor-pointer border ${
+                        className={`min-h-[44px] px-2 sm:px-3 rounded-lg text-[13px] sm:text-sm font-medium cursor-pointer border ${
                           on
                             ? "bg-emerald-700 text-white border-emerald-700"
                             : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-transparent"
@@ -2869,16 +2869,17 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 </div>
                 {batchSubjects.map((sub) => (
                   <div key={sub.name} className="flex items-center gap-2">
-                    <span className="flex-1 text-sm text-slate-700 dark:text-slate-200">
+                    <span className="flex-1 min-w-0 text-sm text-slate-700 dark:text-slate-200">
                       {hi
                         ? BATCH_SUBJECT_PRESETS.find(([en]) => en === sub.name)?.[1] || sub.name
                         : sub.name}
                     </span>
                     <Input
                       type="number"
+                      inputMode="numeric"
                       min={1}
                       aria-label={hi ? "पूर्णांक" : "Max marks"}
-                      className="w-24"
+                      className="w-24 shrink-0 text-center tabular-nums"
                       value={sub.max}
                       onChange={(e) =>
                         setBatchSubjects(
@@ -2894,6 +2895,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                 ))}
                 <div className="flex gap-2">
                   <Input
+                    className="flex-1 min-w-0"
                     value={customSubject}
                     onChange={(e) => setCustomSubject(e.target.value)}
                     placeholder={hi ? "अपना विषय लिखिए" : "Write your own subject"}

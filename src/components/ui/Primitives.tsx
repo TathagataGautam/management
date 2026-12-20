@@ -176,10 +176,84 @@ export const Field: React.FC<{
   </label>
 );
 
+/* Numeric fields: never show a leading zero ("020" / "01000").
+   - Typing after a displayed 0 replaces it instead of appending.
+   - Clearing the field stays empty while typing (no stuck 0); on blur
+     it falls back to the saved value, so empty still saves as 0.
+   - Focus selects the current value so typing replaces it. */
+const stripLeadingZeros = (raw: string): string =>
+  raw.replace(/^(-?)0+(?=\d)/, "$1");
+
 export const Input: React.FC<React.InputHTMLAttributes<HTMLInputElement>> = ({
   className,
+  type,
+  value,
+  onChange,
+  onFocus,
+  onBlur,
   ...props
-}) => <input {...props} className={cn(fieldBase, className)} />;
+}) => {
+  const isNumber = type === "number";
+  // Text being typed in a numeric field; null = follow the value prop.
+  const [typed, setTyped] = useState<string | null>(null);
+  // If the parent changes the value to something other than what was
+  // typed (clamp, auto-calc, reset), follow the parent again.
+  useEffect(() => {
+    if (typed === null) return;
+    const shown = value === undefined || value === null ? "" : String(value);
+    if (shown !== typed && Number(shown || 0) !== Number(typed || 0)) {
+      setTyped(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+  // A width class in className (w-24, w-20...) must win over w-full;
+  // cn() is a plain join, so drop w-full in that case.
+  const base =
+    className && /(^|\s)w-/.test(className)
+      ? fieldBase.replace("w-full ", "")
+      : fieldBase;
+  if (!isNumber) {
+    return (
+      <input
+        {...props}
+        type={type}
+        value={value}
+        onChange={onChange}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        className={cn(base, className)}
+      />
+    );
+  }
+  const display =
+    typed !== null
+      ? typed
+      : value === undefined || value === null
+        ? value
+        : stripLeadingZeros(String(value));
+  return (
+    <input
+      {...props}
+      type={type}
+      value={display}
+      onChange={(e) => {
+        const clean = stripLeadingZeros(e.target.value);
+        if (clean !== e.target.value) e.target.value = clean;
+        setTyped(clean);
+        onChange?.(e);
+      }}
+      onFocus={(e) => {
+        e.target.select();
+        onFocus?.(e);
+      }}
+      onBlur={(e) => {
+        setTyped(null);
+        onBlur?.(e);
+      }}
+      className={cn(base, className)}
+    />
+  );
+};
 
 export const Select: React.FC<React.SelectHTMLAttributes<HTMLSelectElement>> = ({
   className,
