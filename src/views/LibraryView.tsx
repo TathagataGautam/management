@@ -22,6 +22,7 @@ import {
   Copy,
   FileText,
   ExternalLink,
+  ChevronDown,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -299,6 +300,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
     return d.toLocaleDateString("en-CA");
   });
   const [saving, setSaving] = useState(false);
+  const [openMemberId, setOpenMemberId] = useState<string | null>(null);
   const [sendingLinkId, setSendingLinkId] = useState<string | null>(null);
   const [remindingId, setRemindingId] = useState<string | null>(null);
   const [nameConfirm, setNameConfirm] = useState<NameConfirmRequest | null>(null);
@@ -1948,7 +1950,8 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                       ? students.find((s) => s.id === m.student_id)
                       : undefined;
                     return (
-                      <div key={m.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div key={m.id} className="py-3 flex flex-col gap-2.5">
+                        <div className="flex items-center justify-between gap-2.5">
                         <div className="min-w-0">
                           <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
                             {m.name}
@@ -1964,7 +1967,18 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                             {!m.active ? (hi ? " · निष्क्रिय" : " · Inactive") : ""}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                        <button
+                          type="button"
+                          aria-expanded={openMemberId === m.id}
+                          onClick={() => setOpenMemberId(openMemberId === m.id ? null : m.id)}
+                          className="shrink-0 inline-flex items-center gap-1 min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          {hi ? "कार्रवाई" : "Actions"}
+                          <ChevronDown size={14} className={openMemberId === m.id ? "rotate-180 transition-transform" : "transition-transform"} />
+                        </button>
+                        </div>
+                        {openMemberId === m.id && (
+                        <div className="flex items-center gap-2 flex-wrap [&>button]:shrink-0">
                           {isManager && (
                             <Button
                               size="sm"
@@ -2022,6 +2036,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                             </Button>
                           )}
                         </div>
+                        )}
                       </div>
                     );
                   })}

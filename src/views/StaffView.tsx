@@ -12,6 +12,7 @@ import {
   Phone,
   Send,
   X,
+  ChevronDown,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
@@ -132,6 +133,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
           ? "heads"
           : "teachers"
   );
+  const [openCard, setOpenCard] = useState<string | null>(null);
   const [editTeacher, setEditTeacher] = useState<Partial<Teacher> | null>(null);
   const [editStaff, setEditStaff] = useState<Partial<StaffMember> | null>(null);
   const [payments, setPayments] = useState<StaffPayment[]>([]);
@@ -1615,7 +1617,8 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                   return match && (listFilter === "all" || (listFilter === "active" ? tr.active : !tr.active));
                 })
                 .map((tr) => (
-                <div key={tr.id} className="py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                <div key={tr.id} className="py-3 flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <EditableAvatar
                       name={tr.name}
@@ -1637,6 +1640,17 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                       </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    aria-expanded={openCard === "teacher:" + tr.id}
+                    onClick={() => setOpenCard(openCard === "teacher:" + tr.id ? null : "teacher:" + tr.id)}
+                    className="shrink-0 inline-flex items-center gap-1 min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    {hi ? "कार्रवाई" : "Actions"}
+                    <ChevronDown size={14} className={openCard === "teacher:" + tr.id ? "rotate-180 transition-transform" : "transition-transform"} />
+                  </button>
+                  </div>
+                  {openCard === "teacher:" + tr.id && (
                   <div className="flex items-center gap-2 flex-wrap [&>button]:shrink-0">
                     <StatusText tone={tr.active ? "success" : "danger"}>
                       {tr.active ? (hi ? "सक्रिय" : "Active") : hi ? "निष्क्रिय" : "Inactive"}
@@ -1695,6 +1709,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                       </Button>
                     )}
                   </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -1753,7 +1768,8 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                   return match && (listFilter === "all" || (listFilter === "active" ? st.active : !st.active));
                 })
                 .map((st) => (
-                <div key={st.id} className="py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                <div key={st.id} className="py-3 flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <EditableAvatar
                       name={st.name}
@@ -1775,6 +1791,17 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                       </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    aria-expanded={openCard === "staff:" + st.id}
+                    onClick={() => setOpenCard(openCard === "staff:" + st.id ? null : "staff:" + st.id)}
+                    className="shrink-0 inline-flex items-center gap-1 min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    {hi ? "कार्रवाई" : "Actions"}
+                    <ChevronDown size={14} className={openCard === "staff:" + st.id ? "rotate-180 transition-transform" : "transition-transform"} />
+                  </button>
+                  </div>
+                  {openCard === "staff:" + st.id && (
                   <div className="flex items-center gap-2 flex-wrap [&>button]:shrink-0">
                     <StatusText tone={st.active ? "success" : "danger"}>
                       {st.active ? (hi ? "सक्रिय" : "Active") : hi ? "निष्क्रिय" : "Inactive"}
@@ -1819,6 +1846,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                       </Button>
                     )}
                   </div>
+                  )}
                 </div>
               ))}
             </div>
