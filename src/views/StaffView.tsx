@@ -153,14 +153,25 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
   const [teacherPhoto, setTeacherPhoto] =
     useState<PhotoChange>(emptyPhotoChange);
   const [staffPhoto, setStaffPhoto] = useState<PhotoChange>(emptyPhotoChange);
+  // Form me mahine ka vetan (sirf Admin; teacher_private/staff_private)
+  const [teacherSalary, setTeacherSalary] = useState("");
+  const [staffSalary, setStaffSalary] = useState("");
 
   // फ़ॉर्म खुलते ही पिछली फ़ोटो-पसंद साफ़
   useEffect(() => {
-    if (editTeacher) setTeacherPhoto(emptyPhotoChange);
+    if (editTeacher) {
+      setTeacherPhoto(emptyPhotoChange);
+      const tay = editTeacher.id ? monthlySalary[`teacher:${editTeacher.id}`] : undefined;
+      setTeacherSalary(tay ? String(tay) : "");
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editTeacher?.id, !!editTeacher]);
   useEffect(() => {
-    if (editStaff) setStaffPhoto(emptyPhotoChange);
+    if (editStaff) {
+      setStaffPhoto(emptyPhotoChange);
+      const tay = editStaff.id ? monthlySalary[`staff:${editStaff.id}`] : undefined;
+      setStaffSalary(tay ? String(tay) : "");
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editStaff?.id, !!editStaff]);
   const [smsBusy, setSmsBusy] = useState(false);
@@ -288,6 +299,29 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
     };
   }, [payments, thisMonth]);
 
+  // Mahine ka vetan private table me (sirf Admin). Khali chhoda
+  // naya record ho to kuch nahi likhte; purana ho to 0 hoga.
+  const saveMonthlySalary = async (
+    kind: "teacher" | "staff",
+    personId: string | null,
+    value: string,
+    existed: boolean
+  ): Promise<string | null> => {
+    if (!isAdmin || !personId) return null;
+    if (!value.trim() && !existed) return null;
+    const table = kind === "teacher" ? "teacher_private" : "staff_private";
+    const pk = kind === "teacher" ? "teacher_id" : "staff_id";
+    const { error } = await sb.from(table).upsert(
+      {
+        [pk]: personId,
+        monthly_salary: Math.max(0, num(value)),
+        deleted_at: null,
+      },
+      { onConflict: pk }
+    );
+    return error ? error.message : null;
+  };
+
   const saveTeacher = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editTeacher?.name?.trim()) return;
@@ -298,6 +332,10 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
         mobile: editTeacher.mobile?.trim() || null,
         email: editTeacher.email?.trim() || null,
         qualification: editTeacher.qualification?.trim() || null,
+        experience: editTeacher.experience?.trim() || null,
+        dob: editTeacher.dob || null,
+        gender: editTeacher.gender || null,
+        address: editTeacher.address?.trim() || null,
         joining_date: editTeacher.joining_date || todayISO(),
         employment_type: editTeacher.employment_type || "full_time",
         active: editTeacher.active ?? true,
@@ -333,6 +371,14 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
             err instanceof Error ? err.message : String(err);
         }
       }
+      const teacherSalaryError = await saveMonthlySalary(
+        "teacher",
+        savedTeacherId,
+        teacherSalary,
+        !!editTeacher.id
+      );
+      if (teacherSalaryError && !teacherPhotoError)
+        teacherPhotoError = teacherSalaryError;
       await logActivity({
         actor: profile,
         action: editTeacher.id ? "update" : "create",
@@ -368,6 +414,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
       setEditTeacher(null);
       setTeacherPhoto(emptyPhotoChange);
       await refreshCore(true);
+      loadPayroll();
     } catch (err) {
       toast(
         err instanceof Error
@@ -392,7 +439,13 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
         post: editStaff.post?.trim() || "Staff",
         mobile: editStaff.mobile?.trim() || null,
         email: editStaff.email?.trim() || null,
+        qualification: editStaff.qualification?.trim() || null,
+        experience: editStaff.experience?.trim() || null,
+        dob: editStaff.dob || null,
+        gender: editStaff.gender || null,
+        address: editStaff.address?.trim() || null,
         joining_date: editStaff.joining_date || todayISO(),
+        employment_type: editStaff.employment_type || "full_time",
         active: editStaff.active ?? true,
       };
       let savedStaffId = editStaff.id || null;
@@ -424,6 +477,14 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
           staffPhotoError = err instanceof Error ? err.message : String(err);
         }
       }
+      const staffSalaryError = await saveMonthlySalary(
+        "staff",
+        savedStaffId,
+        staffSalary,
+        !!editStaff.id
+      );
+      if (staffSalaryError && !staffPhotoError)
+        staffPhotoError = staffSalaryError;
       await logActivity({
         actor: profile,
         action: editStaff.id ? "update" : "create",
@@ -459,6 +520,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
       setEditStaff(null);
       setStaffPhoto(emptyPhotoChange);
       await refreshCore(true);
+      loadPayroll();
     } catch (err) {
       toast(
         err instanceof Error
@@ -1428,9 +1490,51 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
             <Field label={hi ? "पंजीकृत लॉगिन ईमेल" : "Registered Login Email"}>
               <Input type="email" value={editTeacher.email || ""} onChange={(e) => setEditTeacher({ ...editTeacher, email: e.target.value })} />
             </Field>
-            <Field label={hi ? "योग्यता" : "Qualification"}>
-              <Input value={editTeacher.qualification || ""} onChange={(e) => setEditTeacher({ ...editTeacher, qualification: e.target.value })} />
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={hi ? "योग्यता (पढ़ाई)" : "Qualification"}>
+                <Input value={editTeacher.qualification || ""} onChange={(e) => setEditTeacher({ ...editTeacher, qualification: e.target.value })} placeholder={hi ? "जैसे M.Sc, B.Ed" : "e.g. M.Sc, B.Ed"} />
+              </Field>
+              <Field label={hi ? "अनुभव" : "Experience"}>
+                <Input value={editTeacher.experience || ""} onChange={(e) => setEditTeacher({ ...editTeacher, experience: e.target.value })} placeholder={hi ? "जैसे 5 साल" : "e.g. 5 years"} />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={hi ? "जन्म तारीख़" : "Date of Birth"}>
+                <Input type="date" value={editTeacher.dob || ""} onChange={(e) => setEditTeacher({ ...editTeacher, dob: e.target.value })} />
+              </Field>
+              <Field label={hi ? "लिंग" : "Gender"}>
+                <Select value={editTeacher.gender || ""} onChange={(e) => setEditTeacher({ ...editTeacher, gender: e.target.value })}>
+                  <option value="">{hi ? "— चुनिए —" : "— Select —"}</option>
+                  <option value="male">{hi ? "पुरुष" : "Male"}</option>
+                  <option value="female">{hi ? "महिला" : "Female"}</option>
+                  <option value="other">{hi ? "अन्य" : "Other"}</option>
+                </Select>
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={hi ? "जुड़ने की तारीख़" : "Joining Date"}>
+                <Input type="date" value={editTeacher.joining_date || ""} onChange={(e) => setEditTeacher({ ...editTeacher, joining_date: e.target.value })} />
+              </Field>
+              <Field label={hi ? "पूर्णकालिक / अंशकालिक" : "Full Time / Part Time"}>
+                <Select value={editTeacher.employment_type || "full_time"} onChange={(e) => setEditTeacher({ ...editTeacher, employment_type: e.target.value })}>
+                  <option value="full_time">{hi ? "पूर्णकालिक" : "Full Time"}</option>
+                  <option value="part_time">{hi ? "अंशकालिक" : "Part Time"}</option>
+                </Select>
+              </Field>
+            </div>
+            <Field label={hi ? "पता" : "Address"}>
+              <Input value={editTeacher.address || ""} onChange={(e) => setEditTeacher({ ...editTeacher, address: e.target.value })} />
             </Field>
+            {isAdmin && (
+              <Field label={hi ? "महीने का वेतन (₹) — सिर्फ़ Admin को दिखेगा" : "Monthly Salary (₹) — Admin only"}>
+                <Input type="number" min="0" inputMode="numeric" value={teacherSalary} onChange={(e) => setTeacherSalary(e.target.value)} className="font-mono" />
+              </Field>
+            )}
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              {hi
+                ? "आपका यह जोड़ना ही असली प्रविष्टि है। शिक्षक लॉगिन पर्दे पर इसी ईमेल से अपना पासवर्ड बनाएँगे — तंत्र ईमेल मिलाकर उन्हें इसी अभिलेख से जोड़ देगा।"
+                : "Adding here is the real entry. The teacher will create their own password on the login screen with this email — the system matches the email and links them to this record."}
+            </p>
           </form>
         )}
       </Sheet>
@@ -1476,8 +1580,18 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
               <Input
                 value={editStaff.post || ""}
                 onChange={(e) => setEditStaff({ ...editStaff, post: e.target.value })}
-                placeholder={hi ? "लिपिक, लाइब्रेरियन, चौकीदार…" : "Clerk, Librarian, Guard..."}
+                placeholder={hi ? "जैसे चपरासी, सफ़ाई, लिपिक…" : "e.g. Peon, Cleaning, Clerk..."}
+                list="staff-post-list"
               />
+              <datalist id="staff-post-list">
+                <option value={hi ? "चपरासी" : "Peon"} />
+                <option value={hi ? "सफ़ाई कर्मचारी" : "Cleaning Staff"} />
+                <option value={hi ? "लिपिक" : "Clerk"} />
+                <option value={hi ? "लाइब्रेरियन" : "Librarian"} />
+                <option value={hi ? "चौकीदार" : "Guard"} />
+                <option value={hi ? "चालक" : "Driver"} />
+                <option value={hi ? "अन्य" : "Other"} />
+              </datalist>
             </Field>
             <Field label={hi ? "मोबाइल" : "Mobile"}>
               <Input type="tel" value={editStaff.mobile || ""} onChange={(e) => setEditStaff({ ...editStaff, mobile: e.target.value })} />
@@ -1485,6 +1599,51 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
             <Field label={hi ? "लॉगिन ईमेल (वैकल्पिक)" : "Login Email (optional)"}>
               <Input type="email" value={editStaff.email || ""} onChange={(e) => setEditStaff({ ...editStaff, email: e.target.value })} />
             </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={hi ? "योग्यता (पढ़ाई)" : "Qualification"}>
+                <Input value={editStaff.qualification || ""} onChange={(e) => setEditStaff({ ...editStaff, qualification: e.target.value })} placeholder={hi ? "जैसे 12th, B.A" : "e.g. 12th, B.A"} />
+              </Field>
+              <Field label={hi ? "अनुभव" : "Experience"}>
+                <Input value={editStaff.experience || ""} onChange={(e) => setEditStaff({ ...editStaff, experience: e.target.value })} placeholder={hi ? "जैसे 3 साल" : "e.g. 3 years"} />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={hi ? "जन्म तारीख़" : "Date of Birth"}>
+                <Input type="date" value={editStaff.dob || ""} onChange={(e) => setEditStaff({ ...editStaff, dob: e.target.value })} />
+              </Field>
+              <Field label={hi ? "लिंग" : "Gender"}>
+                <Select value={editStaff.gender || ""} onChange={(e) => setEditStaff({ ...editStaff, gender: e.target.value })}>
+                  <option value="">{hi ? "— चुनिए —" : "— Select —"}</option>
+                  <option value="male">{hi ? "पुरुष" : "Male"}</option>
+                  <option value="female">{hi ? "महिला" : "Female"}</option>
+                  <option value="other">{hi ? "अन्य" : "Other"}</option>
+                </Select>
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={hi ? "जुड़ने की तारीख़" : "Joining Date"}>
+                <Input type="date" value={editStaff.joining_date || ""} onChange={(e) => setEditStaff({ ...editStaff, joining_date: e.target.value })} />
+              </Field>
+              <Field label={hi ? "पूर्णकालिक / अंशकालिक" : "Full Time / Part Time"}>
+                <Select value={editStaff.employment_type || "full_time"} onChange={(e) => setEditStaff({ ...editStaff, employment_type: e.target.value })}>
+                  <option value="full_time">{hi ? "पूर्णकालिक" : "Full Time"}</option>
+                  <option value="part_time">{hi ? "अंशकालिक" : "Part Time"}</option>
+                </Select>
+              </Field>
+            </div>
+            <Field label={hi ? "पता" : "Address"}>
+              <Input value={editStaff.address || ""} onChange={(e) => setEditStaff({ ...editStaff, address: e.target.value })} />
+            </Field>
+            {isAdmin && (
+              <Field label={hi ? "महीने का वेतन (₹) — सिर्फ़ Admin को दिखेगा" : "Monthly Salary (₹) — Admin only"}>
+                <Input type="number" min="0" inputMode="numeric" value={staffSalary} onChange={(e) => setStaffSalary(e.target.value)} className="font-mono" />
+              </Field>
+            )}
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              {hi
+                ? "आपका यह जोड़ना ही असली प्रविष्टि है। स्टाफ लॉगिन पर्दे पर इसी ईमेल से अपना पासवर्ड बनाएँगे — तंत्र ईमेल मिलाकर उन्हें इसी अभिलेख से जोड़ देगा।"
+                : "Adding here is the real entry. The staff member will create their own password on the login screen with this email — the system matches the email and links them to this record."}
+            </p>
           </form>
         )}
       </Sheet>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Download,
   Upload,
@@ -7,7 +7,6 @@ import {
   Image as ImageIcon,
   CheckCircle2,
   Database,
-  Cake,
   MessageSquareText,
   Link2Off,
   RefreshCw,
@@ -56,7 +55,8 @@ import {
 } from "../components/ui/Primitives";
 import { UpiSettingsSection } from "./UpiSettingsSection";
 import { AdminMfa } from "../components/AdminMfa";
-import { LoginsPanel, TermsPanel } from "../components/port/SettingsExtras";
+import { LoginsPanel } from "../components/port/SettingsExtras";
+import { TemplatesPanel } from "../components/TemplatesPanel";
 import { buildXlsx, parseXlsx, rowsToSheet } from "../lib/xlsx";
 import { ACADEMY_INFO } from "../lib/utils";
 import {
@@ -67,13 +67,9 @@ import {
   sendSmsViaApp,
 } from "../lib/smsBridge";
 
-// Janmadin SMS template app_settings.birthday_sms_template me save hota
-// hai; Dashboard par button dabane par hi SMS queue me jata hai
-// (automatic nahi). {naam} ki jagah poora naam, jaise likha hai.
-const DEFAULT_BIRTHDAY_TEMPLATE =
-  "प्रिय {naam}, जन्मदिन की हार्दिक शुभकामनाएँ! -तथागत PSC Academy";
+// Saare template (janmadin samet) Settings ke Templates hisse me
+// ek jagah badalte hain — src/lib/templates.ts + TemplatesPanel.
 const SMS_CHAR_LIMIT = 70; // ek Unicode SMS = 70 akshar
-const BIRTHDAY_PREVIEW_NAME = "आरव कुमार";
 
 // Auto SMS ki koi server (app_settings) setting code me nahi hai;
 // purane system me ye setting usi phone/browser me rehti thi, isliye
@@ -228,6 +224,7 @@ const SMS_KIND_LABELS: Record<string, [string, string]> = {
   birthday: ["Birthday wishes", "जन्मदिन शुभकामना"],
   absent_alert: ["Absent alert", "अनुपस्थित सूचना"],
   absent5: ["Absent for 5 days", "लगातार 5 दिन अनुपस्थित"],
+  absent_streak: ["Absent for many days", "लगातार अनुपस्थित"],
   exam_sheet: ["Exam sheet", "परीक्षा पत्रक"],
   holiday: ["Holiday notice", "अवकाश सूचना"],
   book_return: ["Book return", "पुस्तक वापसी"],
@@ -258,6 +255,7 @@ const GUIDE_SECTIONS: Array<[[string, string], [string, string]]> = [
   [["7. हिसाब और वेतन", "7. Accounts and Salary"], ["आय, ख़र्च और बचत महीने-वार दिखते हैं। कुल संग्रह और वेतन केवल Admin को दिखता है।", "Income, expenses and savings show month-wise. Total collection and salary are visible only to Admin."]],
   [["8. हटाना और वापस लाना", "8. Delete and Restore"], ["निष्क्रिय या हटाने से पहले पूरा नाम लिखना होगा। ग़लती हो जाए तो Settings की गतिविधि विवरण से पूर्ववत कीजिए।", "Type the full name before making inactive or deleting. If something goes wrong, undo it from Activity Log in Settings."]],
   [["9. प्रति (Backup)", "9. Backup"], ["रोज़ रात 8 बजे Admin पूरी प्रति उतारकर Drive पर रखिए।", "Every night at 8, Admin should download the full backup and keep it on Drive."]],
+  [["10. संदेश और पत्र", "10. Templates"], ["Settings के ‘संदेश और पत्र’ में Admin हर SMS, WhatsApp संदेश, प्रवेश/नियुक्ति पत्र, रसीद की पंक्ति और शर्तें बदल सकता है। {name} जैसी जगह पर असली नाम और रकम अपने आप आएगी।", "In Settings → Templates, Admin can change every SMS, WhatsApp message, admission/joining letter, receipt note and terms. Places like {name} fill themselves with the real name and amount."]],
 ];
 
 export const SettingsView: React.FC<{ initialSub?: string }> = ({
@@ -287,8 +285,12 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     if (sub === "history") return "history";
     if (sub === "guide") return "guide";
     if (sub === "sms" && isManager) return "sms";
+    // Purane pate (#/settings/birthday, #/settings/terms) ab ek hi
+    // Templates hisse par khulte hain.
+    if (["birthday", "terms", "templates"].includes(sub) && isAdmin)
+      return "templates";
     if (
-      ["backup", "rights", "brand", "birthday", "security", "upi", "logins", "terms"].includes(sub) &&
+      ["backup", "rights", "brand", "security", "upi", "logins"].includes(sub) &&
       isAdmin
     )
       return sub;
@@ -339,11 +341,6 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
   const [restoreStep, setRestoreStep] = useState(0);
   const [restoreFailures, setRestoreFailures] = useState<string[]>([]);
   const [importTable, setImportTable] = useState("students");
-  const [birthdayTemplate, setBirthdayTemplate] = useState(
-    () => settings.birthday_sms_template || DEFAULT_BIRTHDAY_TEMPLATE
-  );
-  const [birthdaySaving, setBirthdaySaving] = useState(false);
-  const birthdayLoadedRef = useRef(Boolean(settings.birthday_sms_template));
 
   // ---- SMS screen ki sthiti ----
   const [autoSms, setAutoSms] = useState<boolean>(() => {
@@ -365,59 +362,6 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
   const [memberNames, setMemberNames] = useState<Record<string, string>>({});
   const [revokeConfirmId, setRevokeConfirmId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
-
-  // Settings der se load hon to save kiya template ek baar bhar dijiye;
-  // uske baad likhte samay upar se overwrite nahi hoga.
-  useEffect(() => {
-    if (!birthdayLoadedRef.current && settings.birthday_sms_template) {
-      birthdayLoadedRef.current = true;
-      setBirthdayTemplate(settings.birthday_sms_template);
-    }
-  }, [settings.birthday_sms_template]);
-
-  const birthdayPreview = birthdayTemplate
-    .split("{naam}")
-    .join(BIRTHDAY_PREVIEW_NAME);
-  const birthdaySmsCount = smsCountOf(birthdayPreview);
-  const birthdayTooLong = birthdayPreview.length > SMS_CHAR_LIMIT;
-
-  const saveBirthdayTemplate = async () => {
-    const value = birthdayTemplate.trim();
-    if (!value) {
-      return toast(
-        hi
-          ? "कृपया संदेश लिखिए — खाली संदेश सहेजा नहीं जा सकता।"
-          : "Please write a message — an empty template cannot be saved.",
-        { tone: "error" }
-      );
-    }
-    setBirthdaySaving(true);
-    try {
-      const { error } = await sb.from("app_settings").upsert({
-        key: "birthday_sms_template",
-        value,
-        updated_at: new Date().toISOString(),
-      });
-      if (error) throw error;
-      birthdayLoadedRef.current = true;
-      setBirthdayTemplate(value);
-      toast(
-        hi
-          ? "जन्मदिन संदेश सहेज दिया गया है।"
-          : "Birthday message template saved.",
-        { tone: "success" }
-      );
-      await refreshCore(true);
-    } catch (err) {
-      toast(
-        (hi ? "संदेश सहेजा नहीं जा सका: " : "Could not save the template: ") +
-          (err instanceof Error ? err.message : String(err)),
-        { tone: "error" }
-      );
-    } finally {
-      setBirthdaySaving(false);
-    }
-  };
 
   const loadAdminData = useCallback(async () => {
     const [pRes, pbRes, prRes, lRes] = await Promise.all([
@@ -1610,8 +1554,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
           ...(isAdmin
             ? [
                 {
-                  id: "birthday",
-                  label: hi ? "जन्मदिन संदेश" : "Birthday SMS",
+                  id: "templates",
+                  label: hi ? "संदेश और पत्र" : "Templates",
                 },
               ]
             : []),
@@ -1629,10 +1573,6 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 {
                   id: "security",
                   label: hi ? "सुरक्षा (2FA)" : "Security (2FA)",
-                },
-                {
-                  id: "terms",
-                  label: hi ? "नियम और शर्तें" : "Terms",
                 },
                 {
                   id: "logins",
@@ -1924,7 +1864,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
 
       {tab === "security" && isAdmin && <AdminMfa />}
 
-      {tab === "terms" && isAdmin && <TermsPanel />}
+      {tab === "templates" && isAdmin && <TemplatesPanel />}
 
       {tab === "logins" && isAdmin && <LoginsPanel />}
 
@@ -2383,96 +2323,6 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 }}
               />
             </label>
-          </div>
-        </Card>
-      )}
-
-      {tab === "birthday" && isAdmin && (
-        <Card className="max-w-xl">
-          <SectionHeader
-            title={hi ? "जन्मदिन संदेश" : "Birthday SMS Template"}
-            subtitle={
-              hi
-                ? "डैशबोर्ड पर आज के जन्मदिन पर शुभकामना भेजने का बटन दबाने पर ही यह संदेश SMS सूची में जाएगा — अपने आप नहीं जाता।"
-                : "This message goes to the SMS list only when the birthday wishes button is pressed on the dashboard — it is not sent automatically."
-            }
-          />
-          <div className="space-y-3.5">
-            <Field
-              label={hi ? "संदेश" : "Template"}
-              hint={
-                hi
-                  ? "{naam} की जगह पूरा नाम, जैसा लिखा है, वैसा ही आएगा।"
-                  : "The full name, exactly as written, will appear in place of {naam}."
-              }
-            >
-              <Textarea
-                value={birthdayTemplate}
-                onChange={(e) => setBirthdayTemplate(e.target.value)}
-                rows={3}
-                placeholder={DEFAULT_BIRTHDAY_TEMPLATE}
-              />
-            </Field>
-            {!birthdayTemplate.includes("{naam}") && (
-              <div className="text-xs text-rose-600 dark:text-rose-400 font-medium">
-                {hi
-                  ? "चेतावनी: संदेश में {naam} नहीं है — संदेश में नाम नहीं आएगा।"
-                  : "Warning: the template has no {naam} — the name will not appear in the message."}
-              </div>
-            )}
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-[#243651] space-y-1.5">
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                {hi
-                  ? `उदाहरण (${BIRTHDAY_PREVIEW_NAME} के नाम के साथ)`
-                  : `Example (with the name ${BIRTHDAY_PREVIEW_NAME})`}
-              </div>
-              <div className="text-sm text-slate-800 dark:text-slate-100 break-words">
-                {birthdayPreview || "—"}
-              </div>
-              <div
-                className={`text-[11px] tabular-nums ${
-                  birthdayTooLong
-                    ? "text-rose-600 dark:text-rose-400 font-medium"
-                    : "text-slate-500 dark:text-slate-400"
-                }`}
-              >
-                {birthdayPreview.length}/{SMS_CHAR_LIMIT}{" "}
-                {hi ? "अक्षर" : "characters"} · {birthdaySmsCount} SMS
-                {birthdayTooLong
-                  ? hi
-                    ? ` — चेतावनी: ${SMS_CHAR_LIMIT} अक्षर से अधिक है, ${birthdaySmsCount} SMS लगेंगे। नाम लंबा हो तो संदेश और लंबा होगा।`
-                    : ` — warning: longer than ${SMS_CHAR_LIMIT} characters, so ${birthdaySmsCount} SMS will be used. A longer name will make it longer still.`
-                  : hi
-                    ? " — एक SMS में जाएगा। नाम लंबा हो तो अक्षर बढ़ सकते हैं।"
-                    : " — fits in one SMS. A longer name may add characters."}
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button disabled={birthdaySaving} onClick={saveBirthdayTemplate}>
-                <Cake size={14} />{" "}
-                {birthdaySaving
-                  ? hi
-                    ? "सहेजा जा रहा है…"
-                    : "Saving…"
-                  : hi
-                    ? "संदेश सहेजिए"
-                    : "Save Template"}
-              </Button>
-              <Button
-                variant="secondary"
-                disabled={birthdaySaving}
-                onClick={() => setBirthdayTemplate(DEFAULT_BIRTHDAY_TEMPLATE)}
-              >
-                {hi ? "मूल संदेश पर लाइए" : "Restore Default"}
-              </Button>
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {hi ? "मूल संदेश: " : "Default: "}
-              {DEFAULT_BIRTHDAY_TEMPLATE}
-              {hi
-                ? " — मूल संदेश पर लाने के बाद सहेजना होगा।"
-                : " — after restoring the default, please save."}
-            </div>
           </div>
         </Card>
       )}

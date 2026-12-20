@@ -25,6 +25,11 @@
 // * Aam browser me bridge nahi hota — wahan Settings ki suchi se
 //   ek tap par phone ka sandesh app khulta hai (sent_via 'manual').
 import { sb } from "./supabase";
+import {
+  renderSmsTemplate,
+  smsMobile,
+  type TemplateValues,
+} from "./templates";
 
 export interface AndroidSmsBridge {
   isApp?: () => boolean;
@@ -220,6 +225,86 @@ export const sendSmsOneTap = async (
   window.location.href = href;
   await markResult(row.id, true, "", "manual");
   return true;
+};
+
+
+export interface QueueSmsInput {
+  kind: string;
+  mobile?: string | null;
+  message: string;
+  studentId?: string | null;
+  libraryMemberId?: string | null;
+  familyId?: string | null;
+  parentLinkId?: string | null;
+  month?: string | null;
+  dedupeKey?: string | null;
+  createdBy?: string | null;
+}
+
+/**
+ * Ek SMS pending kataar me dalo. Mobile sahi na ho ya wahi SMS
+ * pehle se kataar me ho to false — bulane wala mukhya kaam
+ * (pravesh/fees) isse kabhi nahi rokega.
+ */
+export const queueSmsMessage = async (
+  input: QueueSmsInput
+): Promise<boolean> => {
+  const mobile = smsMobile(input.mobile);
+  if (!mobile || !input.message.trim()) return false;
+  const row: Record<string, unknown> = {
+    kind: input.kind,
+    mobile,
+    message: input.message,
+    student_id: input.studentId || null,
+    library_member_id: input.libraryMemberId || null,
+    family_id: input.familyId || null,
+    parent_link_id: input.parentLinkId || null,
+    month: input.month || null,
+    dedupe_key: input.dedupeKey || null,
+    status: "pending",
+  };
+  if (input.createdBy) row.created_by = input.createdBy;
+  const { error } = await sb.from("sms_queue").insert(row);
+  if (!error) {
+    notifyQueueChanged();
+    return true;
+  }
+  // Naya kind database me na ho (migration baki) to purane kind se
+  // bhej do, taaki SMS ruke nahi.
+  if (
+    input.kind === "parent_link" ||
+    input.kind === "library_link" ||
+    input.kind === "absent_streak"
+  ) {
+    const fallbackKind =
+      input.kind === "absent_streak" ? "absent_alert" : "fees_reminder";
+    const retry = await sb
+      .from("sms_queue")
+      .insert({ ...row, kind: fallbackKind });
+    if (!retry.error) {
+      notifyQueueChanged();
+      return true;
+    }
+  }
+  return false;
+};
+
+/** Settings wale template se SMS bana kar kataar me dalo. */
+export const queueTemplateSms = async (
+  settings: Record<string, string> | undefined,
+  templateId: string,
+  input: Omit<QueueSmsInput, "message"> & {
+    values: TemplateValues;
+    respectLength?: boolean;
+  }
+): Promise<boolean> => {
+  const { values, respectLength, ...rest } = input;
+  return queueSmsMessage({
+    ...rest,
+    message: renderSmsTemplate(settings, templateId, values, {
+      respectLength,
+    }),
+  });
 };
 
 let running = false;
