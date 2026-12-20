@@ -26,7 +26,15 @@ import { useI18n } from "../lib/i18n";
 import { logActivity } from "../lib/activity";
 import { capOwedForGap, paymentExtraOf } from "../lib/gapFees";
 import {
-  ACADEMY_INFO,
+  renderSmsTemplate,
+  renderTemplate,
+  smsAmount,
+  smsDate,
+  smsFirstName,
+  smsMobile,
+} from "../lib/templates";
+import { queueTemplateSms } from "../lib/smsBridge";
+import {
   downloadFile,
   formatDate,
   formatINR,
@@ -592,6 +600,37 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           recordId: data?.id,
           description: `Admitted student: ${payload.name}`,
         });
+        // Naye pravesh ka SMS abhibhavak ko (sirf ek-ek pravesh par;
+        // bulk pravesh par nahi, warna purane vidyarthiyon ko bhi
+        // sandesh chala jayega). Kataar me na jaye to pravesh nahi rukega.
+        if (savedStudent) {
+          const batch = batches.find((b) => b.id === payload.batch_id);
+          const fee = Math.max(
+            0,
+            Number(
+              payload.fee_amount ?? batch?.monthly_fee ?? batch?.fee_amount ?? 0
+            ) - Number(payload.discount || 0)
+          );
+          await queueTemplateSms(settings, "admission_sms", {
+            kind: "admission",
+            mobile:
+              payload.father_mobile || savedStudent.mother_mobile || payload.mobile,
+            studentId: savedStudent.id,
+            month: todayISO().slice(0, 7),
+            dedupeKey: `admission:${savedStudent.id}`,
+            createdBy: profile?.id || null,
+            values: {
+              name: smsFirstName(payload.name),
+              naam: payload.name,
+              fee: smsAmount(fee),
+              amount: smsAmount(fee),
+              batch: batch?.name || "",
+              class_name: savedStudent.class_name || "",
+              admission_no: payload.admission_no || "",
+              date: smsDate(payload.admission_date),
+            },
+          });
+        }
       }
       // फ़ोटो: अभिलेख बनने के बाद private bucket में चढ़ती है।
       // फ़ोटो अटके तो विद्यार्थी सहेजा रहता है, साफ़ संदेश आता है।
@@ -1107,11 +1146,8 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   // count me (70 akshar), ek din me ek baar (dedupe).
   const sendParentLink = async (s: Student) => {
     if (sendingLinkId) return;
-    const raw = s.father_mobile || s.mother_mobile || s.mobile || "";
-    let mobile = String(raw).replace(/\D/g, "");
-    if (mobile.length === 12 && mobile.startsWith("91")) mobile = mobile.slice(2);
-    if (mobile.length === 11 && mobile.startsWith("0")) mobile = mobile.slice(1);
-    if (mobile.length !== 10) {
+    const mobile = smsMobile(s.father_mobile || s.mother_mobile || s.mobile);
+    if (!mobile) {
       return toast(
         hi
           ? `${s.name} के अभिभावक का मोबाइल नंबर नहीं है — पहले नंबर डालिए।`
@@ -1522,7 +1558,14 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                               </button>
                               {s.mobile && (
                                 <a
-                                  href={whatsappUrl(s.mobile, `नमस्ते, ${ACADEMY_INFO.nameHi} से संदेश है।`)}
+                                  href={whatsappUrl(
+                                    s.mobile,
+                                    renderTemplate(
+                                      settings,
+                                      hi ? "student_whatsapp_hi" : "student_whatsapp_en",
+                                      { name: s.name }
+                                    )
+                                  )}
                                   target="_blank"
                                   rel="noreferrer"
                                   title="WhatsApp"
@@ -2364,9 +2407,11 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
                     <a
                       href={whatsappUrl(
                         mobile,
-                        hi
-                          ? `नमस्ते, तथागत PSC Academy से ${s.name} के संबंध में संदेश है।`
-                          : `Hello, this is Tathagata PSC Academy regarding ${s.name}.`
+                        renderTemplate(
+                          settings,
+                          hi ? "student_whatsapp_hi" : "student_whatsapp_en",
+                          { name: s.name }
+                        )
                       )}
                       target="_blank"
                       rel="noreferrer"

@@ -7,6 +7,7 @@ import { logActivity } from "../../lib/activity";
 import { formatDate, todayISO } from "../../lib/utils";
 import type { Batch, Student } from "../../lib/types";
 import { TimeSelect } from "../TimeSelect";
+import { renderSmsTemplate, smsFirstName, smsMobile } from "../../lib/templates";
 import {
   Button,
   Card,
@@ -56,7 +57,7 @@ const normRows = (raw: unknown): SheetRow[] =>
   });
 
 const mobileOf = (s: Student): string =>
-  (s.father_mobile || s.mother_mobile || s.mobile || "").replace(/\D/g, "").slice(-10);
+  smsMobile(s.father_mobile || s.mother_mobile || s.mobile);
 
 export const ExamSheetsPanel: React.FC<{
   batches: Batch[];
@@ -455,7 +456,7 @@ export const ResultSmsButtons: React.FC<{
   merit: MeritSmsRow[];
   batchStudents: Student[];
 }> = ({ testId, testTitle, batchId, merit, batchStudents }) => {
-  const { profile } = useAppData();
+  const { profile, settings } = useAppData();
   const { tx } = useI18n();
   const { toast } = useToast();
   const [busy, setBusy] = useState<"merit" | "admit" | null>(null);
@@ -508,13 +509,18 @@ export const ResultSmsButtons: React.FC<{
     const rows = merit
       .filter((r) => mobileOf(r.student).length === 10)
       .map((r) => {
-        const first = r.student.name.trim().split(/\s+/)[0] || r.student.name;
-        const full = `${first} के अंक ${r.total} (${r.pct}%), स्थान ${r.rank}। -तथागत PSC Academy`;
         return {
           kind: "merit_list",
           student_id: r.student.id,
           mobile: mobileOf(r.student),
-          message: full.length <= 70 ? full : full.replace(" PSC Academy", ""),
+          message: renderSmsTemplate(settings, "merit_sms", {
+            name: smsFirstName(r.student.name),
+            naam: r.student.name,
+            marks: r.total,
+            percent: r.pct,
+            rank: r.rank,
+            test: testTitle,
+          }),
           dedupe_key: `merit:${testId}:${r.student.id}`,
           status: "pending",
           created_by: profile?.id || null,
@@ -527,13 +533,17 @@ export const ResultSmsButtons: React.FC<{
     const rows = batchStudents
       .filter((s) => s.active && mobileOf(s).length === 10)
       .map((s) => {
-        const first = s.name.trim().split(/\s+/)[0] || s.name;
-        const full = `${first} का परीक्षा प्रवेश-पत्र तैयार है, कृपया कार्यालय से ले लीजिए। -तथागत PSC Academy`;
         return {
           kind: "admit_card",
           student_id: s.id,
           mobile: mobileOf(s),
-          message: full.length <= 70 ? full : full.replace(" PSC Academy", ""),
+          message: renderSmsTemplate(settings, "admit_card_sms", {
+            name: smsFirstName(s.name),
+            naam: s.name,
+            test: testTitle,
+            class_name: s.class_name || "",
+            admission_no: s.admission_no || "",
+          }),
           dedupe_key: `admit:${batchId}:${todayISO()}:${s.id}`,
           status: "pending",
           created_by: profile?.id || null,

@@ -293,7 +293,7 @@ export const TEMPLATE_DEFS: TemplateDef[] = [
     labelHi: "परीक्षा प्रवेश-पत्र SMS",
     descEn: "Sent to the batch when admit cards are ready.",
     descHi: "प्रवेश-पत्र तैयार होने पर बैच के अभिभावकों को जाता है।",
-    defaultValue: "{name} का परीक्षा प्रवेश-पत्र तैयार है, कृपया ले लीजिए। -{academy}",
+    defaultValue: "{name} का परीक्षा प्रवेश-पत्र तैयार है, ले लीजिए। -{academy}",
     sms: true,
     requiredTokens: ["name"],
   }),
@@ -360,7 +360,7 @@ export const TEMPLATE_DEFS: TemplateDef[] = [
     labelHi: "लाइब्रेरी लिंक SMS",
     descEn: "Sent with the library member dashboard link. The link is never cut.",
     descHi: "लाइब्रेरी सदस्य के डैशबोर्ड लिंक के साथ जाता है। लिंक कभी कटा नहीं जाता।",
-    defaultValue: "{name} फीस {due} बाकी। {link} -लाइब्रेरी",
+    defaultValue: "{name} जानकारी देखें। {link} -लाइब्रेरी",
     sms: true,
     requiredTokens: ["link"],
   }),
@@ -885,7 +885,12 @@ export const renderTemplate = (
   settings: Record<string, string> | undefined,
   id: string,
   values: TemplateValues
-): string => renderTemplateText(getTemplate(settings, id), values);
+): string =>
+  renderTemplateText(getTemplate(settings, id), {
+    // English template me academy ka naam English me aaye.
+    ...(id.endsWith("_en") ? { academy: ACADEMY_INFO.nameEn } : {}),
+    ...values,
+  });
 
 /** Sharten jaisi panktivaar value ko saaf suchi me badalna. */
 export const templateLines = (

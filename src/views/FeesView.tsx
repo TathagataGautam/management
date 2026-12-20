@@ -122,6 +122,16 @@ import {
   useToast,
 } from "../components/ui/Primitives";
 import {
+  renderSmsTemplate,
+  renderTemplate,
+  smsAmount,
+  smsDate,
+  smsFirstName,
+  smsMobile,
+  smsMonth,
+} from "../lib/templates";
+import { queueTemplateSms } from "../lib/smsBridge";
+import {
   FamilyEditButton,
   FeeCollectionReportPanel,
   GlobalInstallmentsPanel,
@@ -137,6 +147,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     isManager,
     canCollectTotal,
     refreshCore,
+    settings,
   } = useAppData();
   const { lang, t } = useI18n();
   const hi = lang === "hi";
@@ -238,6 +249,46 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     students.forEach((s) => m.set(s.id, s));
     return m;
   }, [students]);
+
+  // Fees jama ka SMS (poora / aanshik) Settings ke template se.
+  // Kataar me na jaye to bhi fees jama ka kaam nahi rukega.
+  const queueFeesSms = async (input: {
+    student: Student;
+    amount: number;
+    balance: number;
+    month: string;
+    receiptNo?: string;
+    mobile?: string | null;
+    dedupeKey: string;
+  }) => {
+    const partial = input.balance > 0.01;
+    await queueTemplateSms(
+      settings,
+      partial ? "fees_partial_sms" : "fees_paid_sms",
+      {
+        kind: partial ? "fees_partial" : "fees_paid",
+        mobile: input.mobile || mobileOf(input.student),
+        studentId: input.student.id,
+        familyId: input.student.family_id || null,
+        month: input.month,
+        dedupeKey: input.dedupeKey,
+        createdBy: profile?.id || null,
+        values: {
+          name: smsFirstName(input.student.name),
+          naam: input.student.name,
+          amount: smsAmount(input.amount),
+          balance: smsAmount(input.balance),
+          month: smsMonth(input.month),
+          receipt_no: input.receiptNo || "",
+          date: smsDate(todayISO()),
+          batch: input.student.batch_id
+            ? batchMap.get(input.student.batch_id)?.name || ""
+            : "",
+          class_name: input.student.class_name || "",
+        },
+      }
+    );
+  };
 
   const loadPayments = async () => {
     setLoading(true);
@@ -714,6 +765,16 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
           })
           .eq("id", inst.id);
       }
+      if (selectedStudent) {
+        await queueFeesSms({
+          student: selectedStudent,
+          amount: paid,
+          balance: Math.max(0, totalPayable - paid),
+          month,
+          receiptNo: baseReceipt,
+          dedupeKey: `fees:${baseReceipt}`,
+        });
+      }
       invalidateCache("dash:");
       await logActivity({
         actor: profile,
@@ -761,8 +822,25 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     if (!isAdmin || onlineBusyId) return;
     setOnlineBusyId(id);
     try {
+      const req = onlineReqs.find((r) => r.id === id);
       const { error } = await sb.rpc("confirm_online_payment", { p_request: id });
       if (error) throw error;
+      // Pushti ke baad har bachche ke hisse ka fees SMS.
+      for (const alloc of req?.allocations || []) {
+        const stu = alloc.student_id ? studentMap.get(alloc.student_id) : undefined;
+        if (!stu) continue;
+        await queueFeesSms({
+          student: stu,
+          amount: Number(alloc.amount_paid || 0),
+          balance: Math.max(
+            0,
+            Number(alloc.amount_due || 0) - Number(alloc.amount_paid || 0)
+          ),
+          month: (alloc.month || req?.month || month).slice(0, 7),
+          mobile: req?.payer_mobile || mobileOf(stu),
+          dedupeKey: `online-fees:${id}:${stu.id}`,
+        });
+      }
       invalidateCache("dash:");
       toast(
         hi ? "ऑनलाइन भुगतान की पुष्टि हो गई है।" : "Online payment confirmed.",
@@ -1001,6 +1079,18 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         .select()
         .order("created_at", { ascending: true });
       if (error) throw error;
+      for (const [i, x] of shares.entries()) {
+        await queueFeesSms({
+          student: x.s,
+          amount: x.share,
+          balance: Math.max(0, x.due - x.share),
+          month,
+          receiptNo:
+            shares.length > 1 ? `${baseReceipt}-${i + 1}` : baseReceipt,
+          mobile: fam.mobile || mobileOf(x.s),
+          dedupeKey: `fees:${shares.length > 1 ? `${baseReceipt}-${i + 1}` : baseReceipt}`,
+        });
+      }
       invalidateCache("dash:");
       const total = shares.reduce((sum, x) => sum + x.share, 0);
       await logActivity({
@@ -1153,22 +1243,23 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
 
   // Fees smaran SMS: ek chhota shisht Devanagari SMS (70 akshar),
   // sms_queue me dedupe_key ke saath — ek mahine me ek hi baar.
-  const feeReminderMessage = (name: string, due: number): string => {
-    const first = (name || "").trim().split(/\s+/)[0] || "";
-    const withName = `नमस्ते, ${first} की फीस ₹${Math.round(due)} बाकी है। कृपया जमा कीजिए। तथागत PSC Academy`;
-    if (first && withName.length <= 70) return withName;
-    return `नमस्ते, फीस ₹${Math.round(due)} बाकी है। जमा कीजिए। तथागत PSC Academy ${ACADEMY_INFO.phoneRaw}`;
-  };
-
   const queueFeeReminder = async (d: (typeof defaulters)[number]): Promise<boolean> => {
-    const mobile = mobileOf(d.student).replace(/\D/g, "").slice(-10);
-    if (mobile.length !== 10) return false;
+    const mobile = smsMobile(mobileOf(d.student));
+    if (!mobile) return false;
     const { error } = await sb.from("sms_queue").insert({
       kind: "fees_reminder",
       student_id: d.student.id,
       family_id: d.student.family_id || null,
       mobile,
-      message: feeReminderMessage(d.student.name, d.due),
+      message: renderSmsTemplate(settings, "fees_reminder_sms", {
+        name: smsFirstName(d.student.name),
+        naam: d.student.name,
+        due: smsAmount(d.due),
+        amount: smsAmount(d.due),
+        month: smsMonth(month),
+        batch: d.batchName,
+        class_name: d.student.class_name || "",
+      }),
       month,
       dedupe_key: `fees-reminder-${d.student.id}-${month}`,
       created_by: profile?.id || null,
@@ -2382,7 +2473,19 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                       <a
                         href={whatsappUrl(
                           mobileOf(d.student),
-                          `नमस्ते, ${d.student.name} की ${formatMonthLabel(month, "hi")} की फीस ₹${Math.round(d.due)} बाकी है। कृपया जमा कर दीजिए। — ${ACADEMY_INFO.nameHi}, ${ACADEMY_INFO.phone}`
+                          renderTemplate(
+                            settings,
+                            hi
+                              ? "fees_reminder_whatsapp_hi"
+                              : "fees_reminder_whatsapp_en",
+                            {
+                              name: d.student.name,
+                              due: formatINR(d.due),
+                              amount: formatINR(d.due),
+                              month: formatMonthLabel(month, lang),
+                              batch: d.batchName,
+                            }
+                          )
                         )}
                         target="_blank"
                         rel="noreferrer"
@@ -2619,11 +2722,20 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         size="sm"
         footer={
           <>
-            {receipt && studentMap.get(receipt.student_id)?.mobile && (
+            {receipt &&
+              studentMap.get(receipt.student_id) &&
+              mobileOf(studentMap.get(receipt.student_id) as Student) && (
               <a
                 href={whatsappUrl(
-                  studentMap.get(receipt.student_id)?.mobile,
-                  `फीस रसीद (${receipt.receipt_no}) — ${ACADEMY_INFO.nameHi}\nनाम: ${studentMap.get(receipt.student_id)?.name}\nमाह: ${formatMonthLabel(receipt.month, "hi")}\nजमा: ${formatINR(receipt.amount_paid)}\nतिथि: ${formatDate(receipt.paid_on, "hi")}`
+                  mobileOf(studentMap.get(receipt.student_id) as Student),
+                  `फीस रसीद (${receipt.receipt_no}) — ${ACADEMY_INFO.nameHi}\nनाम: ${studentMap.get(receipt.student_id)?.name}\nमाह: ${formatMonthLabel(receipt.month, "hi")}\nजमा: ${formatINR(receipt.amount_paid)}\nबाकी: ${formatINR(receiptBalance)}\nतिथि: ${formatDate(receipt.paid_on, "hi")}\n${renderTemplate(settings, "fees_receipt_footer_hi", {
+                    name: studentMap.get(receipt.student_id)?.name || "",
+                    amount: formatINR(receipt.amount_paid),
+                    balance: formatINR(receiptBalance),
+                    month: formatMonthLabel(receipt.month, "hi"),
+                    receipt_no: receipt.receipt_no || "",
+                    date: formatDate(receipt.paid_on, "hi"),
+                  })}`
                 )}
                 target="_blank"
                 rel="noreferrer"
@@ -2710,6 +2822,16 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                   {formatINR(receiptBalance)}
                 </span>
               </div>
+            </div>
+            <div className="pt-2.5 border-t border-slate-200 text-[11px] text-slate-600 whitespace-pre-line">
+              {renderTemplate(settings, "fees_receipt_footer_hi", {
+                name: studentMap.get(receipt.student_id)?.name || "",
+                amount: formatINR(receipt.amount_paid),
+                balance: formatINR(receiptBalance),
+                month: formatMonthLabel(receipt.month, "hi"),
+                receipt_no: receipt.receipt_no || "",
+                date: formatDate(receipt.paid_on, "hi"),
+              })}
             </div>
           </div>
         )}

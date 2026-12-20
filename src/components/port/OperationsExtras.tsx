@@ -4,7 +4,9 @@ import QRCode from "qrcode";
 import { sb } from "../../lib/supabase";
 import { useAppData } from "../../lib/appContext";
 import { useI18n } from "../../lib/i18n";
-import { ACADEMY_INFO, formatDate, todayISO, whatsappUrl } from "../../lib/utils";
+import { todayISO, whatsappUrl } from "../../lib/utils";
+import { renderTemplate, smsFirstName } from "../../lib/templates";
+import { queueTemplateSms } from "../../lib/smsBridge";
 import {
   Button,
   Card,
@@ -13,7 +15,6 @@ import {
   SearchSelect,
   SectionHeader,
   Select,
-  Textarea,
   useToast,
 } from "../ui/Primitives";
 
@@ -23,29 +24,10 @@ import {
  *   library sadasya — link banana, QR, SMS katār, WhatsApp.
  * - parent_link_days: naye link ki aam vaidhata (din). Badalna
  *   sirf Admin (app_settings RLS), link banana Admin/Principal.
- * - Anupasthiti SMS sandesh badalna: absent_sms_template +
- *   sms_tpl_absent dono kunji me save (web se milan rahe);
- *   Attendance ka SMS yahi sandesh use karta hai.
+ * Saare sandesh (anupasthiti samet) Settings ke Templates hisse
+ * me ek jagah badalte hain; yahan sirf link banta aur jata hai.
  * Sandesh ek SMS (70 akshar) me rahe — link kabhi kata nahi jata.
  */
-
-export const DEFAULT_ABSENT_TEMPLATE =
-  "{name} आज अनुपस्थित रहे। कृपया कारण बताएँ: 8959483233। -तथागत PSC Academy";
-
-export const renderAbsentTemplate = (
-  template: string,
-  name: string,
-  date: string
-): string =>
-  template
-    .split("{name}")
-    .join(name)
-    .split("{naam}")
-    .join(name)
-    .split("{date}")
-    .join(formatDate(date, "hi"))
-    .split("{academy}")
-    .join(ACADEMY_INFO.nameHi);
 
 interface FamilyOpt {
   id: string;
@@ -75,10 +57,6 @@ export const DashboardLinkPanel: React.FC = () => {
   const [members, setMembers] = useState<MemberOpt[]>([]);
   const [days, setDays] = useState(String(settings.parent_link_days || "180"));
   const [daysTouched, setDaysTouched] = useState(false);
-  const [template, setTemplate] = useState(
-    settings.absent_sms_template || settings.sms_tpl_absent || DEFAULT_ABSENT_TEMPLATE
-  );
-  const [templateTouched, setTemplateTouched] = useState(false);
   const [created, setCreated] = useState<{
     id?: string | null;
     label: string;
@@ -95,10 +73,6 @@ export const DashboardLinkPanel: React.FC = () => {
     if (!daysTouched && settings.parent_link_days)
       setDays(String(settings.parent_link_days));
   }, [settings.parent_link_days, daysTouched]);
-  useEffect(() => {
-    const saved = settings.absent_sms_template || settings.sms_tpl_absent;
-    if (!templateTouched && saved) setTemplate(saved);
-  }, [settings.absent_sms_template, settings.sms_tpl_absent, templateTouched]);
 
   useEffect(() => {
     if (!isManager) return;
@@ -166,42 +140,6 @@ export const DashboardLinkPanel: React.FC = () => {
       { tone: "success" }
     );
     await refreshCore(true);
-  };
-
-  const saveTemplate = async () => {
-    if (!isAdmin) return;
-    const value = template.trim();
-    if (!value) {
-      return toast(
-        tx(
-          "Please write a message — an empty template cannot be saved.",
-          "कृपया संदेश लिखिए — खाली संदेश सहेजा नहीं जा सकता।"
-        ),
-        { tone: "error" }
-      );
-    }
-    setBusy(true);
-    try {
-      const now = new Date().toISOString();
-      const { error } = await sb.from("app_settings").upsert([
-        { key: "absent_sms_template", value, updated_at: now },
-        { key: "sms_tpl_absent", value, updated_at: now },
-      ]);
-      if (error) throw error;
-      setTemplateTouched(false);
-      toast(tx("Absent SMS message saved.", "अनुपस्थिति SMS संदेश सहेज दिया गया है।"), {
-        tone: "success",
-      });
-      await refreshCore(true);
-    } catch (err) {
-      toast(
-        tx("Message could not be saved: ", "संदेश सहेजा नहीं जा सका: ") +
-          (err instanceof Error ? err.message : String(err)),
-        { tone: "error" }
-      );
-    } finally {
-      setBusy(false);
-    }
   };
 
   const generate = async () => {
@@ -278,56 +216,31 @@ export const DashboardLinkPanel: React.FC = () => {
 
   const queueSms = async () => {
     if (!created) return;
-    const mobile = (created.mobile || "").replace(/\D/g, "").slice(-10);
-    if (mobile.length !== 10) {
-      return toast(
-        tx("No mobile number is recorded for this record.", "इस अभिलेख का मोबाइल नंबर दर्ज नहीं है।"),
-        { tone: "error" }
-      );
-    }
-    // Ek SMS: chhota sandesh, link poora — kabhi kata nahi jata.
-    const variants = [
-      `${created.label} की जानकारी देखें। ${created.shortUrl} -तथागत`,
-      `जानकारी देखें। ${created.shortUrl} -तथागत`,
-      created.shortUrl,
-    ];
-    const message = variants.find((v) => v.length <= 70) || created.shortUrl;
-    const row = {
-      student_id: created.kind === "student" ? created.targetId : null,
-      family_id: created.kind === "family" ? created.targetId : null,
-      library_member_id: created.kind === "member" ? created.targetId : null,
-      parent_link_id: created.id || null,
-      mobile,
-      message,
-      dedupe_key: `dashboard-link:${created.kind}:${created.targetId}:${todayISO()}`,
-      status: "pending",
-      created_by: profile?.id || null,
-    };
-    let { error } = await sb.from("sms_queue").insert({
-      ...row,
+    const ok = await queueTemplateSms(settings, "parent_link_sms", {
       kind: created.kind === "member" ? "library_link" : "parent_link",
+      mobile: created.mobile,
+      studentId: created.kind === "student" ? created.targetId : null,
+      familyId: created.kind === "family" ? created.targetId : null,
+      libraryMemberId: created.kind === "member" ? created.targetId : null,
+      parentLinkId: created.id || null,
+      dedupeKey: `dashboard-link:${created.kind}:${created.targetId}:${todayISO()}`,
+      createdBy: profile?.id || null,
+      values: {
+        name: smsFirstName(created.label),
+        naam: created.label,
+        link: created.shortUrl,
+      },
     });
-    if (error && error.code === "23514") {
-      ({ error } = await sb.from("sms_queue").insert({ ...row, kind: "fees_reminder" }));
-    }
-    if (error) {
-      return toast(
-        error.code === "23505"
-          ? tx("Link SMS was already queued today.", "आज लिंक का SMS पहले से कतार में है।")
-          : error.message,
-        { tone: error.code === "23505" ? "success" : "error" }
-      );
-    }
-    toast(tx("Dashboard link SMS queued.", "डैशबोर्ड लिंक का SMS कतार में डाल दिया गया है।"), {
-      tone: "success",
-    });
+    toast(
+      ok
+        ? tx("Dashboard link SMS queued.", "डैशबोर्ड लिंक का SMS कतार में डाल दिया गया है।")
+        : tx(
+            "Link SMS could not be queued — please check the mobile number, or it may already be queued today.",
+            "लिंक का SMS कतार में नहीं गया — कृपया मोबाइल नंबर देखिए, या आज पहले से कतार में हो सकता है।"
+          ),
+      { tone: ok ? "success" : "error" }
+    );
   };
-
-  const preview = renderAbsentTemplate(
-    template || DEFAULT_ABSENT_TEMPLATE,
-    hi ? "आरव" : "Aarav",
-    todayISO()
-  );
 
   return (
     <div className="space-y-4">
@@ -456,9 +369,17 @@ export const DashboardLinkPanel: React.FC = () => {
                   <a
                     href={whatsappUrl(
                       created.mobile,
-                      hi
-                        ? `नमस्ते, तथागत PSC Academy से ${created.label} की जानकारी का लिंक है:\n${created.url}`
-                        : `Hello, here is the Tathagata PSC Academy dashboard link for ${created.label}:\n${created.url}`
+                      renderTemplate(
+                        settings,
+                        created.kind === "member"
+                          ? hi
+                            ? "library_link_whatsapp_hi"
+                            : "library_link_whatsapp_en"
+                          : hi
+                            ? "dashboard_link_whatsapp_hi"
+                            : "dashboard_link_whatsapp_en",
+                        { name: created.label, link: created.url }
+                      )
                     )}
                     target="_blank"
                     rel="noreferrer"
@@ -481,49 +402,12 @@ export const DashboardLinkPanel: React.FC = () => {
         )}
       </Card>
 
-      <Card>
-        <SectionHeader
-          title={tx("Absent SMS Message", "अनुपस्थिति SMS संदेश")}
-          subtitle={tx(
-            "This message is queued for parents from the Attendance screen. Use {name} for the student's first name, {date} for the date and {academy} for तथागत PSC Academy.",
-            "यह संदेश उपस्थिति स्क्रीन से अभिभावकों को जाता है। विद्यार्थी के नाम के लिए {name}, तारीख़ के लिए {date} और तथागत PSC Academy के लिए {academy} लिखिए।"
-          )}
-        />
-        <Field
-          label={tx("Message", "संदेश")}
-          hint={
-            hi
-              ? `${preview.length}/70 अक्षर · ${Math.max(1, Math.ceil(preview.length / 70))} SMS${preview.length > 70 ? " — चेतावनी: 70 अक्षर से अधिक है, अधिक SMS लगेंगे।" : ""}`
-              : `${preview.length}/70 characters · ${Math.max(1, Math.ceil(preview.length / 70))} SMS${preview.length > 70 ? " — warning: longer than 70 characters, so more SMS will be used." : ""}`
-          }
-        >
-          <Textarea
-            value={template}
-            disabled={!isAdmin}
-            onChange={(e) => {
-              setTemplate(e.target.value);
-              setTemplateTouched(true);
-            }}
-            rows={3}
-          />
-        </Field>
-        <p className="text-sm text-slate-600 dark:text-slate-300 mt-2">
-          {tx("Preview: ", "झलक: ")}
-          {preview}
-        </p>
-        {isAdmin ? (
-          <Button className="mt-3" disabled={busy} onClick={saveTemplate}>
-            {busy ? tx("Saving...", "सहेज रहे हैं...") : tx("Save Message", "संदेश सहेजिए")}
-          </Button>
-        ) : (
-          <p className="text-xs text-slate-500 mt-2">
-            {tx(
-              "Only the Admin can change this message.",
-              "यह संदेश केवल Admin बदल सकता है।"
-            )}
-          </p>
+      <p className="text-xs text-slate-500 dark:text-slate-400 px-0.5">
+        {tx(
+          "Absent, fees, birthday and every other message can be changed in Settings → Templates (Admin only).",
+          "अनुपस्थिति, फीस, जन्मदिन और बाकी सारे संदेश Settings के ‘संदेश और पत्र’ में बदले जा सकते हैं (केवल Admin)।"
         )}
-      </Card>
+      </p>
     </div>
   );
 };

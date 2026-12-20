@@ -27,6 +27,11 @@ import {
 } from "../lib/utils";
 import { Button, Field, Input, Select, Sheet, useToast } from "./ui/Primitives";
 import { TimeSelect } from "./TimeSelect";
+import {
+  renderTemplate,
+  renderTemplateText,
+  templateLines,
+} from "../lib/templates";
 
 /**
  * विद्यार्थी दस्तावेज़ — प्रवेश पत्र, प्रमाण-पत्र, पहचान-पत्र।
@@ -120,17 +125,6 @@ export const CERT_TYPES = {
 } as const;
 export type CertType = keyof typeof CERT_TYPES;
 
-/** प्रवेश पत्र की शर्तें — हमेशा हिंदी देवनागरी (पुराने app की तय शर्तें)। */
-export const ADMISSION_TERMS_HI = [
-  "फीस हर महीने की 7 तारीख़ तक जमा करनी होगी; उसके बाद ₹100 विलंब शुल्क लगेगा।",
-  "बीच महीने में प्रवेश हो या विद्यार्थी बीच महीने में छोड़े, उस महीने की फीस दिन के हिसाब से लगेगी — पूरे महीने की नहीं।",
-  "विद्यार्थी कुछ दिन न आए तो उन दिनों की फीस वापस नहीं होगी; लंबे समय के लिए बंद करना हो तो पहले अकादमी में बताएँ, तभी बंद दिनों की फीस नहीं लगेगी।",
-  "बैच और कक्षा का समय अकादमी तय करेगी; समय बदले तो पहले बता दिया जाएगा।",
-  "किताब, कॉपी और अपना सामान विद्यार्थी को साथ लाना होगा; अकादमी का सामान ख़राब हो तो उसकी भरपाई करनी होगी।",
-  "विद्यार्थी का मोबाइल नंबर या पता बदले तो अकादमी में तुरंत बताएँ, ताकि फीस और ज़रूरी सूचना मिलती रहे।",
-  "प्रवेश छोड़ना हो तो पहले अकादमी में बताएँ और बाकी फीस जमा करके जाएँ।",
-];
-
 /* Letterhead का ढाँचा — पर्दे, छपाई और डाउनलोड तीनों में यही CSS चलती है। */
 const DOC_CSS = `
 .tpa-doc{background:#fff;color:#1c2b1e;font-family:"Noto Sans Devanagari",system-ui,sans-serif;
@@ -223,10 +217,9 @@ const Letterhead: React.FC<{ logoSrc: string; title: string; meta: string }> = (
   </>
 );
 
-const DocFoot: React.FC = () => (
-  <div className="lh-foot">
-    धन्यवाद! · {ACADEMY_INFO.nameHi}, रामानुजगंज · फ़ोन {ACADEMY_INFO.phone} ·{" "}
-    {ACADEMY_INFO.website}
+const DocFoot: React.FC<{ text: string }> = ({ text }) => (
+  <div className="lh-foot" style={{ whiteSpace: "pre-line" }}>
+    {text}
   </div>
 );
 
@@ -253,11 +246,9 @@ export const StudentDocumentSheet: React.FC<{
   const { toast } = useToast();
   const { lang } = useI18n();
   const { settings } = useAppData();
-  // Settings se badli sharten (Admin) — na hon to tay Devanagari sharten.
-  const admissionTerms =
-    settings.admission_terms_hi && settings.admission_terms_hi.trim()
-      ? settings.admission_terms_hi.split("\n").map((x) => x.trim()).filter(Boolean)
-      : ADMISSION_TERMS_HI;
+  // Sharten Settings ke Templates hisse se — pravesh-patra par
+  // hamesha Hindi Devanagari.
+  const admissionTerms = templateLines(settings, "admission_terms_hi");
   const hi = lang === "hi";
   const docRef = useRef<HTMLDivElement>(null);
   const [type, setType] = useState<StudentDocType>(initialType);
@@ -410,6 +401,32 @@ export const StudentDocumentSheet: React.FC<{
     (s.admission_no ? `क्रमांक: ${s.admission_no} · ` : "") +
     `दिनांक: ${type === "certificate" ? formatDate(certDate, "hi") : todayHi}`;
 
+  const feePayable = Math.max(
+    0,
+    Number(s.fee_amount ?? batch?.monthly_fee ?? batch?.fee_amount ?? 0) -
+      Number(s.discount || 0)
+  );
+  const docValues = {
+    name: s.name,
+    naam: s.name,
+    batch: batchName === "—" ? "" : batchName,
+    class_name: s.class_name || "",
+    admission_no: s.admission_no || "",
+    fee: formatINR(feePayable),
+    amount: formatINR(feePayable),
+    date:
+      type === "certificate"
+        ? formatDate(certDate, "hi")
+        : formatDate(s.admission_date || todayISO(), "hi"),
+    type: certTitle,
+    test: admitTitle.trim(),
+  };
+  const docFooter = renderTemplate(settings, "document_footer_hi", docValues);
+  const admitInstructions = templateLines(
+    settings,
+    "admit_card_instructions_hi"
+  ).map((line) => renderTemplateText(line, docValues));
+
   const validAdmitRows = admitRows.filter((r) => r.subject.trim());
   const admitReady = (): boolean => {
     if (type !== "admit" || validAdmitRows.length > 0) return true;
@@ -422,17 +439,12 @@ export const StudentDocumentSheet: React.FC<{
   /* साझा / WhatsApp के लिए वही दस्तावेज़ सादे अक्षरों में */
   const docText = (): string => {
     const head = [`${ACADEMY_INFO.nameHi}, रामानुजगंज`, title, ""];
-    const foot = [
-      "",
-      "धन्यवाद!",
-      `${ACADEMY_INFO.nameHi} · संपर्क: ${ACADEMY_INFO.phone}`,
-    ];
+    const foot = ["", docFooter];
     if (type === "letter") {
       return [
         ...head,
-        "प्रिय अभिभावक,",
+        renderTemplate(settings, "admission_letter_body_hi", docValues),
         "",
-        `${s.name} का प्रवेश ${ACADEMY_INFO.nameHi} में हो गया है।`,
         `नाम: ${s.name}`,
         ...(s.father_name || s.parent_name
           ? [`पिता का नाम: ${s.father_name || s.parent_name}`]
@@ -446,20 +458,17 @@ export const StudentDocumentSheet: React.FC<{
         "नियम और शर्तें:",
         ...admissionTerms.map((x, i) => `${i + 1}. ${x}`),
         "",
-        "ऊपर की शर्तें मानकर प्रवेश लिया गया है।",
+        renderTemplate(settings, "admission_letter_closing_hi", docValues),
         ...foot,
       ].join("\n");
     }
     if (type === "certificate") {
       return [
         ...head,
-        "यह प्रमाणित किया जाता है कि",
-        `नाम: ${s.name}`,
+        renderTemplate(settings, "certificate_body_hi", docValues),
         `बैच: ${batchName}`,
         ...(s.class_name ? [`कक्षा: ${s.class_name}`] : []),
         `प्रवेश क्रमांक: ${s.admission_no || "—"}`,
-        "",
-        `को ${certTitle} दिया जाता है।`,
         ...(certReason.trim() ? ["", certReason.trim()] : []),
         "",
         `तारीख़: ${formatDate(certDate, "hi")}`,
@@ -487,9 +496,7 @@ export const StudentDocumentSheet: React.FC<{
         ...(admitNote.trim() ? ["", admitNote.trim()] : []),
         "",
         "निर्देश:",
-        "1. परीक्षा से 15 मिनट पहले अकादमी पहुँचिए।",
-        "2. यह प्रवेश-पत्र साथ लाइए।",
-        "3. कलम और ज़रूरी सामान साथ लाइए; मोबाइल परीक्षा कक्ष में न लाएँ।",
+        ...admitInstructions.map((line, i) => `${i + 1}. ${line}`),
         ...foot,
       ].join("\n");
     }
@@ -500,6 +507,7 @@ export const StudentDocumentSheet: React.FC<{
       `बैच: ${batchName}`,
       `प्रवेश क्रमांक: ${s.admission_no || "—"}`,
       `मोबाइल: ${parentMobileOf(s) || "—"}`,
+      renderTemplate(settings, "id_card_footer_hi", docValues),
     ].join("\n");
   };
 
@@ -805,10 +813,11 @@ export const StudentDocumentSheet: React.FC<{
 
         {type === "letter" && (
           <>
-            <p>प्रिय अभिभावक,</p>
-            <p>
-              {s.name} का प्रवेश {ACADEMY_INFO.nameHi} में हो गया है।
-            </p>
+            {renderTemplate(settings, "admission_letter_body_hi", docValues)
+              .split("\n")
+              .map((line, i) => (
+                <p key={i}>{line}</p>
+              ))}
             <div className="lh-cols">
               <div className="lh-main">
                 <Rows rows={letterRows} />
@@ -823,7 +832,9 @@ export const StudentDocumentSheet: React.FC<{
                 <li key={line}>{line}</li>
               ))}
             </ol>
-            <p style={{ marginTop: 12 }}>ऊपर की शर्तें मानकर प्रवेश लिया गया है।</p>
+            <p style={{ marginTop: 12, whiteSpace: "pre-line" }}>
+              {renderTemplate(settings, "admission_letter_closing_hi", docValues)}
+            </p>
             <div className="lh-sign">
               <div>अभिभावक के हस्ताक्षर</div>
               <div>प्राचार्य / निदेशक</div>
@@ -834,14 +845,18 @@ export const StudentDocumentSheet: React.FC<{
         {type === "certificate" && (
           <>
             <div className="lh-center">
-              <p>यह प्रमाणित किया जाता है कि</p>
-              <div className="lh-big">{s.name}</div>
+              {renderTemplate(settings, "certificate_body_hi", docValues)
+                .split("\n")
+                .map((line, i) => (
+                  <p key={i} style={{ fontSize: 16 }}>
+                    {line}
+                  </p>
+                ))}
               <p className="lh-muted">
                 {batchName}
                 {s.class_name ? ` · ${s.class_name}` : ""} · प्रवेश क्रमांक:{" "}
                 {s.admission_no || "—"}
               </p>
-              <p>को {certTitle} दिया जाता है।</p>
               {certReason.trim() && <p>{certReason.trim()}</p>}
             </div>
             <div className="lh-sign">
@@ -912,9 +927,9 @@ export const StudentDocumentSheet: React.FC<{
 
             <h3 style={{ margin: "12px 0 2px", color: "#14532d" }}>निर्देश</h3>
             <ol className="lh-terms">
-              <li>परीक्षा से 15 मिनट पहले अकादमी पहुँचिए।</li>
-              <li>यह प्रवेश-पत्र साथ लाइए।</li>
-              <li>कलम और ज़रूरी सामान साथ लाइए; मोबाइल परीक्षा कक्ष में न लाएँ।</li>
+              {admitInstructions.map((line, i) => (
+                <li key={i}>{line}</li>
+              ))}
             </ol>
 
             <div className="lh-sign">
@@ -941,13 +956,16 @@ export const StudentDocumentSheet: React.FC<{
             <div className="lh-sign" style={{ marginTop: 34 }}>
               <div>प्राचार्य / निदेशक</div>
             </div>
-            <p className="lh-muted lh-center" style={{ marginTop: 10 }}>
-              {ACADEMY_INFO.addressHi} · {ACADEMY_INFO.phone}
+            <p
+              className="lh-muted lh-center"
+              style={{ marginTop: 10, whiteSpace: "pre-line" }}
+            >
+              {renderTemplate(settings, "id_card_footer_hi", docValues)}
             </p>
           </div>
         )}
 
-        <DocFoot />
+        <DocFoot text={docFooter} />
       </div>
     </Sheet>
   );

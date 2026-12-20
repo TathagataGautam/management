@@ -15,7 +15,6 @@ import { useI18n } from "../../lib/i18n";
 import { invalidateCache } from "../../lib/cache";
 import { logActivity } from "../../lib/activity";
 import {
-  ACADEMY_INFO,
   downloadFile,
   formatDate,
   formatINR,
@@ -26,6 +25,16 @@ import {
   whatsappUrl,
 } from "../../lib/utils";
 import type { Student } from "../../lib/types";
+import {
+  renderSmsTemplate,
+  renderTemplate,
+  smsAmount,
+  smsDate,
+  smsFirstName,
+  smsMobile,
+  smsMonth,
+} from "../../lib/templates";
+import { queueTemplateSms } from "../../lib/smsBridge";
 import {
   Button,
   Card,
@@ -200,12 +209,10 @@ interface Installment {
 }
 
 const mobileOf = (s?: Student): string =>
-  (s?.father_mobile || s?.mother_mobile || s?.mobile || "")
-    .replace(/\D/g, "")
-    .slice(-10);
+  smsMobile(s?.father_mobile || s?.mother_mobile || s?.mobile);
 
 export const GlobalInstallmentsPanel: React.FC = () => {
-  const { students, batches, profile, isManager } = useAppData();
+  const { students, batches, profile, isManager, settings } = useAppData();
   const { lang, tx } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
@@ -344,6 +351,33 @@ export const GlobalInstallmentsPanel: React.FC = () => {
         })
         .eq("id", payTarget.id);
       if (error) throw error;
+      // Kist jama ka SMS (poora / aanshik) — kataar me na jaye to
+      // bhi jama ka kaam nahi rukega.
+      const stu = studentMap.get(payTarget.student_id);
+      const balanceLeft = Math.max(0, remaining - pay);
+      if (stu) {
+        await queueTemplateSms(
+          settings,
+          balanceLeft > 0 ? "fees_partial_sms" : "fees_paid_sms",
+          {
+            kind: balanceLeft > 0 ? "fees_partial" : "fees_paid",
+            mobile: stu.father_mobile || stu.mother_mobile || stu.mobile,
+            studentId: stu.id,
+            month: (payTarget.due_date || todayISO()).slice(0, 7),
+            dedupeKey: `fees:${receiptNo}`,
+            createdBy: profile?.id || null,
+            values: {
+              name: smsFirstName(stu.name),
+              naam: stu.name,
+              amount: smsAmount(pay),
+              balance: smsAmount(balanceLeft),
+              month: smsMonth((payTarget.due_date || todayISO()).slice(0, 7)),
+              receipt_no: receiptNo,
+              date: smsDate(todayISO()),
+            },
+          }
+        );
+      }
       invalidateCache("dash:");
       await logActivity({
         actor: profile,
@@ -400,13 +434,18 @@ export const GlobalInstallmentsPanel: React.FC = () => {
         { tone: "error" }
       );
     }
-    const first = (s?.name || "").trim().split(/\s+/)[0] || s?.name || "";
-    const full = `${first} की किस्त ${formatINR(remainingOf(inst))} ${formatDate(inst.due_date, "hi")} तक जमा कीजिए। -तथागत PSC Academy`;
     const { error } = await sb.from("sms_queue").insert({
       kind: "installment_reminder",
       student_id: inst.student_id,
       mobile,
-      message: full.length <= 70 ? full : full.replace(" PSC Academy", ""),
+      message: renderSmsTemplate(settings, "installment_reminder_sms", {
+        name: smsFirstName(s?.name),
+        naam: s?.name || "",
+        amount: smsAmount(remainingOf(inst)),
+        due: smsAmount(remainingOf(inst)),
+        due_date: smsDate(inst.due_date),
+        month: smsMonth((inst.due_date || todayISO()).slice(0, 7)),
+      }),
       month: (inst.due_date || todayISO()).slice(0, 7),
       dedupe_key: `installment:${inst.id}:${todayISO()}`,
       status: "pending",
@@ -559,9 +598,21 @@ export const GlobalInstallmentsPanel: React.FC = () => {
                           <a
                             href={whatsappUrl(
                               mobileOf(s),
-                              hi
-                                ? `नमस्ते, तथागत PSC Academy से स्मरण है — ${s?.name} की किस्त ${formatINR(rem)} ${formatDate(inst.due_date, "hi")} तक जमा करनी है। कृपया समय पर जमा कीजिए। संपर्क: ${ACADEMY_INFO.phone}`
-                                : `Hello, this is a reminder from Tathagata PSC Academy — an instalment of ${formatINR(rem)} for ${s?.name} is due by ${formatDate(inst.due_date, "en")}. Please pay on time. Contact: ${ACADEMY_INFO.phone}`
+                              renderTemplate(
+                                settings,
+                                hi
+                                  ? "installment_reminder_whatsapp_hi"
+                                  : "installment_reminder_whatsapp_en",
+                                {
+                                  name: s?.name || "",
+                                  amount: formatINR(rem),
+                                  due: formatINR(rem),
+                                  due_date: formatDate(inst.due_date, lang),
+                                  academy: hi
+                                    ? "तथागत PSC Academy"
+                                    : "Tathagata PSC Academy",
+                                }
+                              )
                             )}
                             target="_blank"
                             rel="noreferrer"

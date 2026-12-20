@@ -5,27 +5,17 @@ import { useI18n } from "../lib/i18n";
 import { shareText } from "../lib/smsBridge";
 import {
   ACADEMY_INFO,
-  DEFAULT_JOINING_TERMS_EN,
   formatDate,
   formatINR,
   todayISO,
   whatsappUrl,
 } from "../lib/utils";
 import { Button, Sheet } from "./ui/Primitives";
+import { renderTemplate, templateLines } from "../lib/templates";
 
 /* Niyukti patra — purane system jaisa: chuni bhasha me poora patra
    (Hindi chuna to poori Devanagari, English to poori English),
    sharten naram shabdon me, vetan sirf Admin ko dikhe/chhupe. */
-
-export const JOINING_TERMS_HI = [
-  "कक्षा शुरू होने से थोड़ा पहले आ जाइए, ताकि पढ़ाई समय पर शुरू हो सके।",
-  "अपने बैच की उपस्थिति रोज़ लगाइए और फीस के हिसाब में सहयोग कीजिए।",
-  "छुट्टी चाहिए हो तो पहले बता दीजिए, ताकि उस दिन की व्यवस्था हो सके।",
-  "विद्यार्थियों और अभिभावकों की जानकारी अकादमी के अंदर ही रखिए।",
-  "अकादमी की किताबों, सामान और जगह का ध्यान रखिए।",
-  "काम छोड़ना हो तो कम से कम 15 दिन पहले बता दीजिए, ताकि कक्षाएँ चलती रहें।",
-  "वेतन हर महीने समय पर मिलेगा; कोई अग्रिम लिया हो तो वह अपने आप समायोजित हो जाएगा।",
-];
 
 export interface JoiningPerson {
   name: string;
@@ -51,11 +41,34 @@ export const JoiningLetterSheet: React.FC<{
   }, [person?.name, person?.joining_date]);
   if (!person) return null;
 
-  const savedTerms = (v?: string) =>
-    v && v.trim() ? v.split("\n").map((x) => x.trim()).filter(Boolean) : null;
-  const terms = hi
-    ? savedTerms(settings.joining_terms_hi) || JOINING_TERMS_HI
-    : savedTerms(settings.joining_terms_en) || DEFAULT_JOINING_TERMS_EN;
+  // Sharten aur patra ka path Settings ke Templates hisse se;
+  // Hindi chuna to poora Devanagari, English to poora English.
+  const terms = templateLines(
+    settings,
+    hi ? "joining_terms_hi" : "joining_terms_en"
+  );
+  const letterValues = {
+    name: person.name,
+    naam: person.name,
+    post: person.post || (hi ? "शिक्षक" : "Teacher"),
+    joining_date: person.joining_date
+      ? formatDate(person.joining_date, lang)
+      : "—",
+    date: formatDate(todayISO(), lang),
+    salary:
+      isAdmin && showSalary && salary ? formatINR(salary) : "",
+    amount: isAdmin && showSalary && salary ? formatINR(salary) : "",
+  };
+  const letterBody = renderTemplate(
+    settings,
+    hi ? "joining_letter_body_hi" : "joining_letter_body_en",
+    letterValues
+  );
+  const letterFooter = renderTemplate(
+    settings,
+    hi ? "document_footer_hi" : "document_footer_en",
+    letterValues
+  );
   const rows: Array<[string, string]> = (
     [
       [hi ? "नाम" : "Name", person.name],
@@ -83,9 +96,11 @@ export const JoiningLetterSheet: React.FC<{
 
   const text = [
     `${hi ? ACADEMY_INFO.nameHi : ACADEMY_INFO.nameEn} — ${hi ? "नियुक्ति पत्र" : "Joining Letter"}`,
+    letterBody,
     ...rows.map(([k, v]) => `${k}: ${v}`),
     hi ? "नियम और शर्तें:" : "Terms:",
     ...terms.map((t, i) => `${i + 1}. ${t}`),
+    letterFooter,
   ].join("\n");
 
   return (
@@ -154,6 +169,11 @@ export const JoiningLetterSheet: React.FC<{
             {hi ? "दिनांक" : "Date"}: {formatDate(todayISO(), lang)}
           </div>
         </div>
+        {letterBody.split("\n").map((line, i) => (
+          <p key={i} className="text-sm leading-relaxed mt-2">
+            {line}
+          </p>
+        ))}
         <table className="w-full text-sm mt-2">
           <tbody>
             {rows.map(([k, v]) => (
@@ -179,6 +199,9 @@ export const JoiningLetterSheet: React.FC<{
           <div className="flex-1 border-t border-[#9db3a2] pt-1">
             {hi ? "प्राचार्य/निदेशक" : "Principal/Director"}
           </div>
+        </div>
+        <div className="mt-4 pt-2 border-t border-[#c8a23a] text-xs text-[#5f7266] text-center whitespace-pre-line">
+          {letterFooter}
         </div>
       </div>
     </Sheet>

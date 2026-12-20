@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CalendarCheck, Download, Save } from "lucide-react";
+import { AlertTriangle, CalendarCheck, Download, Save, Send } from "lucide-react";
 import { sb } from "../../lib/supabase";
 import { useAppData } from "../../lib/appContext";
 import { useI18n } from "../../lib/i18n";
 import { logActivity } from "../../lib/activity";
 import { cn, downloadFile, todayISO, toCSV } from "../../lib/utils";
 import type { Batch, LibraryMember, Student } from "../../lib/types";
+import { smsFirstName } from "../../lib/templates";
+import { queueTemplateSms } from "../../lib/smsBridge";
 import {
   Button,
   Card,
@@ -235,6 +237,7 @@ export const AbsentStreakPanel: React.FC<{
   students: Student[];
   batches: Batch[];
 }> = ({ students, batches }) => {
+  const { settings, profile } = useAppData();
   const { lang, tx } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
@@ -246,6 +249,7 @@ export const AbsentStreakPanel: React.FC<{
   >([]);
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [sendingSmsId, setSendingSmsId] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -314,6 +318,37 @@ export const AbsentStreakPanel: React.FC<{
   }, [rows, students, batchId]);
 
   const streakRows = summary.filter((r) => r.streak >= 5);
+
+  const sendStreakSms = async (r: (typeof streakRows)[number]) => {
+    if (sendingSmsId) return;
+    setSendingSmsId(r.student.id);
+    const ok = await queueTemplateSms(settings, "absent_streak_sms", {
+      kind: "absent_streak",
+      mobile:
+        r.student.father_mobile || r.student.mother_mobile || r.student.mobile,
+      studentId: r.student.id,
+      month: todayISO().slice(0, 7),
+      dedupeKey: `absent-streak:${r.student.id}:${todayISO()}:${r.streak}`,
+      createdBy: profile?.id || null,
+      values: {
+        name: smsFirstName(r.student.name),
+        naam: r.student.name,
+        days: r.streak,
+        batch: batches.find((b) => b.id === r.student.batch_id)?.name || "",
+        class_name: r.student.class_name || "",
+      },
+    });
+    setSendingSmsId(null);
+    toast(
+      ok
+        ? tx("SMS added to the queue.", "SMS कतार में डाल दिया गया है।")
+        : tx(
+            "SMS could not be queued — please check the mobile number, or it may already be queued today.",
+            "SMS कतार में नहीं गया — कृपया मोबाइल नंबर देखिए, या आज पहले से कतार में हो सकता है।"
+          ),
+      { tone: ok ? "success" : "error" }
+    );
+  };
 
   const exportCsv = () => {
     downloadFile(
@@ -438,6 +473,20 @@ export const AbsentStreakPanel: React.FC<{
                         <span className="block text-xs font-normal text-slate-500">
                           {batches.find((b) => b.id === r.student.batch_id)?.name || ""}
                         </span>
+                        {r.streak >= 5 && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="mt-1.5"
+                            disabled={sendingSmsId === r.student.id}
+                            onClick={() => void sendStreakSms(r)}
+                          >
+                            <Send size={13} />{" "}
+                            {sendingSmsId === r.student.id
+                              ? tx("Sending...", "भेज रहे हैं...")
+                              : tx("SMS to Parent", "अभिभावक को SMS")}
+                          </Button>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
                         {r.p}

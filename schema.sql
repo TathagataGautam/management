@@ -5696,3 +5696,59 @@ revoke all on function public.reject_online_payment(uuid, text)
   from public, anon;
 grant execute on function public.reject_online_payment(uuid, text)
   to authenticated;
+
+-- ============================================================
+-- Section 50 — Saare template ek jagah (20 Dec 2026)
+-- (schema_templates.sql — fresh install me bhi yahi;
+--  purane database par sirf wahi file chalao)
+-- 1. app_settings ke template (SMS, WhatsApp, patra/rasid,
+--    sharten) sab sakriya login padh sakenge; badalna sirf
+--    Admin (super admin) ka rahega.
+-- 2. sms_queue me 'absent_streak' prakar jud jayega;
+--    'parent_link' aur 'library_link' bhi pakke ho jayenge.
+-- ============================================================
+
+drop policy if exists app_settings_select on public.app_settings;
+create policy app_settings_select on public.app_settings
+  for select to authenticated
+  using (
+    public.is_admin()
+    or (
+      public.is_active_user()
+      and (
+        key in (
+          'academy_logo', 'academy_upi_id', 'academy_upi_name',
+          'academy_upi_mobile', 'parent_link_days',
+          'admission_terms', 'admission_terms_hi', 'admission_terms_en',
+          'joining_terms', 'joining_terms_hi', 'joining_terms_en'
+        )
+        or key like '%\_template' escape '\'
+        or key like 'sms\_tpl\_%' escape '\'
+      )
+    )
+  );
+
+drop policy if exists app_settings_super_insert on public.app_settings;
+create policy app_settings_super_insert on public.app_settings
+  for insert to authenticated
+  with check (public.is_super_admin());
+
+drop policy if exists app_settings_super_update on public.app_settings;
+create policy app_settings_super_update on public.app_settings
+  for update to authenticated
+  using (public.is_super_admin())
+  with check (public.is_super_admin());
+
+drop policy if exists app_settings_super_delete on public.app_settings;
+create policy app_settings_super_delete on public.app_settings
+  for delete to authenticated
+  using (public.is_super_admin());
+
+alter table public.sms_queue drop constraint if exists sms_queue_kind_check;
+alter table public.sms_queue add constraint sms_queue_kind_check check (kind in (
+  'admission','fees_paid','fees_partial','fees_reminder',
+  'library_admission','library_paid','library_partial','library_reminder',
+  'salary_paid','salary_partial','advance_paid','birthday','absent_alert',
+  'absent_streak','exam_sheet','holiday','book_return','admit_card',
+  'installment_reminder','behaviour_note','merit_list','library_link',
+  'parent_link'));

@@ -236,6 +236,8 @@ export interface QueueSmsInput {
   libraryMemberId?: string | null;
   familyId?: string | null;
   parentLinkId?: string | null;
+  teacherId?: string | null;
+  staffId?: string | null;
   month?: string | null;
   dedupeKey?: string | null;
   createdBy?: string | null;
@@ -259,6 +261,8 @@ export const queueSmsMessage = async (
     library_member_id: input.libraryMemberId || null,
     family_id: input.familyId || null,
     parent_link_id: input.parentLinkId || null,
+    teacher_id: input.teacherId || null,
+    staff_id: input.staffId || null,
     month: input.month || null,
     dedupe_key: input.dedupeKey || null,
     status: "pending",

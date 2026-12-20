@@ -47,12 +47,11 @@ import {
   useToast,
 } from "../components/ui/Primitives";
 import EmployeeDashboardView from "./EmployeeDashboardView";
+import { renderSmsTemplate, smsMobile } from "../lib/templates";
 
-// Janmadin SMS template: Settings se app_settings.birthday_sms_template
-// me badla ja sakta hai. {naam} ki jagah poora naam, jaise likha hai,
+// Janmadin SMS template Settings ke Templates hisse se badalta hai
+// (birthday_sms). {naam} ki jagah poora naam, jaise likha hai,
 // waisa hi jata hai. Automatic SMS nahi — sirf button dabane par.
-const DEFAULT_BIRTHDAY_TEMPLATE =
-  "प्रिय {naam}, जन्मदिन की हार्दिक शुभकामनाएँ! -तथागत PSC Academy";
 const SMS_CHAR_LIMIT = 70; // ek Unicode SMS = 70 akshar
 
 interface BirthdayEntry {
@@ -386,10 +385,13 @@ export const DashboardView: React.FC<{
     );
   }, [activeStudents, activeTeachers, activeStaff, lang]);
 
-  const birthdayTemplate =
-    (settings.birthday_sms_template || "").trim() || DEFAULT_BIRTHDAY_TEMPLATE;
   const birthdayMessage = (name: string) =>
-    birthdayTemplate.split("{naam}").join(name);
+    renderSmsTemplate(
+      settings,
+      "birthday_sms",
+      { naam: name, name },
+      { respectLength: true }
+    );
   const birthdayDedupeKey = (b: BirthdayEntry) =>
     `birthday-${b.kind}-${b.id}-${today}`;
 
@@ -439,7 +441,7 @@ export const DashboardView: React.FC<{
         student_id: b.kind === "student" ? b.id : null,
         teacher_id: b.kind === "teacher" ? b.id : null,
         staff_id: b.kind === "staff" ? b.id : null,
-        mobile: b.mobile,
+        mobile: smsMobile(b.mobile) || b.mobile,
         message: birthdayMessage(b.name),
         month: today.slice(0, 7),
         dedupe_key: dedupeKey,

@@ -42,6 +42,16 @@ import {
 } from "../lib/utils";
 import type { Book, BookIssue, LibraryMember, LibraryPayment, LibrarySettings } from "../lib/types";
 import {
+  renderSmsTemplate,
+  renderTemplate,
+  smsAmount,
+  smsDate,
+  smsFirstName,
+  smsMobile,
+  smsMonth,
+} from "../lib/templates";
+import { queueTemplateSms } from "../lib/smsBridge";
+import {
   Button,
   Card,
   EmptyState,
@@ -57,44 +67,9 @@ import {
   useToast,
 } from "../components/ui/Primitives";
 
-// --- Library sadasya link SMS (purane system ke niyam) ---
-// Ek SMS = ek hi gine: Devanagari (UCS-2) 70 akshar ka ek hota hai.
-// Sirf pehla naam (jaisa likha hai waisa, adhiktam 10 akshar-samooh),
-// bina comma rakam, bina https link; hastakshar " -लाइब्रेरी" sirf
-// jagah ho tabhi. Variants me se pehla jo 70 ke andar aaye wahi jayega.
-const smsAmt = (n: number) => "₹" + Math.round(Number(n || 0));
-const smsFirst = (name?: string | null) => {
-  const first = String(name || "").trim().split(/\s+/)[0] || "";
-  try {
-    const seg = [...new Intl.Segmenter("hi", { granularity: "grapheme" }).segment(first)].map(
-      (x) => x.segment
-    );
-    return seg.slice(0, 10).join("");
-  } catch {
-    return first.slice(0, 10);
-  }
-};
-const smsTextLibrary = (variants: string[], link: string) => {
-  const sign = " -लाइब्रेरी";
-  // Pehle hastakshar ke saath wala variant, phir bina hastakshar wala
-  for (const v of variants) {
-    const base = v + " " + link;
-    if (base.length + sign.length <= 70) return base + sign;
-  }
-  for (const v of variants) {
-    const base = v + " " + link;
-    if (base.length <= 70) return base;
-  }
-  const last = variants[variants.length - 1];
-  const room = 70 - link.length - 1;
-  return (room > 0 ? last.slice(0, room).trimEnd() : "") + " " + link;
-};
-const smsMobileOf = (mobile?: string | null) => {
-  let mob = String(mobile || "").replace(/\D/g, "");
-  if (mob.length === 12 && mob.startsWith("91")) mob = mob.slice(2);
-  if (mob.length === 11 && mob.startsWith("0")) mob = mob.slice(1);
-  return mob.length === 10 ? mob : "";
-};
+// Library SMS Settings ke Templates hisse se badalte hain;
+// ek SMS 70 akshar me rahe, link kabhi kata nahi jata.
+const smsMobileOf = smsMobile;
 
 // Migration (fine/documents/student link) na chala ho to bhi purana
 // kaam na ruke: column missing par bina us column ke dobara koshish.
@@ -153,6 +128,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
   });
   const [saving, setSaving] = useState(false);
   const [sendingLinkId, setSendingLinkId] = useState<string | null>(null);
+  const [remindingId, setRemindingId] = useState<string | null>(null);
   const [nameConfirm, setNameConfirm] = useState<NameConfirmRequest | null>(null);
   const [nameConfirmBusy, setNameConfirmBusy] = useState(false);
 
@@ -327,14 +303,25 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         start_date: editMember.start_date || todayISO(),
         active: editMember.active ?? true,
       };
-      const runSave = (body: Record<string, unknown>) =>
-        editMember.id
-          ? sb.from("library_members").update(body).eq("id", editMember.id)
-          : sb.from("library_members").insert(body);
-      let { error } = await runSave(payload);
+      const runSave = async (body: Record<string, unknown>) => {
+        if (editMember.id) {
+          const { error } = await sb
+            .from("library_members")
+            .update(body)
+            .eq("id", editMember.id);
+          return { data: null as LibraryMember | null, error };
+        }
+        const { data, error } = await sb
+          .from("library_members")
+          .insert(body)
+          .select()
+          .single();
+        return { data: (data as LibraryMember) || null, error };
+      };
+      let { data: savedMember, error } = await runSave(payload);
       if (error && isMissingColumn(error, ["student_id"])) {
         const { student_id: _drop, ...rest } = payload;
-        ({ error } = await runSave(rest));
+        ({ data: savedMember, error } = await runSave(rest));
         if (!error)
           toast(
             hi
@@ -344,6 +331,26 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           );
       }
       if (error) throw error;
+      // Naye sadasya ko pravesh SMS (badlav par nahi).
+      if (!editMember.id && savedMember) {
+        await queueTemplateSms(appSettings, "library_admission_sms", {
+          kind: "library_admission",
+          mobile: payload.mobile,
+          libraryMemberId: savedMember.id,
+          studentId: payload.student_id,
+          month: todayISO().slice(0, 7),
+          dedupeKey: `library-admission:${savedMember.id}`,
+          createdBy: profile?.id || null,
+          values: {
+            name: smsFirstName(payload.name),
+            naam: payload.name,
+            fee: smsAmount(payload.fee_amount),
+            amount: smsAmount(payload.fee_amount),
+            seat: payload.seat_no || "",
+            date: smsDate(payload.start_date),
+          },
+        });
+      }
       await logActivity({
         actor: profile,
         action: editMember.id ? "update" : "create",
@@ -502,6 +509,50 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         ({ data, error } = await sb.from("library_payments").insert(rest).select().single());
       }
       if (error) throw error;
+      // Fees jama ka SMS (poora / aanshik); kataar me na jaye to
+      // bhi jama nahi rukega.
+      {
+        const paidBefore = payments
+          .filter(
+            (pay) =>
+              pay.member_id === payMember.id &&
+              (pay.month || "").slice(0, 7) === month &&
+              (pay.kind || "fees") === "fees"
+          )
+          .reduce((a, pay) => a + Number(pay.amount || 0), 0);
+        const expected = Number(
+          payMember.fee_amount ?? settings?.fee_amount ?? 500
+        );
+        const balance = Math.max(
+          0,
+          expected - paidBefore - Number(payAmount || 0)
+        );
+        const receiptNo =
+          (data as LibraryPayment)?.receipt_no || feeBody.receipt_no;
+        await queueTemplateSms(
+          appSettings,
+          balance > 0 ? "library_partial_sms" : "library_paid_sms",
+          {
+            kind: balance > 0 ? "library_partial" : "library_paid",
+            mobile: payMember.mobile,
+            libraryMemberId: payMember.id,
+            studentId: payMember.student_id || null,
+            month,
+            dedupeKey: `library-fees:${receiptNo}`,
+            createdBy: profile?.id || null,
+            values: {
+              name: smsFirstName(payMember.name),
+              naam: payMember.name,
+              amount: smsAmount(Number(payAmount || 0)),
+              balance: smsAmount(balance),
+              month: smsMonth(month),
+              receipt_no: receiptNo,
+              seat: payMember.seat_no || "",
+              date: smsDate(todayISO()),
+            },
+          }
+        );
+      }
       await logActivity({
         actor: profile,
         action: "create",
@@ -520,7 +571,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
     }
   };
 
-  // Chalu mahine ke bakaya ke hisab se 70 akshar wala link SMS.
+  // Link SMS Settings ke template se; bakaya {due} me milta hai.
   const librarySmsFor = (m: LibraryMember, url: string) => {
     const paid = payments
       .filter(
@@ -531,18 +582,15 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       )
       .reduce((a, pay) => a + Number(pay.amount || 0), 0);
     const baki = Math.max(Number(m.fee_amount ?? settings?.fee_amount ?? 500) - paid, 0);
-    return smsTextLibrary(
-      baki > 0
-        ? [
-            `${smsFirst(m.name)} फीस ${smsAmt(baki)} बाकी।`,
-            `${smsFirst(m.name)} बाकी ${smsAmt(baki)}`,
-          ]
-        : [
-            `${smsFirst(m.name)} फीस पूरी जमा।`,
-            `${smsFirst(m.name)} फीस जमा।`,
-          ],
-      url
-    );
+    return renderSmsTemplate(appSettings, "library_link_sms", {
+      name: smsFirstName(m.name),
+      naam: m.name,
+      due: smsAmount(baki),
+      amount: smsAmount(baki),
+      month: smsMonth(monthISO(0)),
+      seat: m.seat_no || "",
+      link: url,
+    });
   };
 
   // Sadasya ko haath se uska link bhejna (suchi ke button se).
@@ -702,6 +750,79 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         ? "लिंक का संदेश बन गया है — ऐप से जाएगा या संदेश सूची से भेजिए।"
         : "Link message queued — it will go from the app or the SMS list",
       { tone: "success" }
+    );
+  };
+
+  // Bakaya smaran SMS (bakayadaar suchi se).
+  const sendLibraryReminderSms = async (d: (typeof defaulters)[number]) => {
+    if (remindingId) return;
+    setRemindingId(d.member.id);
+    const ok = await queueTemplateSms(appSettings, "library_reminder_sms", {
+      kind: "library_reminder",
+      mobile: d.member.mobile,
+      libraryMemberId: d.member.id,
+      studentId: d.member.student_id || null,
+      month,
+      dedupeKey: `library-reminder:${d.member.id}:${month}:${todayISO()}`,
+      createdBy: profile?.id || null,
+      values: {
+        name: smsFirstName(d.member.name),
+        naam: d.member.name,
+        due: smsAmount(d.due),
+        amount: smsAmount(d.due),
+        month: smsMonth(month),
+        seat: d.member.seat_no || "",
+      },
+    });
+    setRemindingId(null);
+    toast(
+      ok
+        ? hi
+          ? "स्मरण SMS कतार में डाल दिया गया है।"
+          : "Reminder SMS queued."
+        : hi
+          ? "SMS कतार में नहीं गया — कृपया मोबाइल नंबर देखिए, या आज पहले से कतार में हो सकता है।"
+          : "SMS could not be queued — please check the mobile number, or it may already be queued today.",
+      { tone: ok ? "success" : "error" }
+    );
+  };
+
+  // Vilambit pustak ka SMS.
+  const sendBookReturnSms = async (
+    issue: BookIssue,
+    member: LibraryMember | undefined,
+    bookTitle: string,
+    estFine: number
+  ) => {
+    if (!member || remindingId) return;
+    setRemindingId(issue.id);
+    const ok = await queueTemplateSms(appSettings, "book_return_sms", {
+      kind: "book_return",
+      mobile: member.mobile,
+      libraryMemberId: member.id,
+      studentId: member.student_id || null,
+      month: todayISO().slice(0, 7),
+      dedupeKey: `book-return:${issue.id}:${todayISO()}`,
+      createdBy: profile?.id || null,
+      values: {
+        name: smsFirstName(member.name),
+        naam: member.name,
+        book: bookTitle,
+        due_date: smsDate(issue.due_date),
+        fine: smsAmount(estFine),
+        seat: member.seat_no || "",
+      },
+    });
+    setRemindingId(null);
+    toast(
+      ok
+        ? hi
+          ? "पुस्तक वापसी का SMS कतार में डाल दिया गया है।"
+          : "Book return SMS queued."
+        : hi
+          ? "SMS कतार में नहीं गया — कृपया मोबाइल नंबर देखिए, या आज पहले से कतार में हो सकता है।"
+          : "SMS could not be queued — please check the mobile number, or it may already be queued today.",
+      { tone: ok ? "success" : "error" }
     );
   };
 
@@ -1336,12 +1457,32 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                           </Button>
                         )}
                         {d.member.mobile && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={remindingId === d.member.id}
+                            onClick={() => void sendLibraryReminderSms(d)}
+                          >
+                            <Send size={13} /> SMS
+                          </Button>
+                        )}
+                        {d.member.mobile && (
                           <a
                             href={whatsappUrl(
                               d.member.mobile,
-                              hi
-                                ? `नमस्ते, ${ACADEMY_INFO.nameHi} लाइब्रेरी की ${formatMonthLabel(month, "hi")} की फीस ${formatINR(d.due)} बकाया है (${d.member.name})। कृपया जमा कर दीजिए। संपर्क: ${ACADEMY_INFO.phone}`
-                                : `Library fee reminder from ${ACADEMY_INFO.nameEn}: ${formatINR(d.due)} is pending for ${formatMonthLabel(month)} (${d.member.name}). Helpline: ${ACADEMY_INFO.phone}`
+                              renderTemplate(
+                                appSettings,
+                                hi
+                                  ? "library_reminder_whatsapp_hi"
+                                  : "library_reminder_whatsapp_en",
+                                {
+                                  name: d.member.name,
+                                  due: formatINR(d.due),
+                                  amount: formatINR(d.due),
+                                  month: formatMonthLabel(month, lang),
+                                  seat: d.member.seat_no || "",
+                                }
+                              )
                             )}
                             target="_blank"
                             rel="noreferrer"
@@ -1396,12 +1537,33 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             {overdue && m?.mobile && (
+                              <button
+                                type="button"
+                                disabled={remindingId === i.id}
+                                onClick={() => void sendBookReturnSms(i, m, bTitle, estFine)}
+                                aria-label={hi ? "SMS पर याद दिलाइए" : "Remind by SMS"}
+                                title="SMS"
+                                className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                              >
+                                <Send size={13} />
+                              </button>
+                            )}
+                            {overdue && m?.mobile && (
                               <a
                                 href={whatsappUrl(
                                   m.mobile,
-                                  hi
-                                    ? `नमस्ते, ${ACADEMY_INFO.nameHi} लाइब्रेरी की पुस्तक "${bTitle}" की वापसी तिथि ${formatDate(i.due_date, "hi")} थी। अनुमानित विलंब शुल्क ${formatINR(estFine)} है। कृपया पुस्तक लौटा दीजिए।`
-                                    : `Book return reminder (${ACADEMY_INFO.nameEn}): "${bTitle}" was due on ${formatDate(i.due_date)}. Estimated fine: ${formatINR(estFine)}.`
+                                  renderTemplate(
+                                    appSettings,
+                                    hi
+                                      ? "book_return_whatsapp_hi"
+                                      : "book_return_whatsapp_en",
+                                    {
+                                      name: m.name,
+                                      book: bTitle,
+                                      due_date: formatDate(i.due_date, lang),
+                                      fine: formatINR(estFine),
+                                    }
+                                  )
                                 )}
                                 target="_blank"
                                 rel="noreferrer"
@@ -1875,9 +2037,17 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                       <a
                         href={whatsappUrl(
                           portalLink.member.mobile,
-                          hi
-                            ? `नमस्ते, ${ACADEMY_INFO.nameHi} लाइब्रेरी का आपका पोर्टल लिंक (${portalLink.member.name}): ${portalLink.url}`
-                            : `${ACADEMY_INFO.nameEn} Library Portal link for ${portalLink.member.name}: ${portalLink.url}`
+                          renderTemplate(
+                            appSettings,
+                            hi
+                              ? "library_link_whatsapp_hi"
+                              : "library_link_whatsapp_en",
+                            {
+                              name: portalLink.member.name,
+                              link: portalLink.url,
+                              seat: portalLink.member.seat_no || "",
+                            }
+                          )
                         )}
                         target="_blank"
                         rel="noreferrer"
@@ -1906,7 +2076,14 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
               <a
                 href={whatsappUrl(
                   members.find((m) => m.id === receipt.member_id)?.mobile,
-                  `लाइब्रेरी रसीद (${receipt.receipt_no || "—"}) — ${ACADEMY_INFO.nameHi}\nनाम: ${members.find((m) => m.id === receipt.member_id)?.name || ""}\nप्रकार: ${(receipt.kind || "fees") === "fine" ? "विलंब शुल्क" : "फीस"}\nमाह: ${formatMonthLabel(receipt.month, "hi")}\nजमा: ${formatINR(receipt.amount)}\nतिथि: ${formatDate(receipt.paid_on, "hi")}`
+                  `लाइब्रेरी रसीद (${receipt.receipt_no || "—"}) — ${ACADEMY_INFO.nameHi}\nनाम: ${members.find((m) => m.id === receipt.member_id)?.name || ""}\nप्रकार: ${(receipt.kind || "fees") === "fine" ? "विलंब शुल्क" : "फीस"}\nमाह: ${formatMonthLabel(receipt.month, "hi")}\nजमा: ${formatINR(receipt.amount)}\nतिथि: ${formatDate(receipt.paid_on, "hi")}\n${renderTemplate(appSettings, "library_receipt_footer_hi", {
+                    name: members.find((m) => m.id === receipt.member_id)?.name || "",
+                    amount: formatINR(receipt.amount),
+                    month: formatMonthLabel(receipt.month, "hi"),
+                    receipt_no: receipt.receipt_no || "",
+                    date: formatDate(receipt.paid_on, "hi"),
+                    seat: members.find((m) => m.id === receipt.member_id)?.seat_no || "",
+                  })}`
                 )}
                 target="_blank"
                 rel="noreferrer"
@@ -1948,6 +2125,16 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                 <span>जमा राशि</span>
                 <span className="font-mono">{formatINR(receipt.amount)}</span>
               </div>
+            </div>
+            <div className="pt-2.5 border-t border-slate-200 text-[11px] text-slate-600 whitespace-pre-line">
+              {renderTemplate(appSettings, "library_receipt_footer_hi", {
+                name: members.find((m) => m.id === receipt.member_id)?.name || "",
+                amount: formatINR(receipt.amount),
+                month: formatMonthLabel(receipt.month, "hi"),
+                receipt_no: receipt.receipt_no || "",
+                date: formatDate(receipt.paid_on, "hi"),
+                seat: members.find((m) => m.id === receipt.member_id)?.seat_no || "",
+              })}
             </div>
           </div>
         )}

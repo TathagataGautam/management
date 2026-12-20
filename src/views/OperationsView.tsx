@@ -18,6 +18,7 @@ import {
   SegmentedTabs, Select, Sheet, StatusText, Textarea, useToast,
 } from "../components/ui/Primitives";
 import { DashboardLinkPanel } from "../components/port/OperationsExtras";
+import { renderTemplate } from "../lib/templates";
 import { TimeSelect } from "../components/TimeSelect";
 
 /*
@@ -47,7 +48,7 @@ const dayCount = (from?: string | null, to?: string | null) => {
 const fmtTime = (t?: string | null) => (t ? t.slice(0, 5) : "");
 
 export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
-  const { profile, batches, teachers, staff, isManager, refreshCore } = useAppData();
+  const { profile, batches, teachers, staff, isManager, refreshCore, settings } = useAppData();
   const { lang } = useI18n();
   const hi = lang === "hi";
   const { toast } = useToast();
@@ -401,9 +402,16 @@ export const OperationsView: React.FC<{ initialSub?: string }> = ({ initialSub }
 
   const enqWhatsappText = (e: Enquiry) => {
     const batch = batches.find((b) => b.id === e.batch_id)?.name;
-    return hi
-      ? `नमस्ते ${e.name} जी, तथागत PSC Academy से बात कर रहे हैं। आपने ${batch ? `${batch} के लिए ` : ""}प्रवेश की जानकारी मांगी थी। क्या आप आज बात कर सकेंगे?`
-      : `Hello ${e.name}, this is Tathagata PSC Academy, following up on your admission enquiry${batch ? ` for ${batch}` : ""}. Could we speak today?`;
+    return renderTemplate(
+      settings,
+      hi ? "enquiry_whatsapp_hi" : "enquiry_whatsapp_en",
+      {
+        name: e.name,
+        // {batch} me batch ke saath jodne wale shabd bhi aate hain,
+        // taaki batch na ho to vakya adhoora na lage.
+        batch: batch ? (hi ? `${batch} के लिए ` : ` for ${batch}`) : "",
+      }
+    );
   };
 
   /* ---------------- Leave ---------------- */

@@ -10,6 +10,7 @@ import {
   monthISO,
   whatsappUrl,
 } from "../../lib/utils";
+import { renderTemplate } from "../../lib/templates";
 import {
   Button,
   Card,
@@ -553,9 +554,11 @@ export const SalaryPortalButton: React.FC<{
                 <a
                   href={whatsappUrl(
                     mobile,
-                    hi
-                      ? `नमस्ते ${personName}, तथागत PSC Academy से आपकी वेतन पर्ची का लिंक है:\n${link.url}`
-                      : `Hello ${personName}, here is your Tathagata PSC Academy salary slip link:\n${link.url}`
+                    renderTemplate(
+                      settings,
+                      hi ? "salary_link_whatsapp_hi" : "salary_link_whatsapp_en",
+                      { name: personName, link: link.url }
+                    )
                   )}
                   target="_blank"
                   rel="noreferrer"

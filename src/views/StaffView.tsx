@@ -56,6 +56,15 @@ import {
   type PhotoChange,
 } from "../components/PhotoCrop";
 import { applyPhotoChange } from "../lib/photo";
+import {
+  renderSmsTemplate,
+  renderTemplate,
+  smsAmount,
+  smsDate,
+  smsFirstName,
+  smsMobile,
+  smsMonth,
+} from "../lib/templates";
 import { JoiningLetterSheet, type JoiningPerson } from "../components/JoiningLetter";
 import {
   PayrollHeadsPanel,
@@ -103,7 +112,7 @@ const num = (v: string | number | null | undefined): number => {
 };
 
 export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
-  const { teachers, staff, profile, isAdmin, isManager, logoSrc, refreshCore } =
+  const { teachers, staff, profile, isAdmin, isManager, logoSrc, refreshCore, settings } =
     useAppData();
   const { lang } = useI18n();
   const hi = lang === "hi";
@@ -915,7 +924,15 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
       );
       if (balance !== null) lines.push(`अग्रिम बाकी: ${formatINR(balance)}`);
       if (p.note) lines.push(`टिप्पणी: ${p.note}`);
-      lines.push(`धन्यवाद। — ${ACADEMY_INFO.nameHi}, ${ACADEMY_INFO.phone}`);
+      lines.push(
+        renderTemplate(settings, "salary_slip_footer_hi", {
+          name: person.name,
+          amount: formatINR(p.amount),
+          month: formatMonthLabel(p.month, "hi"),
+          receipt_no: p.receipt_no || "",
+          date: formatDate(p.paid_on, "hi"),
+        })
+      );
     } else {
       lines.push(`${ACADEMY_INFO.nameEn} — ${p.type === "advance" ? "Advance Slip" : "Salary Slip"}`);
       lines.push(`Name: ${person.name}${person.detail ? ` (${person.detail})` : ""}`);
@@ -937,7 +954,15 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
       );
       if (balance !== null) lines.push(`Advance balance: ${formatINR(balance)}`);
       if (p.note) lines.push(`Note: ${p.note}`);
-      lines.push(`Thank you. — ${ACADEMY_INFO.nameEn}, ${ACADEMY_INFO.phone}`);
+      lines.push(
+        renderTemplate(settings, "salary_slip_footer_en", {
+          name: person.name,
+          amount: formatINR(p.amount),
+          month: formatMonthLabel(p.month, "en"),
+          receipt_no: p.receipt_no || "",
+          date: formatDate(p.paid_on, "en"),
+        })
+      );
     }
     return lines.join("\n");
   };
@@ -958,30 +983,47 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
   // Asli SMS SIM wale phone/app se jata hai, jaise baaki SMS.
   const queueSlipSms = async (p: StaffPayment) => {
     const person = getPerson(p);
-    const mobile = person.mobile.replace(/\D/g, "").slice(-10);
-    if (mobile.length !== 10)
+    const mobile = smsMobile(person.mobile);
+    if (!mobile)
       return toast(
         hi
           ? `${person.name} का मोबाइल नंबर दर्ज नहीं है।`
           : `No mobile number is recorded for ${person.name}.`,
         { tone: "error" }
       );
-    const first = person.name.trim().split(/\s+/)[0] || "";
-    const amount = `₹${Math.round(num(p.amount)).toLocaleString("en-IN")}`;
-    const withName =
+    const b = slipBreakdown(p);
+    const netPayable =
+      p.type !== "advance" && b.gross !== null ? b.gross - b.totalDed : null;
+    const balance =
+      netPayable !== null ? Math.max(0, netPayable - num(p.amount)) : 0;
+    const partial = p.type !== "advance" && balance > 0.01;
+    const message = renderSmsTemplate(
+      settings,
       p.type === "advance"
-        ? `नमस्ते ${first}, आपको ${amount} अग्रिम दिया गया है। तथागत PSC Academy`
-        : `नमस्ते ${first}, ${formatMonthLabel(p.month, "hi")} का वेतन ${amount} दिया गया है। तथागत PSC Academy`;
-    const message =
-      withName.length <= 70
-        ? withName
-        : p.type === "advance"
-          ? `नमस्ते, आपको ${amount} अग्रिम दिया गया है। तथागत PSC Academy ${ACADEMY_INFO.phoneRaw}`
-          : `नमस्ते, आपका वेतन ${amount} दिया गया है। तथागत PSC Academy ${ACADEMY_INFO.phoneRaw}`;
+        ? "advance_paid_sms"
+        : partial
+          ? "salary_partial_sms"
+          : "salary_paid_sms",
+      {
+        name: smsFirstName(person.name),
+        naam: person.name,
+        amount: smsAmount(num(p.amount)),
+        salary: smsAmount(num(p.amount)),
+        balance: smsAmount(balance),
+        month: smsMonth(p.month),
+        receipt_no: p.receipt_no || "",
+        date: smsDate(p.paid_on),
+      }
+    );
     setSmsBusy(true);
     try {
       const { error } = await sb.from("sms_queue").insert({
-        kind: p.type === "advance" ? "advance_paid" : "salary_paid",
+        kind:
+          p.type === "advance"
+            ? "advance_paid"
+            : partial
+              ? "salary_partial"
+              : "salary_paid",
         teacher_id: p.teacher_id || null,
         staff_id: p.staff_id || null,
         mobile,
@@ -2047,6 +2089,19 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                   {balance !== null &&
                     row(hi ? "अग्रिम बाकी" : "Advance Balance", formatINR(balance))}
                   {slip.note && row(hi ? "टिप्पणी" : "Note", slip.note)}
+                </div>
+                <div className="pt-2.5 border-t border-slate-200 text-[11px] text-slate-600 whitespace-pre-line">
+                  {renderTemplate(
+                    settings,
+                    hi ? "salary_slip_footer_hi" : "salary_slip_footer_en",
+                    {
+                      name: person.name,
+                      amount: formatINR(slip.amount),
+                      month: formatMonthLabel(slip.month, hi ? "hi" : "en"),
+                      receipt_no: slip.receipt_no || "",
+                      date: formatDate(slip.paid_on, hi ? "hi" : "en"),
+                    }
+                  )}
                 </div>
                 <div className="flex justify-between items-end pt-6 text-[11px] text-slate-600">
                   <span>

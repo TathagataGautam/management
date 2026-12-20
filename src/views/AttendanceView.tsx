@@ -21,7 +21,7 @@ import {
   AbsentStreakPanel,
   LibraryAttendancePanel,
 } from "../components/port/AttendanceExtras";
-import { renderAbsentTemplate } from "../components/port/OperationsExtras";
+import { renderSmsTemplate, smsDate, smsFirstName, smsMobile } from "../lib/templates";
 
 type StudentStatus = "present" | "absent" | "leave";
 type StaffStatus = "present" | "absent" | "leave" | "half_day";
@@ -270,29 +270,22 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
     let noMobile = 0;
     const failures: string[] = [];
     for (const s of absentToday) {
-      const mobile = (s.father_mobile || s.mother_mobile || s.mobile || "")
-        .replace(/\D/g, "")
-        .slice(-10);
+      const mobile = smsMobile(s.father_mobile || s.mother_mobile || s.mobile);
       if (!mobile) {
         noMobile++;
         continue;
       }
-      const firstName = s.name.trim().split(/\s+/)[0] || s.name;
-      const fullMessage = `${firstName} आज अनुपस्थित रहे। कृपया कारण बताएँ: 8959483233। -तथागत PSC Academy`;
-      // Ek hi SMS rahe: lamba naam ho to chhota hastakshar.
-      const fallbackMessage =
-        fullMessage.length <= 70
-          ? fullMessage
-          : `${firstName} आज अनुपस्थित रहे। कृपया कारण बताएँ: 8959483233। -तथागत`;
-      // Operations me Admin ne sandesh badla ho to wahi jayega;
-      // 70 akshar se lamba bane to chhota tay sandesh (ek SMS).
-      const savedTemplate =
-        settings.absent_sms_template || settings.sms_tpl_absent;
-      const templated = savedTemplate
-        ? renderAbsentTemplate(savedTemplate, firstName, date)
-        : "";
-      const message =
-        templated && templated.length <= 70 ? templated : fallbackMessage;
+      // Settings ke Templates wala sandesh; lamba ho to naam chhota
+      // karke ek hi SMS me aayega.
+      const batch = batches.find((b) => b.id === s.batch_id);
+      const message = renderSmsTemplate(settings, "absent_sms", {
+        name: smsFirstName(s.name),
+        naam: s.name,
+        date: smsDate(date),
+        batch: batch?.name || "",
+        class_name: s.class_name || "",
+        admission_no: s.admission_no || "",
+      });
       const { error } = await sb.from("sms_queue").insert({
         kind: "absent_alert",
         student_id: s.id,
