@@ -153,3 +153,9 @@ Baki saaf: APK banana + phone par SMS/photo jaanch, Admin 2FA lagana.
 - Library: adhikar gate, seat dohraav/seema rok, kitab dena/vapsi dohri tap se surakshit, fees rakam/dohraav janch, seat click par sahi rakam.
 - Students: teacher ko sirf apne batch; parent link URL kabhi na kate; batch naam dohraav rok. Staff/Joining letter part-time + vetan band se shuru. Timetable teacher ko sirf apne batch. Portal galat link saaf sandesh. Logout par cache saaf. Undo/SMS claim janch. Bhasha: log out, link/profile/dashboard Hindi me, takneeki SQL line hatayi.
 Baki saaf: APK + phone SMS/photo janch; Admin 2FA lagana; backup se naye Supabase par poora restore (auth user/photo file) alag runbook chahiye; 2FA data-star (RLS aal2) aur Principal data-star adhikar Tathagata nirnay; kuch gehrai (bulk admission dohraav, photo crop kinara, portal UPI advance).
+
+## Teacher dashboard vetan + photo jaanch (20 Dec 2026)
+- EmployeeDashboard (teacher/staff) me "Mera Vetan / मेरा वेतन" khand: is mahine ka tay vetan, mila, baki, advance katauti + advance baki, bonus/katauti line, pichhle 6 mahine ki table (mila/advance katauti/baki), haal ke 5 bhugtan. Sirf apni panktian (RLS own-select pehle se tha); baki ka niyam vetan parchi jaisa.
+- Photo jaanch: EmployeeDashboard me photo_url seedha img me ja raha tha (private bucket ka rasta, photo nahi dikhti) — Avatar (signed URL) kiya. Avatar/PhotoField/Documents (ID/patra/admit) me tooti photo par naam ke akshar / "फ़ोटो" vikalp. Crop ka gola chhote phone ke hisab se chhota hota hai (264 se kam), kinara nahi katega.
+- List/profile/ID me photo pehle se signed URL se aa rahi thi (Avatar/usePhotoUrl), crop 300x300 <30KB, save par refresh — jaanch me sahi paya.
+Baki: phone par asal teacher login se vetan + photo live jaanch.

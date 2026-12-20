@@ -258,7 +258,9 @@ export const StudentDocumentSheet: React.FC<{
   const [certReason, setCertReason] = useState("");
   const [certDate, setCertDate] = useState(todayISO());
   // फ़ोटो private bucket में है — signed URL से आएगी (ID/पत्र में वही)
-  const photoSrc = usePhotoUrl(s?.photo_url);
+  const rawPhotoSrc = usePhotoUrl(s?.photo_url);
+  const [failedPhotoSrc, setFailedPhotoSrc] = useState<string | null>(null);
+  const photoSrc = rawPhotoSrc && rawPhotoSrc !== failedPhotoSrc ? rawPhotoSrc : null;
 
   /* परीक्षा प्रवेश-पत्र */
   const [admitSources, setAdmitSources] = useState<AdmitSource[]>([]);
@@ -805,7 +807,7 @@ export const StudentDocumentSheet: React.FC<{
                 <Rows rows={letterRows} />
               </div>
               <div className="lh-photo">
-                {photoSrc ? <img src={photoSrc} alt="" /> : "फ़ोटो"}
+                {photoSrc ? <img src={photoSrc} alt="" onError={() => setFailedPhotoSrc(photoSrc)} /> : "फ़ोटो"}
               </div>
             </div>
             <h3 style={{ margin: "14px 0 2px", color: "#14532d" }}>नियम और शर्तें</h3>
@@ -862,7 +864,7 @@ export const StudentDocumentSheet: React.FC<{
                 />
               </div>
               <div className="lh-photo">
-                {photoSrc ? <img src={photoSrc} alt="" /> : "फ़ोटो"}
+                {photoSrc ? <img src={photoSrc} alt="" onError={() => setFailedPhotoSrc(photoSrc)} /> : "फ़ोटो"}
               </div>
             </div>
 
@@ -919,7 +921,7 @@ export const StudentDocumentSheet: React.FC<{
           <div className="id-box">
             <div className="lh-center lh-muted">रामानुजगंज · विद्यार्थी पहचान-पत्र</div>
             <div className="id-photo" style={{ marginTop: 10 }}>
-              {photoSrc ? <img src={photoSrc} alt="" /> : "फ़ोटो"}
+              {photoSrc ? <img src={photoSrc} alt="" onError={() => setFailedPhotoSrc(photoSrc)} /> : "फ़ोटो"}
             </div>
             <Rows
               rows={[

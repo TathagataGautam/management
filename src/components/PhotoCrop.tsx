@@ -29,11 +29,13 @@ export const Avatar: React.FC<{
   textClassName?: string;
 }> = ({ name, photoUrl, className = "w-10 h-10", textClassName = "text-xs" }) => {
   const url = usePhotoUrl(photoUrl);
-  if (url) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (url && url !== failedUrl) {
     return (
       <img
         src={url}
         alt={name}
+        onError={() => setFailedUrl(url)}
         className={`${className} rounded-full object-cover shrink-0`}
       />
     );
@@ -48,7 +50,16 @@ export const Avatar: React.FC<{
   );
 };
 
-const VIEW = 264; // काटने वाले गोले का आकार (पर्दे पर, px)
+const VIEW_MAX = 264; // काटने वाले गोले का अधिकतम आकार (पर्दे पर, px)
+// छोटे phone पर गोला पर्दे से बड़ा न हो, वरना किनारा कट जाता है।
+const cropViewSize = (): number =>
+  Math.max(
+    200,
+    Math.min(
+      VIEW_MAX,
+      (typeof window !== "undefined" ? window.innerWidth : VIEW_MAX) - 72
+    )
+  );
 const OUT = 300; // तैयार फ़ोटो 300x300
 const MAX_BYTES = 30 * 1024; // 30KB से कम
 
@@ -62,12 +73,12 @@ interface CropState {
   y: number;
 }
 
-const clampOffset = (c: CropState): CropState => {
-  const base = VIEW / Math.min(c.w, c.h);
+const clampOffset = (c: CropState, view: number): CropState => {
+  const base = view / Math.min(c.w, c.h);
   const dw = c.w * base * c.zoom;
   const dh = c.h * base * c.zoom;
-  const maxX = Math.max(0, (dw - VIEW) / 2);
-  const maxY = Math.max(0, (dh - VIEW) / 2);
+  const maxX = Math.max(0, (dw - view) / 2);
+  const maxY = Math.max(0, (dh - view) / 2);
   return {
     ...c,
     x: Math.min(maxX, Math.max(-maxX, c.x)),
@@ -76,10 +87,10 @@ const clampOffset = (c: CropState): CropState => {
 };
 
 /** गोले के अंदर का हिस्सा 300x300 JPEG (<30KB) बनाता है। */
-async function exportCrop(c: CropState): Promise<Blob> {
-  const base = VIEW / Math.min(c.w, c.h);
+async function exportCrop(c: CropState, view: number): Promise<Blob> {
+  const base = view / Math.min(c.w, c.h);
   const scale = base * c.zoom; // पर्दे के px / असली px
-  const srcSize = VIEW / scale;
+  const srcSize = view / scale;
   const cx = c.w / 2 - c.x / scale;
   const cy = c.h / 2 - c.y / scale;
   const canvas = document.createElement("canvas");
@@ -121,8 +132,10 @@ export const PhotoField: React.FC<{
   const { toast } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
   const [crop, setCrop] = useState<CropState | null>(null);
+  const [view, setView] = useState<number>(VIEW_MAX);
   const [busy, setBusy] = useState(false);
   const [pendingUrl, setPendingUrl] = useState<string | null>(null);
+  const [failedPreview, setFailedPreview] = useState<string | null>(null);
   const existingUrl = usePhotoUrl(change.remove ? null : photoUrl);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pinchDist = useRef<number | null>(null);
@@ -168,18 +181,24 @@ export const PhotoField: React.FC<{
     }
     const url = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () =>
+    img.onload = () => {
+      const v = cropViewSize();
+      setView(v);
       setCrop(
-        clampOffset({
-          url,
-          img,
-          w: img.naturalWidth,
-          h: img.naturalHeight,
-          zoom: 1,
-          x: 0,
-          y: 0,
-        })
+        clampOffset(
+          {
+            url,
+            img,
+            w: img.naturalWidth,
+            h: img.naturalHeight,
+            zoom: 1,
+            x: 0,
+            y: 0,
+          },
+          v
+        )
       );
+    };
     img.onerror = () => {
       URL.revokeObjectURL(url);
       toast(
@@ -201,7 +220,7 @@ export const PhotoField: React.FC<{
     if (!crop || busy) return;
     setBusy(true);
     try {
-      const blob = await exportCrop(crop);
+      const blob = await exportCrop(crop, view);
       onChange({ blob, remove: false });
       closeCrop();
     } catch {
@@ -235,17 +254,20 @@ export const PhotoField: React.FC<{
           4,
           Math.max(1, crop.zoom * (dist / pinchDist.current))
         );
-        setCrop(clampOffset({ ...crop, zoom }));
+        setCrop(clampOffset({ ...crop, zoom }, view));
       }
       pinchDist.current = dist;
       return;
     }
     setCrop(
-      clampOffset({
-        ...crop,
-        x: crop.x + (e.clientX - prev.x),
-        y: crop.y + (e.clientY - prev.y),
-      })
+      clampOffset(
+        {
+          ...crop,
+          x: crop.x + (e.clientX - prev.x),
+          y: crop.y + (e.clientY - prev.y),
+        },
+        view
+      )
     );
   };
 
@@ -254,7 +276,7 @@ export const PhotoField: React.FC<{
     if (pointers.current.size < 2) pinchDist.current = null;
   };
 
-  const base = crop ? VIEW / Math.min(crop.w, crop.h) : 1;
+  const base = crop ? view / Math.min(crop.w, crop.h) : 1;
   const dispW = crop ? crop.w * base * crop.zoom : 0;
   const dispH = crop ? crop.h * base * crop.zoom : 0;
 
@@ -264,10 +286,11 @@ export const PhotoField: React.FC<{
         {hi ? "फ़ोटो" : "Photo"}
       </span>
       <div className="flex items-center gap-3">
-        {previewUrl ? (
+        {previewUrl && previewUrl !== failedPreview ? (
           <img
             src={previewUrl}
             alt={name}
+            onError={() => setFailedPreview(previewUrl)}
             className="w-16 h-16 rounded-full object-cover shrink-0"
           />
         ) : (
@@ -353,20 +376,23 @@ export const PhotoField: React.FC<{
           <div className="space-y-4">
             <div
               className="relative mx-auto overflow-hidden rounded-full bg-slate-900 touch-none select-none cursor-grab active:cursor-grabbing"
-              style={{ width: VIEW, height: VIEW, maxWidth: "100%" }}
+              style={{ width: view, height: view, maxWidth: "100%" }}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerUp}
               onWheel={(e) =>
                 setCrop(
-                  clampOffset({
-                    ...crop,
-                    zoom: Math.min(
-                      4,
-                      Math.max(1, crop.zoom * (e.deltaY < 0 ? 1.08 : 0.92))
-                    ),
-                  })
+                  clampOffset(
+                    {
+                      ...crop,
+                      zoom: Math.min(
+                        4,
+                        Math.max(1, crop.zoom * (e.deltaY < 0 ? 1.08 : 0.92))
+                      ),
+                    },
+                    view
+                  )
                 )
               }
             >
@@ -378,8 +404,8 @@ export const PhotoField: React.FC<{
                 style={{
                   width: dispW,
                   height: dispH,
-                  left: VIEW / 2 - dispW / 2 + crop.x,
-                  top: VIEW / 2 - dispH / 2 + crop.y,
+                  left: view / 2 - dispW / 2 + crop.x,
+                  top: view / 2 - dispH / 2 + crop.y,
                   maxWidth: "none",
                 }}
               />
@@ -397,7 +423,10 @@ export const PhotoField: React.FC<{
                 value={crop.zoom}
                 onChange={(e) =>
                   setCrop(
-                    clampOffset({ ...crop, zoom: Number(e.target.value) })
+                    clampOffset(
+                      { ...crop, zoom: Number(e.target.value) },
+                      view
+                    )
                   )
                 }
                 className="w-full accent-emerald-700"

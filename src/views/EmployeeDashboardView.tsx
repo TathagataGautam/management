@@ -9,12 +9,28 @@ import {
   Phone,
   Mail,
   Award,
+  Wallet,
+  IndianRupee,
+  HandCoins,
+  ReceiptText,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
-import { formatDate, formatMonthLabel, initials, monthISO, todayISO } from "../lib/utils";
-import type { AppRoute, Notice } from "../lib/types";
+import {
+  formatDate,
+  formatINR,
+  formatMonthLabel,
+  monthISO,
+  todayISO,
+} from "../lib/utils";
+import type {
+  AppRoute,
+  EmployeeAdvance,
+  Notice,
+  StaffPayment,
+} from "../lib/types";
+import { Avatar } from "../components/PhotoCrop";
 import {
   Button,
   Card,
@@ -45,6 +61,12 @@ export const EmployeeDashboardView: React.FC<{
   const [upcomingTests, setUpcomingTests] = useState<
     Array<{ id: string; title: string; test_date: string; batch_id?: string | null }>
   >([]);
+  // मेरा वेतन — सिर्फ़ अपनी पंक्तियाँ (RLS: staff_payments_own_select,
+  // employee_advances_own_select, teacher/staff_private_own_select)।
+  const [monthlySalary, setMonthlySalary] = useState(0);
+  const [salaryPayments, setSalaryPayments] = useState<StaffPayment[]>([]);
+  const [myAdvances, setMyAdvances] = useState<EmployeeAdvance[]>([]);
+  const [salaryLoaded, setSalaryLoaded] = useState(false);
 
   const isTeacher = profile?.role === "teacher";
   const record = useMemo(() => {
@@ -114,6 +136,46 @@ export const EmployeeDashboardView: React.FC<{
         }
       }
 
+      if (record?.id) {
+        const personCol = isTeacher ? "teacher_id" : "staff_id";
+        const privateTbl = isTeacher ? "teacher_private" : "staff_private";
+        const [payRes, advRes, privRes] = await Promise.all([
+          sb
+            .from("staff_payments")
+            .select("*")
+            .eq(personCol, record.id)
+            .is("deleted_at", null)
+            .order("paid_on", { ascending: false })
+            .limit(60),
+          sb
+            .from("employee_advances")
+            .select("*")
+            .eq(personCol, record.id)
+            .is("deleted_at", null)
+            .order("given_on", { ascending: false })
+            .limit(60),
+          sb
+            .from(privateTbl)
+            .select("monthly_salary")
+            .eq(personCol, record.id)
+            .maybeSingle(),
+        ]);
+        if (active) {
+          if (!payRes.error)
+            setSalaryPayments((payRes.data as StaffPayment[]) || []);
+          if (!advRes.error)
+            setMyAdvances((advRes.data as EmployeeAdvance[]) || []);
+          if (!privRes.error)
+            setMonthlySalary(
+              Number(
+                (privRes.data as { monthly_salary?: number } | null)
+                  ?.monthly_salary || 0
+              )
+            );
+          setSalaryLoaded(true);
+        }
+      }
+
       if (myBatchIds.length > 0) {
         const { data: tstData } = await sb
           .from("tests")
@@ -134,6 +196,46 @@ export const EmployeeDashboardView: React.FC<{
     };
   }, [profile?.id, record?.id, isTeacher, curMonth, myBatchIds]);
 
+  // वेतन गिनती — वही नियम जो वेतन पर्ची/employee_view में है:
+  // बाकी = तय वेतन + (बोनस − कटौती − अनुपस्थिति कटौती − अग्रिम कटौती) − मिला।
+  const num = (v: number | null | undefined) => Number(v || 0);
+  const monthSalary = (ym: string) => {
+    const rows = salaryPayments.filter(
+      (p) => p.month === ym && (p.type || "salary") === "salary"
+    );
+    const mila = rows.reduce((s, p) => s + num(p.amount), 0);
+    const bonus = rows.reduce((s, p) => s + num(p.bonus), 0);
+    const katauti = rows.reduce(
+      (s, p) => s + num(p.deduction) + num(p.absent_deduction),
+      0
+    );
+    const advanceKatauti = rows.reduce(
+      (s, p) => s + num(p.advance_recovery),
+      0
+    );
+    const baki =
+      rows.length === 0 && monthlySalary <= 0
+        ? 0
+        : Math.max(
+            0,
+            monthlySalary + bonus - katauti - advanceKatauti - mila
+          );
+    return { mila, bonus, katauti, advanceKatauti, baki, rows };
+  };
+  const thisMonthSalary = monthSalary(curMonth);
+  const advanceTotal = myAdvances.reduce((s, a) => s + num(a.amount), 0);
+  const advanceRecovered = salaryPayments.reduce(
+    (s, p) => s + num(p.advance_recovery),
+    0
+  );
+  const advanceBaki = Math.max(0, advanceTotal - advanceRecovered);
+  const previousMonths = [-1, -2, -3, -4, -5, -6].map((off) => {
+    const ym = monthISO(off);
+    return { ym, ...monthSalary(ym) };
+  });
+  const hasSalaryInfo =
+    monthlySalary > 0 || salaryPayments.length > 0 || myAdvances.length > 0;
+
   const roleLabel = isTeacher
     ? tx("Faculty Member", "शिक्षक सदस्य")
     : (record as { post?: string | null } | null)?.post || tx("Staff Member", "कर्मचारी सदस्य");
@@ -144,17 +246,13 @@ export const EmployeeDashboardView: React.FC<{
       <Card>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
-            {record?.photo_url ? (
-              <img
-                src={record.photo_url}
-                alt={profile?.name || ""}
-                className="w-16 h-16 rounded-2xl object-cover ring-2 ring-gold-500/40 shrink-0"
-              />
-            ) : (
-              <div className="w-16 h-16 rounded-2xl bg-navy-900 text-gold-400 font-display text-xl font-bold flex items-center justify-center shrink-0">
-                {initials(profile?.name)}
-              </div>
-            )}
+            {/* फ़ोटो private bucket में है — Avatar signed URL बनाकर दिखाता है */}
+            <Avatar
+              name={profile?.name || ""}
+              photoUrl={record?.photo_url}
+              className="w-16 h-16 ring-2 ring-gold-500/40"
+              textClassName="text-xl"
+            />
             <div className="min-w-0">
               <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white truncate">
                 {lang === "hi" ? `नमस्ते, ${profile?.name}` : `Welcome, ${profile?.name}`}
@@ -229,6 +327,191 @@ export const EmployeeDashboardView: React.FC<{
           onClick={() => onNavigate({ id: "students" })}
         />
       </div>
+
+      {/* मेरा वेतन — इस महीने का वेतन, मिला/बाकी, अग्रिम कटौती, पिछले महीने */}
+      <Card>
+        <SectionHeader
+          title={tx("My Salary", "मेरा वेतन")}
+          subtitle={tx(
+            "Your salary for this month and the previous months",
+            "इस महीने और पिछले महीनों का आपका वेतन"
+          )}
+        />
+        {!salaryLoaded ? (
+          <div className="text-sm text-slate-500">
+            {tx("Loading your salary…", "आपका वेतन आ रहा है…")}
+          </div>
+        ) : !hasSalaryInfo ? (
+          <EmptyState
+            icon={<Wallet size={18} />}
+            title={tx("Salary is not recorded yet", "वेतन अभी दर्ज नहीं है")}
+            description={tx(
+              "Please ask the Admin to record your monthly salary.",
+              "कृपया प्रशासक से अपना मासिक वेतन दर्ज करने के लिए कहिए।"
+            )}
+          />
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+              <StatCard
+                label={tx("This Month's Salary", "इस महीने का वेतन")}
+                value={formatINR(monthlySalary)}
+                meta={formatMonthLabel(curMonth, lang)}
+                icon={<Wallet size={18} />}
+                tone="navy"
+              />
+              <StatCard
+                label={tx("Received", "मिला")}
+                value={formatINR(thisMonthSalary.mila)}
+                meta={formatMonthLabel(curMonth, lang)}
+                icon={<IndianRupee size={18} />}
+                tone="emerald"
+              />
+              <StatCard
+                label={tx("Balance Due", "बाकी")}
+                value={formatINR(thisMonthSalary.baki)}
+                meta={formatMonthLabel(curMonth, lang)}
+                icon={<ReceiptText size={18} />}
+                tone={thisMonthSalary.baki > 0 ? "amber" : "emerald"}
+              />
+              <StatCard
+                label={tx("Advance Deducted", "अग्रिम कटौती")}
+                value={formatINR(thisMonthSalary.advanceKatauti)}
+                meta={
+                  advanceBaki > 0
+                    ? tx(
+                        `Advance balance ${formatINR(advanceBaki)}`,
+                        `अग्रिम बाकी ${formatINR(advanceBaki)}`
+                      )
+                    : tx("No advance balance", "अग्रिम बाकी नहीं है")
+                }
+                icon={<HandCoins size={18} />}
+                tone="rose"
+              />
+            </div>
+
+            {(thisMonthSalary.bonus > 0 ||
+              thisMonthSalary.katauti > 0 ||
+              advanceBaki > 0) && (
+              <div className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
+                {thisMonthSalary.bonus > 0 && (
+                  <span>
+                    {tx("Bonus", "बोनस")}:{" "}
+                    <span className="font-medium tabular-nums">
+                      {formatINR(thisMonthSalary.bonus)}
+                    </span>
+                  </span>
+                )}
+                {thisMonthSalary.katauti > 0 && (
+                  <span>
+                    {tx("Deduction", "कटौती")}:{" "}
+                    <span className="font-medium tabular-nums">
+                      {formatINR(thisMonthSalary.katauti)}
+                    </span>
+                  </span>
+                )}
+                {advanceBaki > 0 && (
+                  <span>
+                    {tx("Advance taken", "लिया गया अग्रिम")}:{" "}
+                    <span className="font-medium tabular-nums">
+                      {formatINR(advanceTotal)}
+                    </span>
+                    {" · "}
+                    {tx("recovered so far", "अब तक कटौती")}:{" "}
+                    <span className="font-medium tabular-nums">
+                      {formatINR(advanceRecovered)}
+                    </span>
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* पिछले महीने */}
+            <div>
+              <div className="text-sm font-semibold text-slate-900 dark:text-white mb-1">
+                {tx("Previous Months", "पिछले महीने")}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-xs text-slate-500 border-b border-slate-100 dark:border-[#1A2940]">
+                      <th className="py-2 pr-3 font-medium">
+                        {tx("Month", "महीना")}
+                      </th>
+                      <th className="py-2 pr-3 font-medium text-right">
+                        {tx("Received", "मिला")}
+                      </th>
+                      <th className="py-2 pr-3 font-medium text-right">
+                        {tx("Advance Deducted", "अग्रिम कटौती")}
+                      </th>
+                      <th className="py-2 font-medium text-right">
+                        {tx("Balance Due", "बाकी")}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                    {previousMonths.map((m) => (
+                      <tr key={m.ym}>
+                        <td className="py-2 pr-3 whitespace-nowrap">
+                          {formatMonthLabel(m.ym, lang)}
+                        </td>
+                        <td className="py-2 pr-3 text-right tabular-nums">
+                          {m.rows.length > 0 ? formatINR(m.mila) : "—"}
+                        </td>
+                        <td className="py-2 pr-3 text-right tabular-nums">
+                          {m.advanceKatauti > 0
+                            ? formatINR(m.advanceKatauti)
+                            : "—"}
+                        </td>
+                        <td className="py-2 text-right tabular-nums">
+                          {m.rows.length > 0 || monthlySalary > 0
+                            ? formatINR(m.baki)
+                            : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* हाल के भुगतान */}
+            {salaryPayments.length > 0 && (
+              <div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-white mb-1">
+                  {tx("Recent Payments", "हाल के भुगतान")}
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-[#1A2940]">
+                  {salaryPayments.slice(0, 5).map((p) => (
+                    <div
+                      key={p.id}
+                      className="py-2 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 dark:text-white">
+                          {(p.type || "salary") === "advance"
+                            ? tx("Advance", "अग्रिम")
+                            : tx("Salary", "वेतन")}
+                          {" · "}
+                          {formatMonthLabel(p.month, lang)}
+                        </div>
+                        <div className="text-xs text-slate-500 tabular-nums">
+                          {formatDate(p.paid_on, lang)}
+                          {p.method ? ` · ${p.method.toUpperCase()}` : ""}
+                          {p.receipt_no ? ` · ${p.receipt_no}` : ""}
+                        </div>
+                      </div>
+                      <div className="text-sm font-semibold tabular-nums shrink-0">
+                        {formatINR(p.amount)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </Card>
 
       {/* Quick Actions & Assigned Batches */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
