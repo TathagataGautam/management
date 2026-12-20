@@ -87,6 +87,7 @@ import {
   type NameConfirmRequest,
 } from "../components/NameConfirm";
 import {
+  ActionRow,
   Button,
   Card,
   EmptyState,
@@ -1816,7 +1817,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             { id: "batches", label: t("navBatches"), count: batches.filter((b) => b.active).length },
           ]}
         />
-        <div className="flex items-center gap-2">
+        <ActionRow>
           {tab === "students" && (
             <>
               <Button variant="secondary" size="sm" onClick={exportStudentsCSV}>
@@ -1861,7 +1862,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
               {hi ? "नया बैच" : "New Batch"}
             </Button>
           )}
-        </div>
+        </ActionRow>
       </div>
 
       {tab === "students" && (

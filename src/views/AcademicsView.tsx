@@ -20,6 +20,7 @@ import { useI18n } from "../lib/i18n";
 import { ACADEMY_INFO, downloadFile, formatDate, toCSV, todayISO } from "../lib/utils";
 import type { Batch, Student, TestItem, TestMark, TimetableSlot } from "../lib/types";
 import {
+  ActionRow,
   Button,
   Card,
   EmptyState,
@@ -1068,11 +1069,11 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
     const hasMarks = marks.length > 0;
     return (
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center gap-2 no-print">
+        <ActionRow className="no-print">
           <Button variant="ghost" size="sm" onClick={() => setSelectedTestId(null)}>
             <ArrowLeft size={14} /> {L.backToTests}
           </Button>
-          <div className="flex-1" />
+          <div className="flex-1 hidden sm:block" />
           {canManage && (
             <Button size="sm" onClick={openEntry}>
               <Save size={14} /> {L.enterMarks}
@@ -1113,7 +1114,7 @@ export const AcademicsView: React.FC<{ initialSub?: string }> = ({ initialSub })
               <Trash2 size={14} /> {L.deleteTest}
             </Button>
           )}
-        </div>
+        </ActionRow>
 
         <Card className="print-card">
           <div className="hidden print:block text-center mb-4">

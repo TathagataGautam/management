@@ -44,6 +44,7 @@ import {
   shareElementImage,
 } from "../lib/docImage";
 import {
+  ActionRow,
   Button,
   Card,
   EmptyState,
@@ -1093,7 +1094,7 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
               : []),
           ]}
         />
-        <div className="flex items-center gap-2">
+        <ActionRow>
           <Button
             variant="secondary"
             size="sm"
@@ -1124,7 +1125,7 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           <Button variant="secondary" size="sm" onClick={() => window.print()}>
             <Printer size={14} /> {t("print")}
           </Button>
-        </div>
+        </ActionRow>
       </div>
 
       {/* Filters */}

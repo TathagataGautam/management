@@ -3031,7 +3031,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                       </span>
                     </div>
                     {isAdmin ? (
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="grid grid-cols-2 items-stretch gap-2 [&>*]:w-full sm:flex sm:flex-wrap sm:items-center sm:[&>*]:w-auto">
                         <Button
                           size="sm"
                           disabled={onlineBusyId === req.id}
@@ -3051,11 +3051,12 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                           placeholder={
                             hi ? "अस्वीकार का कारण (वैकल्पिक)" : "Reject reason (optional)"
                           }
-                          className="w-56"
+                          className="w-full sm:w-56 col-span-2 order-3 sm:order-none sm:col-span-1"
                         />
                         <Button
                           size="sm"
                           variant="danger"
+                          className="order-2 sm:order-none"
                           disabled={onlineBusyId === req.id}
                           onClick={() => rejectOnlineRequest(req.id)}
                         >

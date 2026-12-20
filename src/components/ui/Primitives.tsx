@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from "react";
 import { X, AlertCircle, RotateCcw, Search, ChevronDown } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { useI18n } from "../../lib/i18n";
@@ -35,7 +35,7 @@ export const Button: React.FC<ButtonProps> = ({
     <button
       {...props}
       className={cn(
-        "inline-flex items-center justify-center rounded-lg font-medium whitespace-normal text-center leading-snug max-w-full transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99]",
+        "inline-flex items-center justify-center rounded-lg font-medium whitespace-normal break-normal [overflow-wrap:normal] text-center leading-snug max-w-full transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99] [&>svg]:shrink-0",
         variants[variant],
         sizes[size],
         className
@@ -78,7 +78,25 @@ export const SectionHeader: React.FC<{
         </p>
       )}
     </div>
-    {action && <div className="flex flex-wrap items-center gap-2 [&>button]:flex-[1_1_calc(50%-0.25rem)] min-[520px]:[&>button]:flex-none">{action}</div>}
+    {action && <div className="grid grid-cols-2 items-stretch gap-2 [&>*]:w-full [&>*]:justify-center [&>*:last-child:nth-child(odd)]:col-span-2 min-[520px]:flex min-[520px]:flex-wrap min-[520px]:items-center min-[520px]:[&>*]:w-auto min-[520px]:[&>*:last-child:nth-child(odd)]:col-span-1">{action}</div>}
+  </div>
+);
+
+/* -------------------- Action Row -------------------- */
+/* Page-top action buttons: mobile par barabar 2-column grid (aakhiri
+   akela button poori chaudaai), desktop par pehle jaisi ek line.
+   Button kabhi dabte nahi, label beech shabd se nahi tootta. */
+export const ActionRow: React.FC<{
+  children: React.ReactNode;
+  className?: string;
+}> = ({ children, className }) => (
+  <div
+    className={cn(
+      "grid grid-cols-2 items-stretch gap-2 [&>*]:w-full [&>*]:justify-center [&>*:last-child:nth-child(odd)]:col-span-2 sm:flex sm:flex-wrap sm:items-center sm:[&>*]:w-auto sm:[&>*:last-child:nth-child(odd)]:col-span-1",
+      className
+    )}
+  >
+    {children}
   </div>
 );
 
@@ -511,35 +529,58 @@ export const SearchSelect: React.FC<{
 };
 
 /* -------------------- Segmented Tabs -------------------- */
+/* Mobile: ek hi line — 2-3 tab barabar bante hain, zyada tab label ke
+   hisaab se aakaar lekar side me scroll hote hain (Material 3 scrollable
+   tabs). Tab kabhi dusri line me nahi girta, label nahi tootta.
+   Desktop (sm+): pehle jaisa hi. */
 export const SegmentedTabs: React.FC<{
   tabs: Array<{ id: string; label: string; count?: number }>;
   active: string;
   onChange: (id: string) => void;
-}> = ({ tabs, active, onChange }) => (
-  <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0D1626] border border-slate-200/80 dark:border-[#1F2F47] max-w-full [&>button:last-child:nth-child(odd)]:col-span-2 sm:flex sm:flex-wrap sm:items-stretch">
-    {tabs.map((tab) => {
-      const isActive = tab.id === active;
-      return (
-        <button
-          key={tab.id}
-          type="button"
-          onClick={() => onChange(tab.id)}
-          className={cn(
-            "px-2 py-1 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[44px] rounded-md text-xs font-medium whitespace-normal leading-snug text-center w-full sm:w-auto sm:flex-1 transition-colors cursor-pointer tabular-nums",
-            isActive
-              ? "bg-white dark:bg-[#192842] text-navy-900 dark:text-white shadow-xs"
-              : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
-          )}
-        >
-          {tab.label}
-          {typeof tab.count === "number" && (
-            <span className="ml-1.5 text-[11px] opacity-70">{tab.count}</span>
-          )}
-        </button>
-      );
-    })}
-  </div>
-);
+}> = ({ tabs, active, onChange }) => {
+  const barRef = useRef<HTMLDivElement>(null);
+  const few = tabs.length <= 3;
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!bar || window.innerWidth >= 640) return;
+    const el = bar.querySelector<HTMLElement>('[data-active="true"]');
+    if (!el) return;
+    bar.scrollTo({
+      left: el.offsetLeft - bar.clientWidth / 2 + el.clientWidth / 2,
+      behavior: "smooth",
+    });
+  }, [active]);
+  return (
+    <div
+      ref={barRef}
+      className="flex gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0D1626] border border-slate-200/80 dark:border-[#1F2F47] max-w-full overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible"
+    >
+      {tabs.map((tab) => {
+        const isActive = tab.id === active;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            data-active={isActive}
+            onClick={() => onChange(tab.id)}
+            className={cn(
+              "px-3.5 py-1 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[44px] rounded-md text-xs font-medium whitespace-nowrap sm:whitespace-normal leading-snug text-center sm:w-auto sm:flex-1 transition-colors cursor-pointer tabular-nums",
+              few ? "flex-1" : "shrink-0 sm:shrink",
+              isActive
+                ? "bg-white dark:bg-[#192842] text-navy-900 dark:text-white shadow-xs"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+            )}
+          >
+            {tab.label}
+            {typeof tab.count === "number" && (
+              <span className="ml-1.5 text-[11px] opacity-70">{tab.count}</span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
 
 /* -------------------- Toast Context -------------------- */
 interface ToastItem {

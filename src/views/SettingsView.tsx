@@ -2275,7 +2275,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                     ? "एक तालिका की CSV प्रति"
                     : "Export a single table (CSV)"}
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <div className="grid grid-cols-2 gap-2 [&>*]:w-full [&>*:last-child:nth-child(odd)]:col-span-2 sm:flex sm:flex-wrap sm:[&>*]:w-auto">
                   {CSV_TABLES.map((item) => (
                     <Button
                       key={item.table}

@@ -57,6 +57,7 @@ import {
 import { autoSmsEnabled, queueTemplateSms } from "../lib/smsBridge";
 import { downloadElementImage, shareElementImage } from "../lib/docImage";
 import {
+  ActionRow,
   Button,
   Card,
   EmptyState,
@@ -1769,7 +1770,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             ...(isAdmin ? [{ id: "settings", label: hi ? "व्यवस्था" : "Settings" }] : []),
           ]}
         />
-        <div className="flex items-center gap-2 flex-wrap">
+        <ActionRow>
           <a
             href="#/attendance/library"
             className="min-h-[40px] sm:min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#101B2E] text-xs font-medium inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/50"
@@ -1795,7 +1796,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
               <BookOpen size={14} /> {hi ? "पुस्तक दीजिए" : "Issue Book"}
             </Button>
           )}
-        </div>
+        </ActionRow>
       </div>
 
       {loading ? (
@@ -1867,7 +1868,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                   placeholder={hi ? "नाम, मोबाइल या सीट से खोजिए…" : "Search by name, mobile or seat..."}
                   aria-label={hi ? "सदस्य खोजिए" : "Search members"}
                 />
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5 [&>button]:shrink-0">
                   {(
                     [
                       ["active", hi ? "चालू" : "Active", activeMembers.length],

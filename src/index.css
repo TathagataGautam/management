@@ -77,6 +77,15 @@ h1, h2, h3, .font-display {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Scrollable tab bar: scrollbar dikhe nahi, scroll kaam kare */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .safe-pt {
   padding-top: env(safe-area-inset-top, 0px);
 }
@@ -168,8 +177,8 @@ h1, h2, h3, .font-display {
   main .grid > *, main .flex > * { min-width: 0; }
   img, svg, canvas, video { max-width: 100%; }
   button, a { touch-action: manipulation; }
-  button { max-width: 100%; overflow-wrap: anywhere; }
-  a { overflow-wrap: anywhere; }
+  button { max-width: 100%; overflow-wrap: break-word; }
+  a { overflow-wrap: break-word; }
   input:not([type="checkbox"]):not([type="radio"]),
   select, textarea {
     font-size: 16px !important; /* phone par apne-aap zoom nahi hoga */

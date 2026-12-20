@@ -15,6 +15,7 @@ import {
 } from "../lib/utils";
 import type { ExpenseEntry, IncomeEntry, RecurringExpense } from "../lib/types";
 import {
+  ActionRow,
   Button,
   Card,
   EmptyState,
@@ -1079,7 +1080,7 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
             },
           ]}
         />
-        <div className="flex items-center gap-2 flex-wrap">
+        <ActionRow>
           {sessions.length > 0 && (
             <Select
               value={selectedSession?.id || ""}
@@ -1110,7 +1111,7 @@ export const AccountsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
           <Button size="sm" onClick={() => openEntry("expense")}>
             <Plus size={14} /> {hi ? "खर्च" : "Expense"}
           </Button>
-        </div>
+        </ActionRow>
       </div>
 
       {selectedSession && (

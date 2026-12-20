@@ -40,6 +40,7 @@ import type {
   Teacher,
 } from "../lib/types";
 import {
+  ActionRow,
   Button,
   Card,
   EmptyState,
@@ -1543,7 +1544,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
               : []),
           ]}
         />
-        <div className="flex items-center gap-2">
+        <ActionRow>
           {tab === "teachers" && (
             <Button size="sm" onClick={() => setEditTeacher({ active: true, joining_date: todayISO() })}>
               <Plus size={14} /> {hi ? "शिक्षक जोड़िए" : "Add Faculty"}
@@ -1555,7 +1556,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
             </Button>
           )}
           {tab === "heads" && isAdmin && (
-        <PayrollHeadsPanel onChanged={loadPayroll} />
+        <div className="col-span-2 sm:col-span-1 w-full"><PayrollHeadsPanel onChanged={loadPayroll} /></div>
       )}
 
       {tab === "payroll" && isAdmin && (
@@ -1563,7 +1564,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
               <Wallet size={14} /> {hi ? "भुगतान दर्ज कीजिए" : "Record Payout"}
             </Button>
           )}
-        </div>
+        </ActionRow>
       </div>
 
       {tab === "teachers" && (
@@ -1576,7 +1577,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
               placeholder={hi ? "नाम, मोबाइल या पद से खोजिए…" : "Search by name, mobile or post..."}
               aria-label={hi ? "कर्मचारी खोजिए" : "Search employees"}
             />
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5 [&>button]:shrink-0">
               {(
                 [
                   ["all", hi ? "सब" : "All"],
@@ -1725,7 +1726,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
               placeholder={hi ? "नाम, मोबाइल या पद से खोजिए…" : "Search by name, mobile or post..."}
               aria-label={hi ? "कर्मचारी खोजिए" : "Search employees"}
             />
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5 [&>button]:shrink-0">
               {(
                 [
                   ["all", hi ? "सब" : "All"],
@@ -2908,7 +2909,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                     {hi ? "बैच" : "Batches"}
                   </div>
                   {personBatches.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5 [&>button]:shrink-0">
                       {personBatches.map((name) => (
                         <span key={name} className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-xs font-medium">
                           {name}

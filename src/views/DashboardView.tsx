@@ -41,6 +41,7 @@ import {
 } from "../lib/utils";
 import type { ActivityLog, AppRoute } from "../lib/types";
 import {
+  ActionRow,
   Button,
   Card,
   EmptyState,
@@ -870,7 +871,7 @@ export const DashboardView: React.FC<{
           </p>
         </div>
 
-        <div className="flex flex-wrap items-stretch gap-2 [&>button]:flex-1 sm:[&>button]:flex-none">
+        <ActionRow>
           <Button size="sm" onClick={() => onNavigate({ id: "fees" })}>
             <Wallet size={14} />
             {t("collectFee")}
@@ -893,7 +894,7 @@ export const DashboardView: React.FC<{
               {t("newStudent")}
             </Button>
           )}
-        </div>
+        </ActionRow>
       </div>
 
 
