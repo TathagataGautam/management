@@ -1749,16 +1749,16 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
           ]}
         />
         {tab !== "installments" && tab !== "report" && (
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 w-full sm:w-auto">
           <Input
             type="month"
             value={month}
             onChange={(e) => setMonth(e.target.value)}
-            className="w-auto tabular-nums"
+            className="flex-1 min-w-0 sm:flex-none sm:w-auto tabular-nums"
           />
           {/* Mahine ki saari rasidon ki CSV = kul sangrah, sirf Admin */}
           {canCollectTotal && (
-            <Button variant="secondary" size="sm" onClick={exportFeesCSV}>
+            <Button variant="secondary" size="sm" onClick={exportFeesCSV} className="shrink-0 min-h-[44px]">
               <Download size={14} /> CSV
             </Button>
           )}

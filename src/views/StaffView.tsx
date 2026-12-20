@@ -2640,7 +2640,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
         size="sm"
         footer={
           slip ? (
-            <div className="flex flex-wrap justify-end gap-2">
+            <div className="grid grid-cols-2 gap-2 [&>*]:w-full [&>*]:justify-center [&>*:last-child:nth-child(odd)]:col-span-2 sm:flex sm:flex-wrap sm:justify-end sm:[&>*]:w-auto sm:[&>*:last-child:nth-child(odd)]:col-span-1">
               <Button size="sm" variant="secondary" onClick={() => sendSlipWhatsApp(slip)}>
                 <MessageCircle size={14} /> WhatsApp
               </Button>
@@ -2809,7 +2809,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
         size="md"
         footer={
           profilePerson ? (
-            <div className="flex flex-wrap justify-end gap-2">
+            <div className="grid grid-cols-2 gap-2 [&>*]:w-full [&>*]:justify-center [&>*:last-child:nth-child(odd)]:col-span-2 sm:flex sm:flex-wrap sm:justify-end sm:[&>*]:w-auto sm:[&>*:last-child:nth-child(odd)]:col-span-1">
               {profilePerson.person.mobile && (
                 <>
                   <a

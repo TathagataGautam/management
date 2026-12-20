@@ -321,14 +321,15 @@ export const DocLangToggle: React.FC<{
   hi: boolean;
   disabled?: boolean;
 }> = ({ value, onChange, hi, disabled }) => (
-  <div className="flex items-center gap-1.5">
-    <span className="text-xs text-slate-500">
+  <div className="flex items-center gap-2 w-full sm:w-auto">
+    <span className="text-xs text-slate-500 shrink-0">
       {hi ? "दस्तावेज़ की भाषा:" : "Document language:"}
     </span>
     {(["hi", "en"] as DocLang[]).map((l) => (
       <Button
         key={l}
         size="sm"
+        className="flex-1 sm:flex-none"
         variant={value === l ? "primary" : "secondary"}
         disabled={disabled}
         onClick={() => onChange(l)}
@@ -887,7 +888,7 @@ export const StudentDocumentSheet: React.FC<{
       <style>{DOC_CSS}</style>
 
       {/* दस्तावेज़ चुनिए */}
-      <div className="flex flex-wrap gap-2 mb-4">
+      <div className="grid grid-cols-2 gap-2 mb-4 [&>button]:w-full sm:flex sm:flex-wrap sm:[&>button]:w-auto">
         <Button
           size="sm"
           variant={type === "letter" ? "primary" : "secondary"}

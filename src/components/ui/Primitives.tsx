@@ -78,7 +78,7 @@ export const SectionHeader: React.FC<{
         </p>
       )}
     </div>
-    {action && <div className="flex flex-wrap items-center gap-2 [&>button]:flex-1 min-[520px]:[&>button]:flex-none">{action}</div>}
+    {action && <div className="flex flex-wrap items-center gap-2 [&>button]:flex-[1_1_calc(50%-0.25rem)] min-[520px]:[&>button]:flex-none">{action}</div>}
   </div>
 );
 
@@ -390,7 +390,7 @@ export const Sheet: React.FC<{
         </div>
         <div className="p-4 sm:p-5 overflow-y-auto overflow-x-hidden flex-1 min-w-0">{children}</div>
         {footer && (
-          <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 dark:border-[#1F2F47] flex flex-wrap items-center justify-end gap-2 bg-slate-50/70 dark:bg-[#0D1626] rounded-b-none sm:rounded-b-2xl safe-pb [&>button]:flex-1 sm:[&>button]:flex-none">
+          <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 dark:border-[#1F2F47] grid grid-cols-2 items-center gap-2 bg-slate-50/70 dark:bg-[#0D1626] rounded-b-none sm:rounded-b-2xl safe-pb [&>*]:w-full [&>*]:justify-center [&>*:last-child:nth-child(odd)]:col-span-2 sm:flex sm:flex-wrap sm:justify-end sm:[&>*]:w-auto sm:[&>*:last-child:nth-child(odd)]:col-span-1">
             {footer}
           </div>
         )}
@@ -516,7 +516,7 @@ export const SegmentedTabs: React.FC<{
   active: string;
   onChange: (id: string) => void;
 }> = ({ tabs, active, onChange }) => (
-  <div className="flex flex-wrap items-stretch gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0D1626] border border-slate-200/80 dark:border-[#1F2F47] max-w-full">
+  <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0D1626] border border-slate-200/80 dark:border-[#1F2F47] max-w-full [&>button:last-child:nth-child(odd)]:col-span-2 sm:flex sm:flex-wrap sm:items-stretch">
     {tabs.map((tab) => {
       const isActive = tab.id === active;
       return (
@@ -525,7 +525,7 @@ export const SegmentedTabs: React.FC<{
           type="button"
           onClick={() => onChange(tab.id)}
           className={cn(
-            "px-2.5 py-1.5 min-h-[44px] rounded-md text-xs font-medium whitespace-normal leading-snug text-center flex-1 basis-[calc(50%-0.25rem)] sm:basis-auto transition-colors cursor-pointer tabular-nums",
+            "px-2 py-1 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[44px] rounded-md text-xs font-medium whitespace-normal leading-snug text-center w-full sm:w-auto sm:flex-1 transition-colors cursor-pointer tabular-nums",
             isActive
               ? "bg-white dark:bg-[#192842] text-navy-900 dark:text-white shadow-xs"
               : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
