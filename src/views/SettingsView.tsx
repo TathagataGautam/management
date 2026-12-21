@@ -61,6 +61,7 @@ import { UpiSettingsSection } from "./UpiSettingsSection";
 import { AdminMfa } from "../components/AdminMfa";
 import { LoginsPanel } from "../components/port/SettingsExtras";
 import { TemplatesPanel } from "../components/TemplatesPanel";
+import { EskoolyImportPanel } from "../components/EskoolyImportPanel";
 import { buildXlsx, parseXlsx, rowsToSheet } from "../lib/xlsx";
 import { ACADEMY_INFO } from "../lib/utils";
 import {
@@ -310,7 +311,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     )
       return "templates";
     if (
-      ["backup", "rights", "brand", "security", "upi", "logins"].includes(sub) &&
+      ["backup", "rights", "brand", "security", "upi", "logins", "eskooly-import"].includes(sub) &&
       isAdmin
     )
       return sub;
@@ -2138,6 +2139,10 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                   id: "logins",
                   label: hi ? "लॉगिन" : "Logins",
                 },
+                {
+                  id: "eskooly-import",
+                  label: "eSkooly Import",
+                },
               ]
             : []),
           {
@@ -2457,6 +2462,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
       {tab === "security" && isAdmin && <AdminMfa />}
 
       {tab === "templates" && isAdmin && <TemplatesPanel />}
+
+      {tab === "eskooly-import" && isAdmin && <EskoolyImportPanel />}
 
       {tab === "logins" && isAdmin && <LoginsPanel />}
 
