@@ -431,14 +431,32 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
   const feeBatchSummary = useMemo(() => {
     const map = new Map<
       string,
-      { batch: Batch | null; count: number; expected: number; collected: number; due: number }
+      {
+        batch: Batch | null;
+        count: number;
+        activeCount: number;
+        inactiveCount: number;
+        expected: number;
+        collected: number;
+        due: number;
+      }
     >();
     feeRows.forEach((r) => {
       const key = r.batch?.id || "__none";
       const row =
         map.get(key) ||
-        { batch: r.batch || null, count: 0, expected: 0, collected: 0, due: 0 };
+        {
+          batch: r.batch || null,
+          count: 0,
+          activeCount: 0,
+          inactiveCount: 0,
+          expected: 0,
+          collected: 0,
+          due: 0,
+        };
       row.count += 1;
+      if (r.student.active) row.activeCount += 1;
+      else row.inactiveCount += 1;
       row.expected += r.expected;
       row.collected += r.paid;
       row.due += r.due;
@@ -452,6 +470,10 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
   const feeTotals = useMemo(
     () => ({
       count: feeRows.length,
+      activeCount: feeRows.filter((r) => r.student.active).length,
+      inactiveCount: feeRows.filter((r) => !r.student.active).length,
+      dueActiveCount: feeRows.filter((r) => r.due > 0 && r.student.active).length,
+      dueInactiveCount: feeRows.filter((r) => r.due > 0 && !r.student.active).length,
       expected: feeRows.reduce((s, r) => s + r.expected, 0),
       collected: feeRows.reduce((s, r) => s + r.paid, 0),
       due: feeRows.reduce((s, r) => s + r.due, 0),
@@ -1375,13 +1397,21 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <Card>
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                {L("Expected this month", "इस माह अपेक्षित फीस")}
+                {L(
+                  "Expected (incl. old balance)",
+                  "अपेक्षित फीस (पुराना बकाया सहित)"
+                )}
               </div>
               <div className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-white">
                 {formatINR(feeTotals.expected)}
               </div>
               <div className="text-xs text-slate-500 tabular-nums">
-                {feeTotals.count} {L("active students", "सक्रिय विद्यार्थी")}
+                {feeTotals.inactiveCount > 0
+                  ? L(
+                      `${feeTotals.activeCount} active + ${feeTotals.inactiveCount} inactive with old balance`,
+                      `${feeTotals.activeCount} सक्रिय + ${feeTotals.inactiveCount} निष्क्रिय (पुराना बकाया)`
+                    )
+                  : `${feeTotals.activeCount} ${L("active students", "सक्रिय विद्यार्थी")}`}
               </div>
             </Card>
             {isAdmin && (
@@ -1400,14 +1430,21 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
             )}
             <Card>
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                {L("Due this month", "इस माह बकाया")}
+                {L("Total due (incl. old balance)", "कुल बकाया (पुराना बकाया सहित)")}
               </div>
               <div className="mt-1 font-mono text-lg font-bold tabular-nums text-rose-700 dark:text-rose-400">
                 {formatINR(feeTotals.due)}
               </div>
               <div className="text-xs text-slate-500 tabular-nums">
-                {feeRows.filter((r) => r.due > 0).length}{" "}
-                {L("students with balance", "विद्यार्थियों का बकाया है")}
+                {feeTotals.dueInactiveCount > 0
+                  ? L(
+                      `${feeTotals.dueActiveCount} active + ${feeTotals.dueInactiveCount} inactive students with balance`,
+                      `${feeTotals.dueActiveCount} सक्रिय + ${feeTotals.dueInactiveCount} निष्क्रिय विद्यार्थियों का बकाया है`
+                    )
+                  : `${feeTotals.dueActiveCount} ${L(
+                      "students with balance",
+                      "विद्यार्थियों का बकाया है"
+                    )}`}
               </div>
             </Card>
             {isAdmin && (
@@ -1455,7 +1492,17 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                         <td className={cn(tdCls, "font-medium")}>
                           {r.batch?.name || L("No batch", "बिना बैच")}
                         </td>
-                        <td className={tdNum}>{r.count}</td>
+                        <td className={tdNum}>
+                          {r.count}
+                          {r.inactiveCount > 0 && (
+                            <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                              {L(
+                                `${r.activeCount} active + ${r.inactiveCount} inactive`,
+                                `${r.activeCount} सक्रिय + ${r.inactiveCount} निष्क्रिय`
+                              )}
+                            </span>
+                          )}
+                        </td>
                         <td className={tdNum}>{formatINR(r.expected)}</td>
                         {isAdmin && (
                           <td className={cn(tdNum, "text-emerald-700 dark:text-emerald-400")}>
@@ -1471,7 +1518,17 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                     {isAdmin && (
                       <tr className="border-t-2 border-slate-300 dark:border-[#243651] font-semibold">
                         <td className={tdCls}>{t("total")}</td>
-                        <td className={tdNum}>{feeTotals.count}</td>
+                        <td className={tdNum}>
+                          {feeTotals.count}
+                          {feeTotals.inactiveCount > 0 && (
+                            <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                              {L(
+                                `${feeTotals.activeCount} active + ${feeTotals.inactiveCount} inactive`,
+                                `${feeTotals.activeCount} सक्रिय + ${feeTotals.inactiveCount} निष्क्रिय`
+                              )}
+                            </span>
+                          )}
+                        </td>
                         <td className={tdNum}>{formatINR(feeTotals.expected)}</td>
                         <td className={tdNum}>{formatINR(feeTotals.collected)}</td>
                         <td className={tdNum}>{formatINR(feeTotals.due)}</td>
