@@ -539,7 +539,12 @@ export const SegmentedTabs: React.FC<{
   onChange: (id: string) => void;
 }> = ({ tabs, active, onChange }) => {
   const barRef = useRef<HTMLDivElement>(null);
-  const few = tabs.length <= 3;
+  /* Sirf tab ginti nahi, label ki lambai bhi: lambe label wale 3 tab
+     (jaise Exams) barabar hisso me dabkar count ko pill ke bahar
+     dhakel dete the — ve scroll wale bante hain. */
+  const few =
+    tabs.length <= 3 &&
+    tabs.reduce((n, t) => n + t.label.length + (typeof t.count === "number" ? 3 : 0), 0) <= 34;
   useEffect(() => {
     const bar = barRef.current;
     if (!bar || window.innerWidth >= 640) return;
@@ -564,16 +569,25 @@ export const SegmentedTabs: React.FC<{
             data-active={isActive}
             onClick={() => onChange(tab.id)}
             className={cn(
-              "px-3.5 py-1 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[44px] rounded-md text-xs font-medium whitespace-nowrap sm:whitespace-normal leading-snug text-center sm:w-auto sm:flex-1 transition-colors cursor-pointer tabular-nums",
+              "inline-flex items-center justify-center gap-1.5 px-3.5 py-1 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[44px] rounded-md text-xs font-medium whitespace-nowrap sm:whitespace-normal leading-snug text-center sm:w-auto sm:flex-1 transition-colors cursor-pointer tabular-nums",
               few ? "flex-1" : "shrink-0 sm:shrink",
               isActive
                 ? "bg-white dark:bg-[#192842] text-navy-900 dark:text-white shadow-xs"
                 : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
             )}
           >
-            {tab.label}
+            <span>{tab.label}</span>
             {typeof tab.count === "number" && (
-              <span className="ml-1.5 text-[11px] opacity-70">{tab.count}</span>
+              <span
+                className={cn(
+                  "inline-flex shrink-0 items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] leading-none font-semibold",
+                  isActive
+                    ? "bg-slate-200/80 text-slate-700 dark:bg-white/15 dark:text-slate-100"
+                    : "bg-slate-200/60 text-slate-500 dark:bg-white/10 dark:text-slate-400"
+                )}
+              >
+                {tab.count}
+              </span>
             )}
           </button>
         );
