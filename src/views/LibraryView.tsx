@@ -2405,7 +2405,32 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
               {payments.length === 0 ? (
                 <EmptyState icon={<BookOpen size={20} />} title={hi ? "अभी कोई भुगतान नहीं है" : "No payments yet"} />
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                {/* Mobile: card list, koi column nahi sikudega */}
+                <div className="md:hidden divide-y divide-slate-100 dark:divide-[#1A2940]">
+                  {payments.map((p) => (
+                    <div key={p.id} className="py-3 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 dark:text-white">
+                          {members.find((m) => m.id === p.member_id)?.name || (hi ? "सदस्य" : "Member")}
+                        </div>
+                        <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                          {(p.kind || "fees") === "fine" ? (hi ? "विलंब शुल्क" : "Fine") : hi ? "फीस" : "Fees"}
+                          {" · "}{formatMonthLabel(p.month, lang)}
+                          {" · "}{formatDate(p.paid_on, lang)}
+                        </div>
+                        <div className="text-xs text-slate-400 font-mono tabular-nums mt-0.5">{p.receipt_no || "—"}</div>
+                      </div>
+                      <div className="shrink-0 text-right space-y-1.5">
+                        <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">{formatINR(p.amount)}</div>
+                        <Button size="sm" variant="secondary" onClick={() => setReceipt(p)}>
+                          <Printer size={13} /> {hi ? "रसीद देखिए" : "View Receipt"}
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-slate-200 dark:border-[#1F2F47] text-left text-xs font-medium text-slate-500">
@@ -2455,6 +2480,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </Card>
           )}

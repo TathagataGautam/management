@@ -1946,7 +1946,30 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
             {salarySheetRows.length === 0 ? (
               <EmptyState icon={<Wallet size={20} />} title={hi ? "इस महीने का वेतन विवरण नहीं है" : "No salary details for this month"} />
             ) : (
-              <div className="overflow-x-auto">
+              <>
+              {/* Mobile: har vyakti ka card, rakam kabhi nahi tootegi */}
+              <div className="md:hidden print:hidden divide-y divide-slate-100 dark:divide-[#1A2940]">
+                {salarySheetRows.map((r) => (
+                  <div key={`${r.kind}:${r.person.id}`} className="py-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="text-sm font-medium text-slate-900 dark:text-white min-w-0">{r.person.name}</div>
+                      <div className="shrink-0 text-right">
+                        <div className="text-[11px] text-slate-500">{hi ? "बाकी" : "Due"}</div>
+                        <div className="font-mono font-semibold tabular-nums text-rose-700 dark:text-rose-400">{formatINR(r.baki)}</div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-1 mt-2 text-xs tabular-nums">
+                      <div className="flex justify-between gap-2"><span className="text-slate-500">{hi ? "तय वेतन" : "Fixed"}</span><span className="font-mono">{formatINR(r.tay)}</span></div>
+                      <div className="flex justify-between gap-2"><span className="text-slate-500">{hi ? "दिया" : "Paid"}</span><span className="font-mono font-semibold">{formatINR(r.diya)}</span></div>
+                      <div className="flex justify-between gap-2"><span className="text-slate-500">{hi ? "+ बोनस/भत्ता" : "+ Bonus"}</span><span className="font-mono">{formatINR(r.bonusTotal)}</span></div>
+                      <div className="flex justify-between gap-2"><span className="text-slate-500">{hi ? "− कटौती" : "− Deduction"}</span><span className="font-mono">{formatINR(r.katauti)}</span></div>
+                      <div className="flex justify-between gap-2"><span className="text-slate-500">{hi ? "− अग्रिम कटौती" : "− Advance Recovery"}</span><span className="font-mono">{formatINR(r.advanceKatauti)}</span></div>
+                      <div className="flex justify-between gap-2"><span className="text-slate-500">{hi ? "अग्रिम बाकी" : "Advance Balance"}</span><span className="font-mono">{formatINR(r.advanceBaki)}</span></div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden md:block print:block overflow-x-auto">
                 <table className="w-full text-sm tabular-nums">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-[#1F2F47] text-left text-xs font-medium text-slate-500">
@@ -1976,6 +1999,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </Card>
 

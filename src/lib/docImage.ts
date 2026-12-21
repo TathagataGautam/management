@@ -2,6 +2,18 @@
 // Screen par dikhne wale document hisse ko SVG foreignObject se
 // canvas par utaarkar JPEG banata hai; page ki CSS saath jati hai
 // taaki rang/roop waisa hi rahe. Koi nayi library nahi.
+//
+// Mobile par share/download rukne ki wajah (21 Dec 2026 jaanch):
+// SVG ko <img> me daalne par browser bahari tasveerein (logo/photo
+// ke URL) load hi nahi karta, aur aisi SVG canvas ko "taint" kar
+// deti hai — phir canvas.toBlob SecurityError deta hai, isliye
+// share aur download dono chup-chaap fail ho jate the.
+// Ilaaj: har tasveer ko pehle data-URL me badlo (na bane to hata
+// do), CSS se bahari url()/@font-face hatao, aur phir bhi fail
+// ho to bina tasveer ke ek baar aur koshish karo.
+
+const TRANSPARENT_PIXEL =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
 
 const collectCss = (): string => {
   let css = "";
@@ -16,25 +28,82 @@ const collectCss = (): string => {
   } catch {
     // CSS na mile to bhi inline style se kaam chalega
   }
+  // Bahari font/image ke url() SVG ke andar load nahi hote aur
+  // canvas ko taint karte hain — hata dijiye. Data-URL wale rahen.
+  css = css
+    .replace(/@font-face\s*\{[^}]*\}/g, "")
+    .replace(/url\(\s*(?!data:)['"]?[^)'"]*['"]?\s*\)/g, "none");
   return css;
 };
 
-const blobToBase64 = (blob: Blob): Promise<string> =>
+const blobToDataUrl = (blob: Blob): Promise<string> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || "").split(",")[1] || "");
+    reader.onload = () => resolve(String(reader.result || ""));
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(blob);
   });
 
-/** Diye gaye hisse ki JPEG chhavi (lagbhag 1080px chaudi). */
-export async function elementToJpegBlob(el: HTMLElement): Promise<Blob> {
-  const width = Math.max(320, Math.ceil(el.scrollWidth || el.clientWidth || 794));
-  const height = Math.max(200, Math.ceil(el.scrollHeight || el.clientHeight || 600));
+const blobToBase64 = async (blob: Blob): Promise<string> =>
+  (await blobToDataUrl(blob)).split(",")[1] || "";
+
+/** Tasveer ko data-URL me badlo; na bane to pardarshi pixel. */
+const inlineImageSrc = async (src: string): Promise<string> => {
+  if (!src || src.startsWith("data:")) return src || TRANSPARENT_PIXEL;
+  try {
+    const res = await fetch(src, { mode: "cors", credentials: "omit" });
+    if (!res.ok) throw new Error(`image ${res.status}`);
+    return await blobToDataUrl(await res.blob());
+  } catch {
+    return TRANSPARENT_PIXEL;
+  }
+};
+
+/** Clone ki saari tasveerein data-URL karo (ya hatao). */
+const prepareClone = async (
+  el: HTMLElement,
+  width: number,
+  stripImages: boolean
+): Promise<HTMLElement> => {
   const clone = el.cloneNode(true) as HTMLElement;
   clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
   clone.style.width = `${width}px`;
   clone.style.margin = "0";
+  // Button/script chhavi me nahi chahiye
+  clone
+    .querySelectorAll("button, script, .no-print")
+    .forEach((n) => n.remove());
+  const imgs = Array.from(clone.querySelectorAll("img"));
+  await Promise.all(
+    imgs.map(async (img) => {
+      const src = img.getAttribute("src") || "";
+      img.removeAttribute("srcset");
+      img.setAttribute(
+        "src",
+        stripImages ? TRANSPARENT_PIXEL : await inlineImageSrc(src)
+      );
+    })
+  );
+  // Inline style me bahari background-image bhi taint karta hai
+  clone.querySelectorAll<HTMLElement>("[style]").forEach((n) => {
+    const style = n.getAttribute("style") || "";
+    if (/url\(\s*(?!data:)/.test(style)) {
+      n.setAttribute(
+        "style",
+        style.replace(/url\(\s*(?!data:)['"]?[^)'"]*['"]?\s*\)/g, "none")
+      );
+    }
+  });
+  return clone;
+};
+
+const renderJpeg = async (
+  el: HTMLElement,
+  stripImages: boolean
+): Promise<Blob> => {
+  const width = Math.max(320, Math.ceil(el.scrollWidth || el.clientWidth || 794));
+  const height = Math.max(200, Math.ceil(el.scrollHeight || el.clientHeight || 600));
+  const clone = await prepareClone(el, width, stripImages);
   const css = collectCss();
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
@@ -43,30 +112,61 @@ export async function elementToJpegBlob(el: HTMLElement): Promise<Blob> {
     `<style>${css.replace(/]]>/g, "")}</style>` +
     new XMLSerializer().serializeToString(clone) +
     `</div></foreignObject></svg>`;
-  const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
+  const url = URL.createObjectURL(
+    new Blob([svg], { type: "image/svg+xml;charset=utf-8" })
+  );
   try {
     const img = new Image();
     await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error("image render failed"));
+      const timer = window.setTimeout(
+        () => reject(new Error("image render timeout")),
+        15000
+      );
+      img.onload = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      img.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error("image render failed"));
+      };
       img.src = url;
     });
-    const scale = Math.min(2, 1080 / width);
+    // Canvas phone ki seema me rakho (badi chhavi = fail)
+    let scale = Math.min(2, 1080 / width);
+    const maxSide = 3200;
+    if (width * scale > maxSide) scale = maxSide / width;
+    if (height * scale > maxSide) scale = Math.min(scale, maxSide / height);
     const canvas = document.createElement("canvas");
-    canvas.width = Math.round(width * scale);
-    canvas.height = Math.round(height * scale);
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("canvas unavailable");
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", 0.86)
-    );
+    const blob = await new Promise<Blob | null>((resolve) => {
+      try {
+        canvas.toBlob(resolve, "image/jpeg", 0.86);
+      } catch {
+        resolve(null);
+      }
+    });
     if (!blob) throw new Error("jpeg failed");
     return blob;
   } finally {
     URL.revokeObjectURL(url);
+  }
+};
+
+/** Diye gaye hisse ki JPEG chhavi (lagbhag 1080px chaudi). */
+export async function elementToJpegBlob(el: HTMLElement): Promise<Blob> {
+  try {
+    return await renderJpeg(el, false);
+  } catch {
+    // Tasveer ki wajah se ruka ho to bina tasveer ke phir koshish —
+    // raseed ka hisaab har haal me jana chahiye.
+    return renderJpeg(el, true);
   }
 }
 
@@ -100,22 +200,36 @@ export async function shareElementImage(
     }
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") return true;
+    // User-activation khatm / share band — bulane wala download dega
   }
   return false;
 }
 
-/** Chhavi seedha download kijiye. */
+/** Chhavi seedha download kijiye (app me bridge se sajha bhi chalega). */
 export async function downloadElementImage(
   el: HTMLElement,
   filename: string
 ): Promise<void> {
   const blob = await elementToJpegBlob(el);
+  // Android app (WebView) me a[download] aksar chup-chaap rukta hai;
+  // wahan shareFile bridge hi pakka rasta hai.
+  try {
+    if (window.AndroidSms?.shareFile) {
+      const b64 = await blobToBase64(blob);
+      if (window.AndroidSms.shareFile(b64, filename, "image/jpeg")) return;
+    }
+  } catch {
+    // bridge fail ho to neeche wala rasta
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  a.rel = "noopener";
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  // Kuch Android browser download shuru hone me samay lete hain;
+  // URL jaldi band karne se file adhoori reh jati hai.
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }

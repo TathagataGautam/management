@@ -2919,7 +2919,30 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
           {monthReceipts.length === 0 ? (
             <EmptyState icon={<ReceiptIndianRupee size={20} />} title={hi ? "कोई रसीद दर्ज नहीं है" : "No receipts recorded"} />
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            {/* Mobile: card list */}
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-[#1A2940]">
+              {monthReceipts.map((p) => (
+                <div key={p.id} className="py-3 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-slate-900 dark:text-white">
+                      {studentMap.get(p.student_id)?.name || (hi ? "विद्यार्थी" : "Student")}
+                    </div>
+                    <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                      {formatDate(p.paid_on, lang)} · {methodLabel(p.method, hi)}
+                    </div>
+                    <div className="text-xs text-slate-400 font-mono tabular-nums mt-0.5">{p.receipt_no || "—"}</div>
+                  </div>
+                  <div className="shrink-0 text-right space-y-1.5">
+                    <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">{formatINR(p.amount_paid)}</div>
+                    <Button size="sm" variant="secondary" onClick={() => { setReceiptGroup([]); setReceipt(p); }}>
+                      <Printer size={13} /> {hi ? "देखिए" : "View"}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-[#1F2F47] text-left text-xs font-medium text-slate-500">
@@ -2957,6 +2980,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </Card>
       )}
