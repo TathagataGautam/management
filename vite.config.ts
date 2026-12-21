@@ -14,6 +14,7 @@ export default defineConfig({
         "favicon.ico",
         "apple-touch-icon.png",
         "academy-logo.jpg",
+        "splash.jpg",
       ],
       manifest: {
         id: "./",
@@ -22,7 +23,7 @@ export default defineConfig({
         description:
           "Academy, student, attendance, fees, library, staff, and accounts management for Tathagata PSC Academy.",
         theme_color: "#0B1F3A",
-        background_color: "#0B1F3A",
+        background_color: "#ffffff",
         display: "standalone",
         start_url: "./",
         scope: "./",

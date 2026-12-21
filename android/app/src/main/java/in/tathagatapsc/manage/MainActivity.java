@@ -23,6 +23,11 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.graphics.Color;
+import android.os.Handler;
+import android.os.Looper;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -44,6 +49,8 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 102;
 
     private WebView web;
+    private ImageView splashView;
+    private long splashStart;
     private ValueCallback<Uri[]> fileCallback;
     private String pendingId, pendingMobile, pendingMessage;
     private BroadcastReceiver smsReceiver;
@@ -52,7 +59,25 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         web = new WebView(this);
-        setContentView(web);
+        // Splash screen: safed background par academy logo, page load
+        // hote hi fade hokar hat jata hai (kam se kam ~1 second).
+        FrameLayout root = new FrameLayout(this);
+        root.addView(web, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        splashView = new ImageView(this);
+        splashView.setImageResource(R.drawable.splash);
+        splashView.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        splashView.setBackgroundColor(Color.WHITE);
+        int pad = (int) (24 * getResources().getDisplayMetrics().density);
+        splashView.setPadding(pad, pad, pad, pad);
+        root.addView(splashView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        splashStart = System.currentTimeMillis();
+        setContentView(root);
+        // Safety: page kisi wajah se load na ho to bhi splash atke nahi
+        new Handler(Looper.getMainLooper()).postDelayed(this::hideSplash, 4000);
 
         WebSettings st = web.getSettings();
         st.setJavaScriptEnabled(true);
@@ -71,6 +96,12 @@ public class MainActivity extends Activity {
 
         web.addJavascriptInterface(new SmsBridge(), "AndroidSms");
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                long wait = Math.max(0, 1000 - (System.currentTimeMillis() - splashStart));
+                new Handler(Looper.getMainLooper()).postDelayed(
+                        MainActivity.this::hideSplash, wait);
+            }
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 String url = req.getUrl().toString();
@@ -151,6 +182,13 @@ public class MainActivity extends Activity {
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.SEND_SMS}, REQ_SMS);
         }
+    }
+
+    private void hideSplash() {
+        if (splashView == null || splashView.getVisibility() != ImageView.VISIBLE) return;
+        splashView.animate().alpha(0f).setDuration(400).withEndAction(() -> {
+            splashView.setVisibility(ImageView.GONE);
+        }).start();
     }
 
     private void openExternal(String url) {
