@@ -4,7 +4,7 @@ import QRCode from "qrcode";
 import { sb } from "../../lib/supabase";
 import { useAppData } from "../../lib/appContext";
 import { useI18n } from "../../lib/i18n";
-import { todayISO, whatsappUrl } from "../../lib/utils";
+import { todayISO, whatsappUrl, portalLinkUrl } from "../../lib/utils";
 import { renderTemplate, smsFirstName } from "../../lib/templates";
 import { queueTemplateSms } from "../../lib/smsBridge";
 import {
@@ -184,8 +184,8 @@ export const DashboardLinkPanel: React.FC = () => {
       if (error) throw error;
       const res = data as { id?: string; token?: string };
       if (!res?.token) throw new Error(tx("Link was not created", "लिंक नहीं बना"));
-      const url = `${window.location.origin}${window.location.pathname}?${res.token}`;
-      const shortUrl = `${window.location.host}${window.location.pathname}?${res.token}`;
+      const url = portalLinkUrl(res.token);
+      const shortUrl = url;
       const qr = await QRCode.toDataURL(url, { width: 200, margin: 2 });
       setCreated({
         id: res.id || null,

@@ -31,6 +31,7 @@ import {
   monthISO,
   todayISO,
   whatsappUrl,
+  portalLinkUrl,
 } from "../lib/utils";
 import type {
   EmployeeAdvance,
@@ -1237,7 +1238,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
         p_month: p.month,
       });
       const token = (linkData as { token?: string } | null)?.token;
-      if (token) slipLink = `${window.location.host}/?${token}`;
+      if (token) slipLink = portalLinkUrl(token);
     } catch {
       slipLink = "";
     }

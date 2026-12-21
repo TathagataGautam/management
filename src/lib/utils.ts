@@ -81,6 +81,13 @@ export const initials = (name?: string | null): string => {
   return (parts[0]?.[0] || "") + (parts[1]?.[0] || parts[0]?.[1] || "");
 };
 
+// Student/parent/library/salary portal link hamesha canonical
+// domain par https ke saath — SMS/WhatsApp me bina https wala
+// link kai phone par tappable nahi banta, aur Admin ne jis
+// domain (manage/web) se khola ho wahi link me chala jata tha.
+export const portalLinkUrl = (token: string): string =>
+  `https://management.tathagatapsc.in/?${token}`;
+
 export const whatsappUrl = (mobile?: string | null, text?: string): string => {
   const digits = String(mobile || "").replace(/\D/g, "");
   const phone = digits.length === 10 ? `91${digits}` : digits;

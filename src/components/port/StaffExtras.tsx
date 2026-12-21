@@ -9,6 +9,7 @@ import {
   formatINR,
   monthISO,
   whatsappUrl,
+  portalLinkUrl,
 } from "../../lib/utils";
 import { renderTemplate } from "../../lib/templates";
 import {
@@ -495,7 +496,7 @@ export const SalaryPortalButton: React.FC<{
       if (error) throw error;
       const token = (data as { token?: string })?.token;
       if (!token) throw new Error(tx("Link was not created", "लिंक नहीं बना"));
-      const url = `${window.location.origin}${window.location.pathname}?${token}`;
+      const url = portalLinkUrl(token);
       const qr = await QRCode.toDataURL(url, { width: 220, margin: 1 });
       setLink({ url, qr });
     } catch (err) {

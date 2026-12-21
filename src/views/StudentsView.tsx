@@ -45,6 +45,7 @@ import {
   todayISO,
   toCSV,
   whatsappUrl,
+  portalLinkUrl,
 } from "../lib/utils";
 import type {
   Batch,
@@ -1438,7 +1439,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
       );
       if (linkErr || !link?.token)
         throw linkErr || new Error(hi ? "लिंक नहीं बना" : "Link was not created");
-      const url = `${window.location.host}/?${link.token}`;
+      const url = portalLinkUrl(link.token);
       const first = s.name.trim().split(/\s+/)[0] || s.name;
       const variants = [
         `${first} की जानकारी देखें।`,

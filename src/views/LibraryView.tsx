@@ -43,6 +43,7 @@ import {
   monthISO,
   todayISO,
   whatsappUrl,
+  portalLinkUrl,
 } from "../lib/utils";
 import type { Book, BookIssue, LibraryMember, LibraryPayment, LibrarySettings } from "../lib/types";
 import {
@@ -907,7 +908,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
         p_label: "library_link",
       });
       if (linkErr || !link?.token) throw linkErr || new Error(hi ? "लिंक नहीं बना" : "The link could not be made");
-      const url = `${window.location.host}/?${link.token}`;
+      const url = portalLinkUrl(link.token);
       const message = librarySmsFor(m, url);
       const { error } = await sb.from("sms_queue").insert({
         kind: "library_link",
@@ -959,8 +960,8 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       if (error) throw error;
       const res = data as { id?: string; token?: string };
       if (!res?.token) throw new Error(hi ? "लिंक नहीं बना" : "The link could not be made");
-      const url = `${window.location.origin}${window.location.pathname}?${res.token}`;
-      const shortUrl = `${window.location.host}/?${res.token}`;
+      const url = portalLinkUrl(res.token);
+      const shortUrl = url;
       const qr = await QRCode.toDataURL(url, { width: 220, margin: 1 });
       setPortalLink({
         member,

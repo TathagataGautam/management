@@ -49,11 +49,20 @@ function parseHashRoute(): AppRoute {
 }
 
 function detectPortalToken(): string | null {
-  const search = window.location.search.replace(/^\?/, "");
-  if (!search) return null;
-  if (!search.includes("=")) return search;
-  const params = new URLSearchParams(search);
-  return params.get("token") || params.get("p") || null;
+  const fromQuery = (q: string): string | null => {
+    const s = q.replace(/^\?/, "").trim();
+    if (!s) return null;
+    if (!s.includes("=")) return /^[A-Za-z0-9_-]{16,}$/.test(s) ? s : null;
+    const params = new URLSearchParams(s);
+    return params.get("token") || params.get("p") || null;
+  };
+  // Aam link: /?token — kuchh phone/WhatsApp hash jod dete hain,
+  // isliye #/?token aur #token bhi padho.
+  const direct = fromQuery(window.location.search);
+  if (direct) return direct;
+  const hash = window.location.hash.replace(/^#\/?/, "");
+  if (hash.includes("?")) return fromQuery(hash.slice(hash.indexOf("?")));
+  return fromQuery(hash);
 }
 
 const ViewLoader: React.FC = () => (
