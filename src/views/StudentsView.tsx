@@ -27,7 +27,11 @@ import { sb } from "../lib/supabase";
 import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
 import { logActivity } from "../lib/activity";
-import { capOwedForGap, paymentExtraOf } from "../lib/gapFees";
+import {
+  loadAllBatchChanges,
+  loadAllGaps,
+  studentTotalDue,
+} from "../lib/gapFees";
 import {
   renderSmsTemplate,
   renderTemplate,
@@ -246,13 +250,14 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   const [listFilter, setListFilter] = useState<
     "all" | "due" | "paid" | "boys" | "girls"
   >("all");
-  // Is mahine ki fees entry — suchi me bakaya badge/chip ke liye
-  const [monthFeeRows, setMonthFeeRows] = useState<
-    Array<{
-      student_id: string;
-      amount_due?: number | null;
-      amount_paid: number;
-    }>
+  // Saari fees entry — suchi me kul bakaya badge/chip ke liye
+  // (ek hi hisaab har jagah: studentTotalDue)
+  const [allFeeRows, setAllFeeRows] = useState<FeePayment[]>([]);
+  const [feeGaps, setFeeGaps] = useState<
+    Awaited<ReturnType<typeof loadAllGaps>>
+  >([]);
+  const [feeBatchChanges, setFeeBatchChanges] = useState<
+    Awaited<ReturnType<typeof loadAllBatchChanges>>
   >([]);
   const [monthFeesLoaded, setMonthFeesLoaded] = useState(false);
   const [profileActionBusy, setProfileActionBusy] = useState<string | null>(
@@ -516,46 +521,25 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
   };
 
   const profileFees = useMemo(() => {
-    const byMonth = new Map<
-      string,
-      { due: number; carried: number; paid: number; extra: number }
-    >();
-    profilePayments.forEach((p) => {
-      const m = (p.month || "").slice(0, 7);
-      const row = byMonth.get(m) || { due: 0, carried: 0, paid: 0, extra: 0 };
-      row.due = Math.max(row.due, Number(p.amount_due || 0));
-      row.carried = Math.max(row.carried, Number(p.previous_balance || 0));
-      row.extra = Math.max(row.extra, paymentExtraOf(p));
-      row.paid += Number(p.amount_paid || 0);
-      byMonth.set(m, row);
-    });
-    // Poori mahine ki fees (chhoot ke baad) — gap ginati ke liye
-    const batch = batches.find((b) => b.id === profileStudent?.batch_id);
-    const fullFee = Math.max(
-      0,
-      Number(
-        profileStudent?.fee_amount ??
-          batch?.monthly_fee ??
-          batch?.fee_amount ??
-          0
-      ) - Number(profileStudent?.discount || 0)
+    const paid = profilePayments.reduce(
+      (sum, p) => sum + Number(p.amount_paid || 0),
+      0
     );
-    let owed = 0;
-    let paid = 0;
-    byMonth.forEach((r, m) => {
-      // Gap wala mahina: poora band = fees 0, aadha mahina mode ke
-      // hisab se; vilamb shulk/heads alag rahenge.
-      owed += capOwedForGap(
-        Math.max(0, r.due - r.carried),
-        fullFee,
-        m,
-        profileGaps,
-        r.extra
-      );
-      paid += r.paid;
-    });
-    return { paid, balance: Math.max(0, owed - paid) };
-  }, [profilePayments, profileGaps, profileStudent, batches]);
+    if (!profileStudent) return { paid, balance: 0 };
+    // Kul bakaya — ek hi hisaab har jagah (studentTotalDue)
+    const d = studentTotalDue(
+      profileStudent,
+      todayISO().slice(0, 7),
+      profilePayments,
+      {
+        batches,
+        gaps: profileGaps,
+        batchChanges: profileBatchChanges,
+        today: todayISO(),
+      }
+    );
+    return { paid, balance: d.due };
+  }, [profilePayments, profileGaps, profileBatchChanges, profileStudent, batches]);
 
   const profileAtt = useMemo(() => {
     const total = profileAttendance.length;
@@ -663,19 +647,26 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     })();
   };
 
-  /* ---------- इस महीने का सरल बकाया (badge + chip) ---------- */
+  /* ---------- कुल बकाया (badge + chip) ---------- */
 
   useEffect(() => {
     let alive = true;
     void (async () => {
-      const { data, error } = await sb
-        .from("fees_payments")
-        .select("student_id,amount_due,amount_paid")
-        .eq("month", todayISO().slice(0, 7))
-        .is("deleted_at", null);
+      const [feeRes, gapRows, changeRows] = await Promise.all([
+        sb
+          .from("fees_payments")
+          .select("*")
+          .is("deleted_at", null)
+          .order("month", { ascending: true })
+          .limit(10000),
+        loadAllGaps(),
+        loadAllBatchChanges(),
+      ]);
       if (!alive) return;
-      if (!error) {
-        setMonthFeeRows((data as typeof monthFeeRows) || []);
+      if (!feeRes.error) {
+        setAllFeeRows((feeRes.data as FeePayment[]) || []);
+        setFeeGaps(gapRows);
+        setFeeBatchChanges(changeRows);
         setMonthFeesLoaded(true);
       }
     })();
@@ -685,28 +676,17 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [students]);
 
-  // Saral bakaya: is mahine ki dey rakam (entry ho to amount_due,
-  // warna batch/student fees chhoot ghata kar) − is mahine jama.
+  // Kul bakaya — ek hi hisaab har jagah (studentTotalDue):
+  // chaloo mahina + purana bakaya khata + vilamb shulk − jama.
+  // Band student ka sirf entry wala bakaya.
   const studentDue = (st: Student): number => {
-    if (!st.active || !monthFeesLoaded) return 0;
-    if (
-      st.admission_date &&
-      st.admission_date.slice(0, 7) > todayISO().slice(0, 7)
-    )
-      return 0;
-    const rows = monthFeeRows.filter((r) => r.student_id === st.id);
-    const batch = batchMap.get(st.batch_id || "");
-    const netFee = Math.max(
-      0,
-      Number(st.fee_amount ?? batch?.monthly_fee ?? batch?.fee_amount ?? 0) -
-        Number(st.discount || 0)
-    );
-    const owed =
-      rows.length > 0
-        ? Math.max(...rows.map((r) => Number(r.amount_due || 0)))
-        : netFee;
-    const paid = rows.reduce((sum, r) => sum + Number(r.amount_paid || 0), 0);
-    return Math.max(0, Math.round(owed - paid));
+    if (!monthFeesLoaded) return 0;
+    return studentTotalDue(st, todayISO().slice(0, 7), allFeeRows, {
+      batches,
+      gaps: feeGaps,
+      batchChanges: feeBatchChanges,
+      today: todayISO(),
+    }).due;
   };
 
   const filteredStudents = useMemo(() => {
@@ -742,9 +722,11 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
     batchFilter,
     statusFilter,
     listFilter,
-    monthFeeRows,
+    allFeeRows,
+    feeGaps,
+    feeBatchChanges,
     monthFeesLoaded,
-    batchMap,
+    batches,
     isManager,
     canAccessBatch,
   ]);

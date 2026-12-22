@@ -467,15 +467,23 @@ export interface PreviousBalanceResult {
 }
 
 /**
- * Purana bakaya mahina-dar-mahina khata (manage previousBalance):
- * pravesh mahine se (system me fees entry usse baad shuru hui ho to
- * system-start mahine se — usse pehle ka andaza nahi), har mahina:
+ * Purana bakaya mahina-dar-mahina khata (22 Dec 2026 sudhar):
+ * khata sirf student ke PEHLE fees-entry mahine se shuru hota hai.
+ * Usse pehle ke mahine (pravesh se pehle ho ya entry shuru hone se
+ * pehle) kabhi nahi gine jate — system se pehle ka bakaya sirf
+ * pehli entry ke 'purana bakaya' (previous_balance) field se aata
+ * hai, wahi khate ka aarambhik bakaya (opening) hai.
+ * Pehle entry mahine se aage, beforeMonth se pehle ke har mahine:
  * entry ho to uski apni dey rakam (amount_due me se juda purana
  * bakaya ghata kar, gap/left din-hisab se seemit, agrim chhoot
- * ghata kar), entry na ho to din-hisab wali fees. Zyada jama
- * (credit) aage ke mahino me ghatta hai.
- * payments me sabhi विद्यार्थियों ki entry ho sakti hain (system
- * start wahi se nikalta hai); deleted chhod di jati hain.
+ * ghata kar); entry na ho to din-hisab wali fees — par sirf tab
+ * jab student us mahine sakriya/enrolled tha (feeDueForMonth:
+ * pravesh se pehle, chhodne ke baad, poora gap, ya band hai par
+ * chhodne ki tithi darj nahi — in sab me fees 0, khud se poori
+ * batch fees nahi judti). Zyada jama (credit) aage ghatta hai.
+ * Koi purani entry hi na ho to purana bakaya 0 hai.
+ * payments me sabhi विद्यार्थियों ki entry ho sakti hain;
+ * deleted chhod di jati hain.
  */
 export const previousBalanceLedger = (
   student: Student,
@@ -484,33 +492,29 @@ export const previousBalanceLedger = (
   options: FeeDueOptions & { systemStartMonth?: string | null } = {}
 ): PreviousBalanceResult => {
   const ym = (beforeMonth || "").slice(0, 7);
-  const all = (payments || []).filter((p) => !p.deleted_at && p.month);
-  const prior = all.filter(
-    (p) => p.student_id === student.id && (p.month || "").slice(0, 7) < ym
+  const prior = (payments || []).filter(
+    (p) =>
+      !p.deleted_at &&
+      p.month &&
+      p.student_id === student.id &&
+      (p.month || "").slice(0, 7) < ym
   );
-  let startMonth: string | null = prior.length
-    ? prior.map((p) => (p.month || "").slice(0, 7)).sort()[0]
-    : null;
-  if (isISODate(student.admission_date)) {
-    const admMonth = student.admission_date.slice(0, 7);
-    if (!startMonth || admMonth < startMonth) startMonth = admMonth;
+  if (!prior.length) {
+    return { balance: 0, rows: [], startMonth: null };
   }
-  const systemStart =
-    options.systemStartMonth ||
-    (all.length
-      ? all.map((p) => (p.month || "").slice(0, 7)).sort()[0]
-      : null);
-  if (!startMonth) startMonth = systemStart;
-  // System me entry baad me shuru hui ho to usse pehle ke mahino ka
-  // andaza nahi lagega (import hue विद्यार्थी par bada bakaya nahi).
-  if (startMonth && systemStart && startMonth < systemStart) {
-    startMonth = systemStart;
-  }
-  if (!startMonth || startMonth >= ym) {
-    return { balance: 0, rows: [], startMonth: startMonth || null };
-  }
+  const startMonth = prior
+    .map((p) => (p.month || "").slice(0, 7))
+    .sort()[0];
   const rows: LedgerRow[] = [];
-  let balance = 0;
+  // System se pehle ka bakaya: sirf pehli entry ka 'purana bakaya'
+  // field. Baad ki entry ka previous_balance dobara nahi judta,
+  // kyunki woh khata yahin mahina-dar-mahina phir banta hai.
+  let balance = Math.max(
+    0,
+    ...prior
+      .filter((p) => (p.month || "").slice(0, 7) === startMonth)
+      .map((p) => Number(p.previous_balance || 0))
+  );
   for (let i = 0, mth = startMonth; i < 240 && mth < ym; i++, mth = addMonthsYM(mth, 1)) {
     const monthRows = prior.filter((p) => (p.month || "").slice(0, 7) === mth);
     let expected: number;
@@ -523,7 +527,16 @@ export const previousBalanceLedger = (
         )
       );
       const info = feeDueForMonth(student, mth, options);
-      if (info.factor < 1) {
+      // Din-hisab seema sirf tab jab student us mahine enrolled tha
+      // (beech mahine pravesh/chhodna/gap). Pravesh se pehle ki
+      // entry, chhodne ke baad ki entry, ya band student (tithi
+      // darj nahi) ki entry apni rakam par khadi rahegi — entry
+      // wala bakaya kabhi credit me nahi badlega.
+      if (
+        info.enrolledDays > 0 &&
+        info.factor < 1 &&
+        (info.gapDays > 0 || info.leftMid)
+      ) {
         const extra = Math.max(0, ...monthRows.map((p) => paymentExtraOf(p)));
         ownDue = Math.min(ownDue, info.due + extra);
       }
@@ -546,6 +559,95 @@ export const previousBalanceLedger = (
     });
   }
   return { balance, rows, startMonth };
+};
+
+export interface StudentDueResult {
+  fee: FeeDueResult;
+  /** Is mahine se pehle ka bakaya (khata); negative = credit. */
+  prev: number;
+  /** Vilamb shulk — sirf chaloo mahine par, purane mahine par nahi. */
+  late: number;
+  /** Is mahine jama rakam. */
+  paid: number;
+  /** Is mahine ki apni dey rakam (entry ho to entry se). */
+  expectedOwn: number;
+  /** Kul dey: is mahina + purana bakaya + vilamb shulk. */
+  expected: number;
+  /** Kul baki (jama ghata kar, kam se kam 0). */
+  due: number;
+}
+
+/**
+ * Ek student ka kul bakaya — ek hi hisaab har jagah (report,
+ * dashboard, bakayadar suchi, profile, parent link):
+ * is mahine ki fees (sakriya student ki; band student ki sirf
+ * entry wali rakam, chhodne ki tithi na ho to khud se fees nahi)
+ * + purana bakaya khata (pehle entry mahine se) + vilamb shulk
+ * (sirf chaloo mahine, 7 taareekh ke baad) − is mahine jama.
+ */
+export const studentTotalDue = (
+  student: Student,
+  month: string,
+  payments: FeePayment[],
+  options: FeeDueOptions & { today?: string } = {}
+): StudentDueResult => {
+  const ym = (month || "").slice(0, 7);
+  const today = options.today || new Date().toLocaleDateString("en-CA");
+  const fee = feeDueForMonth(student, ym, options);
+  const prev = previousBalanceLedger(student, ym, payments, options).balance;
+  const rows = (payments || []).filter(
+    (p) =>
+      !p.deleted_at &&
+      p.student_id === student.id &&
+      (p.month || "").slice(0, 7) === ym
+  );
+  const paid = rows.reduce((sum, p) => sum + Number(p.amount_paid || 0), 0);
+  const recordedLate = Math.max(
+    0,
+    ...rows.map((p) => (p.late_fee_waived ? 0 : Number(p.late_fee || 0)))
+  );
+  const extra = Math.max(0, ...rows.map((p) => paymentExtraOf(p)));
+  const ownRecorded = Math.max(
+    0,
+    ...rows.map(
+      (p) => Number(p.amount_due || 0) - Number(p.previous_balance || 0)
+    )
+  );
+  const advDisc = Math.max(
+    0,
+    ...rows.map((p) => Number(p.advance_discount || 0))
+  );
+  // Entry ki dey rakam me vilamb shulk/heads jude hote hain; entry
+  // na ho to din-hisab wali fees (band student: 0).
+  const expectedOwn = Math.max(
+    fee.due + (recordedLate > 0 ? 0 : extra),
+    ownRecorded
+  );
+  const late =
+    recordedLate > 0 || ym !== today.slice(0, 7)
+      ? 0
+      : lateFeeForDue({
+          month: ym,
+          today,
+          due: fee.due,
+          previousBalance: prev,
+          paid,
+          admittedAfterSeventh: Boolean(
+            student.admission_date &&
+              student.admission_date.slice(0, 7) === ym &&
+              student.admission_date > `${ym}-07`
+          ),
+        });
+  const expected = expectedOwn + Math.max(0, prev) + late - advDisc;
+  return {
+    fee,
+    prev,
+    late,
+    paid,
+    expectedOwn,
+    expected,
+    due: Math.max(0, expectedOwn + prev + late - advDisc - paid),
+  };
 };
 
 /** Saare batch-change ek saath; table na bani ho to khali suchi. */

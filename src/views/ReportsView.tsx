@@ -33,11 +33,9 @@ import type {
   StudentGap,
 } from "../lib/types";
 import {
-  feeDueForMonth,
-  lateFeeForDue,
   loadAllBatchChanges,
   loadAllGaps,
-  previousBalanceLedger,
+  studentTotalDue,
 } from "../lib/gapFees";
 import {
   downloadElementImage,
@@ -345,61 +343,20 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
   }, [isAdmin, effectiveTab, grandCollected]);
 
   const feeOpts = useMemo(
-    () => ({
-      batches,
-      gaps,
-      batchChanges,
-      systemStartMonth: allFeePayments.length
-        ? allFeePayments
-            .map((x) => (x.month || "").slice(0, 7))
-            .filter(Boolean)
-            .sort()[0]
-        : null,
-    }),
-    [batches, gaps, batchChanges, allFeePayments]
+    () => ({ batches, gaps, batchChanges }),
+    [batches, gaps, batchChanges]
   );
 
-  // Ek विद्यार्थी ka mahine ka bakaya: is mahine ki fees + purana
-  // bakaya (khata) + vilamb shulk − jama. Band विद्यार्थी bhi.
+  // Ek विद्यार्थी ka kul bakaya — ek hi hisaab har jagah
+  // (studentTotalDue): is mahine ki fees + purana bakaya khata
+  // (pehle entry mahine se) + vilamb shulk (sirf chaloo mahina)
+  // − jama. Band विद्यार्थी ka sirf entry wala bakaya aayega.
   const studentDue = useCallback(
-    (st: Student, m: string) => {
-      const fee = feeDueForMonth(st, m, feeOpts);
-      const prev = previousBalanceLedger(st, m, allFeePayments, feeOpts).balance;
-      const rows = allFeePayments.filter(
-        (x) => x.student_id === st.id && (x.month || "").slice(0, 7) === m
-      );
-      const paid = rows.reduce((sum, x) => sum + Number(x.amount_paid || 0), 0);
-      const recordedLate = Math.max(
-        0,
-        ...rows.map((x) => (x.late_fee_waived ? 0 : Number(x.late_fee || 0)))
-      );
-      const late =
-        recordedLate > 0
-          ? 0
-          : lateFeeForDue({
-              month: m,
-              today: todayISO(),
-              due: fee.due,
-              previousBalance: prev,
-              paid,
-              admittedAfterSeventh: Boolean(
-                st.admission_date &&
-                  st.admission_date.slice(0, 7) === m &&
-                  st.admission_date > `${m}-07`
-              ),
-            });
-      const unknownDue =
-        fee.unknownLeft && !fee.due && prev <= 0 && !paid ? fee.baseDue : 0;
-      const expected = fee.due + unknownDue + Math.max(0, prev) + late;
-      return {
-        fee,
-        prev,
-        late,
-        paid,
-        expected,
-        due: Math.max(0, expected - paid),
-      };
-    },
+    (st: Student, m: string) =>
+      studentTotalDue(st, m, allFeePayments, {
+        ...feeOpts,
+        today: todayISO(),
+      }),
     [feeOpts, allFeePayments]
   );
 
@@ -417,7 +374,7 @@ export const ReportsView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
           paid: d.paid,
           due: d.due,
           status,
-          present: d.fee.present || d.prev > 0 || d.fee.unknownLeft,
+          present: d.fee.present || d.prev > 0 || d.due > 0,
         };
       })
       .filter((r) => r.present && (r.expected > 0 || r.paid > 0))

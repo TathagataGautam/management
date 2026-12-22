@@ -43,6 +43,7 @@ import {
   loadAllGaps,
   paymentExtraOf,
   previousBalanceLedger,
+  studentTotalDue,
 } from "../lib/gapFees";
 import {
   downloadElementImage,
@@ -989,58 +990,21 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     return map;
   }, [students]);
 
-  // Ek विद्यार्थी ka is mahine ka kul bakaya: is mahine ki fees
-  // (batch/gap/pravesh hisab) + purana bakaya (khata) + vilamb
-  // shulk − is mahine jama. Band विद्यार्थी ka bakaya bhi aayega.
+  // Ek विद्यार्थी ka kul bakaya — ek hi hisaab har jagah
+  // (studentTotalDue). Band विद्यार्थी ka sirf entry wala bakaya.
   const memberDue = (s: Student, forMonth: string = month) => {
-    const fee = feeDueForMonth(s, forMonth, feeOpts);
-    const prev = previousBalanceLedger(s, forMonth, payments, feeOpts).balance;
-    const rows = payments.filter(
-      (p) => p.student_id === s.id && (p.month || "").slice(0, 7) === forMonth
-    );
-    const paid = rows.reduce((sum, p) => sum + Number(p.amount_paid || 0), 0);
-    const recordedLate = Math.max(
-      0,
-      ...rows.map((p) => (p.late_fee_waived ? 0 : Number(p.late_fee || 0)))
-    );
-    const extra = Math.max(0, ...rows.map((p) => paymentExtraOf(p)));
-    const ownRecorded = Math.max(
-      0,
-      ...rows.map(
-        (p) => Number(p.amount_due || 0) - Number(p.previous_balance || 0)
-      )
-    );
-    const expected = Math.max(fee.due + (recordedLate > 0 ? 0 : extra), ownRecorded);
-    const late =
-      recordedLate > 0
-        ? 0
-        : lateFeeForDue({
-            month: forMonth,
-            today: todayISO(),
-            due: fee.due,
-            previousBalance: prev,
-            paid,
-            admittedAfterSeventh: Boolean(
-              s.admission_date &&
-                s.admission_date.slice(0, 7) === forMonth &&
-                s.admission_date > `${forMonth}-07`
-            ),
-          });
-    const advDisc = Math.max(
-      0,
-      ...rows.map((p) => Number(p.advance_discount || 0))
-    );
-    const unknownDue =
-      fee.unknownLeft && !expected && prev <= 0 && !paid ? fee.baseDue : 0;
-    const totalDue = expected + unknownDue + Math.max(0, prev) + late - advDisc;
+    const d = studentTotalDue(s, forMonth, payments, {
+      ...feeOpts,
+      today: todayISO(),
+    });
     return {
-      expected: fee.due + unknownDue,
-      prev,
-      late,
-      paid,
-      due: Math.max(0, totalDue - paid),
-      totalDue,
-      gap: fee,
+      expected: d.expectedOwn,
+      prev: d.prev,
+      late: d.late,
+      paid: d.paid,
+      due: d.due,
+      totalDue: d.expected,
+      gap: d.fee,
     };
   };
 

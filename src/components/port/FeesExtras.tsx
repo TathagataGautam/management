@@ -1241,6 +1241,15 @@ export const FeeCollectionReportPanel: React.FC = () => {
     };
     const periodPays = payments.filter(inPeriod);
 
+    // Pehle entry mahine se pehle ke mahine kabhi nahi gine jate
+    // (22 Dec 2026 sudhar) — khata wahi se shuru hota hai.
+    const firstEntryMonth = new Map<string, string>();
+    payments.forEach((p) => {
+      if (p.deleted_at || !p.month) return;
+      const m = (p.month || "").slice(0, 7);
+      const cur = firstEntryMonth.get(p.student_id);
+      if (!cur || m < cur) firstEntryMonth.set(p.student_id, m);
+    });
     students.forEach((st) => {
       // Avadhi ke aarambh ka purana bakaya (khata)
       const opening = Math.max(
@@ -1254,6 +1263,11 @@ export const FeeCollectionReportPanel: React.FC = () => {
           // batch chhantni me purana bakaya usi batch ka gina jayega
         }
         if (batchId && fee.batchId !== batchId) return;
+        const firstEntry = firstEntryMonth.get(st.id);
+        // Chaloo mahine ki fees sakriya student ki rahegi, entry
+        // ho ya na ho; purane mahine sirf pehle entry se aage ke.
+        if ((!firstEntry || m < firstEntry) && !(st.active && m === monthISO(0)))
+          return;
         if (!fee.present && fee.due <= 0) return;
         studentExpected += fee.due;
         const disc = Math.round(fee.discount * fee.factor);

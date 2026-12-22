@@ -31,7 +31,8 @@ import { ACADEMY_INFO, formatDate, formatINR, formatMonthLabel, todayISO } from 
 import { Button, Card, EmptyState, Field, Input, SegmentedTabs, Sheet, StatusText, TableSkeleton } from "../components/ui/Primitives";
 import { Avatar } from "../components/PhotoCrop";
 import { downloadElementImage, shareElementImage } from "../lib/docImage";
-import type { Profile } from "../lib/types";
+import type { Batch, FeePayment, Profile, Student } from "../lib/types";
+import { previousBalanceLedger, studentTotalDue } from "../lib/gapFees";
 
 /* ---------- Portal RPC Types ---------- */
 interface PortalPayment {
@@ -904,26 +905,42 @@ async function loadLoggedInPortal(
     const myFees = ((fees || []) as Array<Record<string, unknown>>).filter(
       (f) => String(f.student_id) === sid
     );
-    const monthFees = myFees.filter((f) => String(f.month).slice(0, 7) === month);
-    const monthPaid = monthFees.reduce((sum, f) => sum + num(f.amount_paid), 0);
-    const monthDue = Math.max(
-      ...monthFees.map((f) => num(f.amount_due) + num(f.late_fee)),
-      monthlyFee
+    // Kul bakaya — ek hi hisaab har jagah (studentTotalDue):
+    // khata pehle entry mahine se, band student ka sirf entry
+    // wala bakaya, vilamb shulk sirf chaloo mahine.
+    const dueCalc = studentTotalDue(
+      st as unknown as Student,
+      month,
+      myFees as unknown as FeePayment[],
+      {
+        batches: ((batches || []) as Array<Record<string, unknown>>).map(
+          (b) => b as unknown as Batch
+        ),
+        today: todayISO(),
+      }
     );
-    // Mahina-vaar fees: pravesh se is mahine tak (adhik se adhik 12).
-    const feesMonths: PortalStudent["fees_months"] = [];
-    const startYm = String(st.admission_date || `${month}-01`).slice(0, 7);
-    for (let i = 11; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(1);
-      d.setMonth(d.getMonth() - i);
-      const ym = d.toLocaleDateString("en-CA").slice(0, 7);
-      if (ym < startYm) continue;
-      const paid = myFees
-        .filter((f) => String(f.month).slice(0, 7) === ym)
-        .reduce((sum, f) => sum + num(f.amount_paid), 0);
-      feesMonths.push({ month: ym, expected: monthlyFee, paid });
-    }
+    const monthPaid = dueCalc.paid;
+    const monthDue = dueCalc.expectedOwn + dueCalc.late;
+    // Mahina-vaar fees: khate ke mahine (pehle entry se) + chaloo
+    // mahina. Pravesh se pehle / entry se pehle ke mahine nahi.
+    const ledger = previousBalanceLedger(
+      st as unknown as Student,
+      month,
+      myFees as unknown as FeePayment[],
+      {
+        batches: ((batches || []) as Array<Record<string, unknown>>).map(
+          (b) => b as unknown as Batch
+        ),
+      }
+    );
+    const feesMonths: PortalStudent["fees_months"] = [
+      ...ledger.rows.slice(-11).map((r) => ({
+        month: r.month,
+        expected: r.expected,
+        paid: r.paid,
+      })),
+      { month, expected: monthDue, paid: monthPaid },
+    ];
     const myAtt = ((att || []) as Array<Record<string, unknown>>).filter(
       (a) => String(a.student_id) === sid
     );
@@ -958,10 +975,7 @@ async function loadLoggedInPortal(
       month,
       month_due: monthDue,
       month_paid: monthPaid,
-      total_balance: (feesMonths || []).reduce(
-        (sum, fm) => sum + Math.max(0, num(fm.expected) - fm.paid),
-        0
-      ),
+      total_balance: dueCalc.due,
       payments: myFees.slice(0, 24).map((f) => ({
         month: String(f.month),
         amount_due: num(f.amount_due),

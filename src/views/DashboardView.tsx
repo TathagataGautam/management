@@ -39,7 +39,13 @@ import {
   monthISO,
   todayISO,
 } from "../lib/utils";
-import type { ActivityLog, AppRoute } from "../lib/types";
+import type { ActivityLog, AppRoute, FeePayment } from "../lib/types";
+import {
+  feeDueForMonth,
+  loadAllBatchChanges,
+  loadAllGaps,
+  studentTotalDue,
+} from "../lib/gapFees";
 import {
   ActionRow,
   Button,
@@ -75,7 +81,10 @@ interface BirthdayEntry {
 
 interface DashData {
   todayAtt: Array<{ student_id: string; status: string }>;
-  monthFees: Array<{ student_id: string; amount_paid: number; month: string }>;
+  monthFees: FeePayment[];
+  allFees: FeePayment[];
+  gaps: Awaited<ReturnType<typeof loadAllGaps>>;
+  batchChanges: Awaited<ReturnType<typeof loadAllBatchChanges>>;
   recentFees: Array<{ month: string; amount_paid: number }>;
   weekAtt: Array<{ date: string; status: string }>;
   overdueBooks: number;
@@ -149,7 +158,7 @@ export const DashboardView: React.FC<{
     const load = async () => {
       try {
         const res = await swrFetch<DashData>(
-          `dash2:${profile?.id}:${curMonth}:${today}`,
+          `dash3:${profile?.id}:${curMonth}:${today}`,
           async () => {
             const sevenDaysAgo = new Date();
             sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
@@ -158,7 +167,7 @@ export const DashboardView: React.FC<{
             const fourteenDaysAgo = new Date();
             fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 13);
             const fourteenStr = fourteenDaysAgo.toLocaleDateString("en-CA");
-            const [attRes, feeRes, weekRes, bookRes, onlineRes, enqRes, logRes, instRes, smsRes, att14Res, classRes, teacherAttRes, staffAttRes, todayFeeRes, followRes] =
+            const [attRes, feeRes, gapRows, changeRows, weekRes, bookRes, onlineRes, enqRes, logRes, instRes, smsRes, att14Res, classRes, teacherAttRes, staffAttRes, todayFeeRes, followRes] =
               await Promise.all([
                 sb
                   .from("attendance")
@@ -167,9 +176,12 @@ export const DashboardView: React.FC<{
                   .is("deleted_at", null),
                 sb
                   .from("fees_payments")
-                  .select("student_id,amount_paid,month")
-                  .gte("month", sixMonthsAgo.slice(0, 7))
-                  .is("deleted_at", null),
+                  .select("*")
+                  .is("deleted_at", null)
+                  .order("month", { ascending: true })
+                  .limit(10000),
+                loadAllGaps(),
+                loadAllBatchChanges(),
                 sb
                   .from("attendance")
                   .select("date,status")
@@ -249,16 +261,17 @@ export const DashboardView: React.FC<{
                   .limit(20),
               ]);
 
-            const allFees = (feeRes.data || []) as Array<{
-              student_id: string;
-              amount_paid: number;
-              month: string;
-            }>;
+            const allFees = (feeRes.data || []) as FeePayment[];
 
             return {
               todayAtt: (attRes.data || []) as Array<{ student_id: string; status: string }>,
               monthFees: allFees.filter((f) => (f.month || "").slice(0, 7) === curMonth),
-              recentFees: allFees,
+              allFees,
+              gaps: gapRows,
+              batchChanges: changeRows,
+              recentFees: allFees.filter(
+                (f) => (f.month || "").slice(0, 7) >= sixMonthsAgo.slice(0, 7)
+              ),
               weekAtt: (weekRes.data || []) as Array<{ date: string; status: string }>,
               overdueBooks: bookRes.count || 0,
               pendingOnline: onlineRes.count || 0,
@@ -313,6 +326,14 @@ export const DashboardView: React.FC<{
   }, [profile?.id, curMonth, today, sixMonthsAgo]);
 
   const activeStudents = useMemo(() => students.filter((s) => s.active), [students]);
+  const feeOpts = useMemo(
+    () => ({
+      batches,
+      gaps: data?.gaps || [],
+      batchChanges: data?.batchChanges || [],
+    }),
+    [batches, data?.gaps, data?.batchChanges]
+  );
   const activeTeachers = useMemo(() => teachers.filter((t) => t.active), [teachers]);
   const activeStaff = useMemo(() => staff.filter((s) => s.active), [staff]);
   const activeBatches = useMemo(() => batches.filter((b) => b.active), [batches]);
@@ -327,17 +348,15 @@ export const DashboardView: React.FC<{
     0
   );
 
-  const expectedMonth = useMemo(() => {
-    const batchFeeMap = new Map<string, number>();
-    activeBatches.forEach((b) =>
-      batchFeeMap.set(b.id, Number(b.monthly_fee ?? b.fee_amount ?? 0))
-    );
-    return activeStudents.reduce((sum, s) => {
-      const base = Number(s.fee_amount ?? (s.batch_id ? batchFeeMap.get(s.batch_id) : 0) ?? 0);
-      const disc = Number(s.discount || 0);
-      return sum + Math.max(0, base - disc);
-    }, 0);
-  }, [activeStudents, activeBatches]);
+  // Chaloo mahine ki expected fees: sakriya student, din-hisab sahit
+  const expectedMonth = useMemo(
+    () =>
+      activeStudents.reduce(
+        (sum, st) => sum + feeDueForMonth(st, curMonth, feeOpts).due,
+        0
+      ),
+    [activeStudents, curMonth, feeOpts]
+  );
 
   const pendingMonth = Math.max(0, expectedMonth - collectedMonth);
 
@@ -396,9 +415,8 @@ export const DashboardView: React.FC<{
     return activeBatches
       .map((b) => {
         const list = activeStudents.filter((s) => s.batch_id === b.id);
-        const batchFee = Number(b.monthly_fee ?? b.fee_amount ?? 0);
         const target = list.reduce(
-          (sum, s) => sum + Math.max(0, Number(s.fee_amount ?? batchFee) - Number(s.discount || 0)),
+          (sum, s) => sum + feeDueForMonth(s, curMonth, feeOpts).due,
           0
         );
         const paid = list.reduce((sum, s) => sum + (paidByStudent.get(s.id) || 0), 0);
@@ -407,7 +425,7 @@ export const DashboardView: React.FC<{
       })
       .sort((a, b) => b.count - a.count)
       .slice(0, 6);
-  }, [activeBatches, activeStudents, data?.monthFees]);
+  }, [activeBatches, activeStudents, data?.monthFees, curMonth, feeOpts]);
 
   // Aaj/kal ke janmadin — student, teacher aur staff, teeno.
   const birthdays = useMemo<BirthdayEntry[]>(() => {
@@ -624,32 +642,21 @@ export const DashboardView: React.FC<{
     return out.sort((a, b) => b.days - a.days);
   }, [data?.att14, studentById, today]);
 
+  // Kul bakaya — ek hi hisaab har jagah (studentTotalDue):
+  // chaloo mahina + purana bakaya khata + vilamb shulk − jama.
   const feesDueList = useMemo(() => {
-    const paidByStudent = new Map<string, number>();
-    (data?.monthFees || []).forEach((f) => {
-      paidByStudent.set(
-        f.student_id,
-        (paidByStudent.get(f.student_id) || 0) + Number(f.amount_paid || 0)
-      );
-    });
-    const batchFeeMap = new Map<string, number>();
-    activeBatches.forEach((b) =>
-      batchFeeMap.set(b.id, Number(b.monthly_fee ?? b.fee_amount ?? 0))
-    );
-    return activeStudents
+    if (!data) return [];
+    return students
       .map((st) => {
-        const base = Number(
-          st.fee_amount ??
-            (st.batch_id ? batchFeeMap.get(st.batch_id) : 0) ??
-            0
-        );
-        const expected = Math.max(0, base - Number(st.discount || 0));
-        const paid = paidByStudent.get(st.id) || 0;
-        return { student: st, expected, paid, due: expected - paid };
+        const d = studentTotalDue(st, curMonth, data.allFees, {
+          ...feeOpts,
+          today,
+        });
+        return { student: st, expected: d.expected, paid: d.paid, due: d.due };
       })
       .filter((r) => r.due > 0)
       .sort((a, b) => b.due - a.due);
-  }, [activeStudents, activeBatches, data?.monthFees]);
+  }, [students, curMonth, data, feeOpts, today]);
   const totalDue = feesDueList.reduce((sum, r) => sum + r.due, 0);
   const feeCollectedPct =
     expectedMonth > 0
