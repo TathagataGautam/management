@@ -15,6 +15,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { sb } from "../lib/supabase";
+import { sendQueuedSmsNowByDedupe } from "../lib/smsBridge";
 import { useAppData } from "../lib/appContext";
 import { useI18n } from "../lib/i18n";
 import { logActivity } from "../lib/activity";
@@ -1193,6 +1194,9 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
     p: StaffPayment,
     opts?: { auto?: boolean }
   ): Promise<boolean> => {
+    // Auto SMS band hai (23 Dec 2026): vetan dete hi SMS apne
+    // aap nahi jayega. Sirf button dabane par jayega.
+    if (opts?.auto) return false;
     const person = getPerson(p);
     const mobile = smsMobile(person.mobile);
     if (!mobile) {
@@ -1301,6 +1305,7 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
         return true;
       }
       if (error) throw error;
+      await sendQueuedSmsNowByDedupe(`salary-slip-${p.id}`);
       toast(
         slipLink
           ? hi
@@ -1413,6 +1418,9 @@ export const StaffView: React.FC<{ initialSub?: string }> = ({ initialSub }) => 
         return;
       }
       if (error) throw error;
+      await sendQueuedSmsNowByDedupe(
+        `joining:${joiningPerson.kind || "person"}:${joiningPerson.personId || joiningPerson.name}`
+      );
       toast(hi ? "नियुक्ति का SMS सूची में डाल दिया गया है।" : "Joining SMS added to the sending list.", { tone: "success" });
     } catch (err) {
       toast(

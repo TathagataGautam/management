@@ -224,6 +224,7 @@ export const DashboardLinkPanel: React.FC = () => {
       libraryMemberId: created.kind === "member" ? created.targetId : null,
       parentLinkId: created.id || null,
       dedupeKey: `dashboard-link:${created.kind}:${created.targetId}:${todayISO()}`,
+      manual: true,
       createdBy: profile?.id || null,
       values: {
         name: smsFirstName(created.label),

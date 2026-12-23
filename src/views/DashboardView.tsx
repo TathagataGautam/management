@@ -62,7 +62,7 @@ import {
   smsFirstName,
   smsMobile,
 } from "../lib/templates";
-import { queueSmsBatch } from "../lib/smsBridge";
+import { queueSmsBatch, sendQueuedSmsNowByDedupe } from "../lib/smsBridge";
 
 // Janmadin SMS template Settings ke Templates hisse se badalta hai
 // (birthday_sms). {naam} ki jagah poora naam, jaise likha hai,
@@ -555,6 +555,7 @@ export const DashboardView: React.FC<{
         created_by: profile?.id || null,
       });
       if (error && error.code !== "23505") throw error;
+      if (!error) await sendQueuedSmsNowByDedupe(dedupeKey);
       setSentBirthdayKeys((prev) => new Set(prev).add(dedupeKey));
       toast(
         error

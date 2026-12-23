@@ -8,6 +8,7 @@ import { formatDate, todayISO } from "../../lib/utils";
 import type { Batch, Student } from "../../lib/types";
 import { TimeSelect } from "../TimeSelect";
 import { renderSmsTemplate, smsFirstName, smsMobile } from "../../lib/templates";
+import { sendQueuedSmsNowByDedupe } from "../../lib/smsBridge";
 import {
   AdmitBatchSheet,
   ExamDateSheetDocSheet,
@@ -654,7 +655,11 @@ export const ResultSmsButtons: React.FC<{
     const failures: string[] = [];
     for (const row of rows) {
       const { error } = await sb.from("sms_queue").insert(row);
-      if (!error) queued++;
+      if (!error) {
+        queued++;
+        if (row.dedupe_key)
+          await sendQueuedSmsNowByDedupe(String(row.dedupe_key));
+      }
       else if (error.code === "23505") already++;
       else failures.push(error.message);
     }

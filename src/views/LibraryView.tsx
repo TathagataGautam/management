@@ -55,7 +55,7 @@ import {
   smsMobile,
   smsMonth,
 } from "../lib/templates";
-import { autoSmsEnabled, queueTemplateSms } from "../lib/smsBridge";
+import { autoSmsEnabled, queueTemplateSms, sendQueuedSmsNowByDedupe } from "../lib/smsBridge";
 import { downloadElementImage, shareElementImage } from "../lib/docImage";
 import {
   ActionRow,
@@ -1022,6 +1022,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       }
       return toast(error.message, { tone: "error" });
     }
+    await sendQueuedSmsNowByDedupe(dedupeKey);
     toast(
       hi
         ? "लिंक का संदेश बन गया है — ऐप से जाएगा या संदेश सूची से भेजिए।"
@@ -1039,6 +1040,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       studentId: d.member.student_id || null,
       month,
       dedupeKey: `library-reminder:${d.member.id}:${month}:${todayISO()}`,
+      manual: true,
       createdBy: profile?.id || null,
       values: {
         name: smsFirstName(d.member.name),
@@ -1138,6 +1140,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       studentId: member.student_id || null,
       month: todayISO().slice(0, 7),
       dedupeKey: `book-return:${issue.id}:${todayISO()}`,
+      manual: true,
       createdBy: profile?.id || null,
       values: {
         name: smsFirstName(member.name),
@@ -1481,6 +1484,7 @@ export const LibraryView: React.FC<{ initialSub?: string }> = ({ initialSub }) =
       studentId: member.student_id || null,
       month: receipt.month,
       dedupeKey: `library-receipt-sms:${receipt.id}`,
+      manual: true,
       createdBy: profile?.id || null,
       values: {
         name: smsFirstName(member.name),

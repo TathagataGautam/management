@@ -145,7 +145,7 @@ import {
   smsMobile,
   smsMonth,
 } from "../lib/templates";
-import { autoSmsEnabled, isAndroidApp, queueTemplateSms } from "../lib/smsBridge";
+import { autoSmsEnabled, isAndroidApp, queueTemplateSms, sendQueuedSmsNowByDedupe } from "../lib/smsBridge";
 import {
   FamilyEditButton,
   FeeCollectionReportPanel,
@@ -1312,6 +1312,8 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
     });
     // Duplicate dedupe_key = is mahine ka smaran pehle ja chuka hai
     if (error && !/duplicate|unique/i.test(error.message)) throw error;
+    if (!error)
+      await sendQueuedSmsNowByDedupe(`fees-reminder-${d.student.id}-${month}`);
     return !error;
   };
 
@@ -1616,6 +1618,7 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         { tone: "error" }
       );
     }
+    const receiptDedupe = `receipt-sms:${receipt.receipt_no || receipt.id}:${Date.now()}`;
     const { error } = await sb.from("sms_queue").insert({
       kind: "fees_receipt",
       student_id: receipt.student_id,
@@ -1635,9 +1638,10 @@ export const FeesView: React.FC<{ initialSub?: string }> = ({ initialSub }) => {
         }
       ),
       month: (receipt.month || "").slice(0, 7),
-      dedupe_key: `receipt-sms:${receipt.receipt_no || receipt.id}:${Date.now()}`,
+      dedupe_key: receiptDedupe,
       created_by: profile?.id || null,
     });
+    if (!error) await sendQueuedSmsNowByDedupe(receiptDedupe);
     toast(
       error
         ? error.message

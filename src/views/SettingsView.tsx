@@ -65,10 +65,8 @@ import { EskoolyImportPanel } from "../components/EskoolyImportPanel";
 import { buildXlsx, parseXlsx, rowsToSheet } from "../lib/xlsx";
 import { ACADEMY_INFO } from "../lib/utils";
 import {
-  AUTO_SMS_KEY,
   cancelPendingSms,
   isAndroidApp,
-  runPendingSms,
   sendSmsOneTap,
   sendSmsViaApp,
 } from "../lib/smsBridge";
@@ -364,13 +362,10 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
   const [importTable, setImportTable] = useState("students");
 
   // ---- SMS screen ki sthiti ----
-  const [autoSms, setAutoSms] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(AUTO_SMS_KEY) !== "off";
-    } catch {
-      return true;
-    }
-  });
+  // Auto SMS hamesha band hai (Tathagata, 23 Dec 2026: "Koi bhi
+  // sms Auto na jaye"). Tick band hi dikhega; SMS sirf button
+  // dabakar jayega.
+  const [autoSms] = useState<boolean>(false);
   const [smsLoaded, setSmsLoaded] = useState(false);
   const [smsLoading, setSmsLoading] = useState(false);
   const [smsError, setSmsError] = useState<string | null>(null);
@@ -524,22 +519,12 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     }
   }, [tab, isManager, smsLoaded, smsLoading, loadSms]);
 
-  const toggleAutoSms = (on: boolean) => {
-    setAutoSms(on);
-    try {
-      localStorage.setItem(AUTO_SMS_KEY, on ? "on" : "off");
-    } catch {
-      // storage band ho to bhi screen par sthiti dikhegi
-    }
-    if (on && inApp) void runPendingSms();
+  const toggleAutoSms = (_on: boolean) => {
+    // Auto SMS band hai — tick dabane par bhi chalu nahi hoga.
     toast(
       hi
-        ? on
-          ? "इस फ़ोन पर स्वतः SMS चालू कर दिया गया है।"
-          : "इस फ़ोन पर स्वतः SMS बंद कर दिया गया है। बाकी SMS सूची में रहेंगे।"
-        : on
-          ? "Automatic SMS is now on for this phone."
-          : "Automatic SMS is now off for this phone. Pending messages will stay in the list.",
+        ? "स्वतः SMS बंद है। SMS केवल बटन दबाकर भेजा जाएगा।"
+        : "Automatic SMS is off. SMS will be sent only when you press a send button.",
       { tone: "success" }
     );
   };
@@ -2474,8 +2459,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               title={hi ? "स्वतः SMS" : "Automatic SMS"}
               subtitle={
                 hi
-                  ? "यह व्यवस्था इसी फ़ोन/ब्राउज़र में रहती है। बंद करने पर इस फ़ोन से अपने आप SMS नहीं जाएगा — बाकी SMS नीचे सूची में रहेंगे।"
-                  : "This setting stays on this phone/browser. When it is off, this phone will not send SMS automatically — pending messages will stay in the list below."
+                  ? "कोई भी SMS अपने आप नहीं जाएगा। SMS केवल तब जाएगा जब आप स्वयं बटन दबाकर भेजेंगे — बाकी SMS नीचे सूची में रहेंगे।"
+                  : "No SMS will be sent automatically. An SMS will go only when you press a send button yourself — pending messages will stay in the list below."
               }
               action={
                 <Button
@@ -2520,11 +2505,11 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
               {inApp
                 ? hi
-                  ? "आप ऐप में हैं — बाकी SMS इस फ़ोन के SIM से अपने आप जाएँगे, जब ऊपर वाला विकल्प चालू हो।"
-                  : "You are in the app — pending SMS will go automatically from this phone's SIM while the option above is on."
+                  ? "आप ऐप में हैं — बटन दबाकर भेजा गया SMS इस फ़ोन के SIM से उसी समय जाएगा। कतार में पड़े पुराने SMS अपने आप नहीं जाएँगे; उन्हें नीचे की सूची से एक-एक करके भेजिए।"
+                  : "You are in the app — an SMS you send with a button will go from this phone's SIM at once. Older pending messages will not go automatically; send them one by one from the list below."
                 : hi
-                  ? "आप ब्राउज़र में हैं — ऐप खोलने पर बाकी SMS SIM से अपने आप जाएँगे। यहाँ नीचे की सूची से एक बार दबाकर भी SMS भेज सकते हैं; वहाँ संदेश ऐप खुलेगा और ‘भेजिए’ दबाना होगा।"
-                  : "You are in the browser — pending SMS will go automatically from the SIM when you open the app. Here you can also send from the list below with one tap; your messaging app will open and you will tap Send there."}
+                  ? "आप ब्राउज़र में हैं — कोई SMS अपने आप नहीं जाएगा। नीचे की सूची से एक बार दबाकर SMS भेज सकते हैं; वहाँ संदेश ऐप खुलेगा और ‘भेजिए’ दबाना होगा।"
+                  : "You are in the browser — no SMS will go automatically. You can send from the list below with one tap; your messaging app will open and you will tap Send there."}
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
               {hi

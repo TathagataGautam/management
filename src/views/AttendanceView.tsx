@@ -22,6 +22,7 @@ import {
   LibraryAttendancePanel,
 } from "../components/port/AttendanceExtras";
 import { renderSmsTemplate, smsDate, smsFirstName, smsMobile } from "../lib/templates";
+import { sendQueuedSmsNowByDedupe } from "../lib/smsBridge";
 import { canEditAttendanceDate, normalizeRole } from "../lib/attendanceGuard";
 import type {
   Student,
@@ -515,7 +516,10 @@ export const AttendanceView: React.FC<{ initialSub?: string }> = ({ initialSub }
         status: "pending",
         created_by: profile?.id || null,
       });
-      if (!error) queued++;
+      if (!error) {
+        queued++;
+        await sendQueuedSmsNowByDedupe(`absent-${s.id}-${date}`);
+      }
       else if (error.code === "23505") already++;
       else failures.push(`${s.name}: ${error.message}`);
     }

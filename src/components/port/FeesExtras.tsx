@@ -49,7 +49,7 @@ import {
   smsMobile,
   smsMonth,
 } from "../../lib/templates";
-import { queueTemplateSms } from "../../lib/smsBridge";
+import { queueTemplateSms, sendQueuedSmsNowByDedupe } from "../../lib/smsBridge";
 import {
   Button,
   Card,
@@ -665,6 +665,7 @@ export const GlobalInstallmentsPanel: React.FC = () => {
         { tone: error.code === "23505" ? "success" : "error" }
       );
     }
+    await sendQueuedSmsNowByDedupe(`installment:${inst.id}:${todayISO()}`);
     toast(tx("Reminder added to the SMS queue.", "स्मरण SMS कतार में डाल दिया गया है।"), {
       tone: "success",
     });

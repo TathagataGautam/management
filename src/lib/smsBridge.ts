@@ -49,13 +49,11 @@ declare global {
 /** Settings wale swatah-SMS tick ki kunji (usi phone par rehti hai). */
 export const AUTO_SMS_KEY = "tpa_auto_sms";
 
-export const autoSmsEnabled = (): boolean => {
-  try {
-    return localStorage.getItem(AUTO_SMS_KEY) !== "off";
-  } catch {
-    return true;
-  }
-};
+// Tathagata ka spasht nirdesh (23 Dec 2026): "Koi bhi sms Auto
+// na jaye." Isliye swatah SMS hamesha band hai — Settings ka
+// purana tick on ho tab bhi nahi chalega. SMS sirf tab jayega
+// jab Tathagata khud button dabakar bhejein.
+export const autoSmsEnabled = (): boolean => false;
 
 /** Kya website Android app ke andar khuli hai (SIM se SMS ja sakta hai)? */
 export const isAndroidApp = (): boolean => {
@@ -229,6 +227,44 @@ export const sendSmsOneTap = async (
 };
 
 
+/**
+ * Button dabakar bheja gaya ek SMS usi samay SIM se bhejo (sirf
+ * app ke andar). Browser me kuch nahi hoga — SMS kataar me
+ * rahega aur Settings ki suchi se ek tap par jayega. Kataar me
+ * pehle se pade doosre SMS isse kabhi nahi jayenge.
+ */
+export const sendQueuedSmsNow = async (row: {
+  id: string;
+  mobile: string;
+  message: string;
+}): Promise<void> => {
+  if (!isAndroidApp()) return;
+  await sendSmsViaApp(
+    { id: row.id, mobile: row.mobile, message: row.message, status: "pending" },
+    ["pending"]
+  );
+};
+
+/**
+ * Button dabakar kataar me dala gaya SMS uski dedupe kunji se
+ * dhoondhkar usi samay bhejo (sirf app me). Jo SMS pehle se
+ * kataar me pada tha aur bheja ja chuka hai, woh dobara nahi
+ * jayega — sirf 'pending' wali panti uthegi.
+ */
+export const sendQueuedSmsNowByDedupe = async (
+  dedupeKey: string
+): Promise<void> => {
+  if (!isAndroidApp() || !dedupeKey) return;
+  const { data } = await sb
+    .from("sms_queue")
+    .select("id,mobile,message,status,updated_at")
+    .eq("dedupe_key", dedupeKey)
+    .eq("status", "pending")
+    .maybeSingle();
+  if (data?.id)
+    await sendSmsViaApp(data as SmsQueueRow, ["pending"]);
+};
+
 export interface QueueSmsInput {
   kind: string;
   mobile?: string | null;
@@ -242,6 +278,9 @@ export interface QueueSmsInput {
   month?: string | null;
   dedupeKey?: string | null;
   createdBy?: string | null;
+  // Sirf tab true jab Tathagata ne khud button dabakar bheja ho.
+  // Bina iske SMS kataar me bhi nahi padega (auto band hai).
+  manual?: boolean;
 }
 
 /**
@@ -252,6 +291,10 @@ export interface QueueSmsInput {
 export const queueSmsMessage = async (
   input: QueueSmsInput
 ): Promise<boolean> => {
+  // Auto SMS band hai: fees/admission aadi par apne aap bane SMS
+  // kataar me bhi nahi padenge. Sirf haath se bheja gaya SMS
+  // (manual) hi aage jayega.
+  if (!input.manual) return false;
   const mobile = smsMobile(input.mobile);
   if (!mobile || !input.message.trim()) return false;
   const row: Record<string, unknown> = {
@@ -269,9 +312,17 @@ export const queueSmsMessage = async (
     status: "pending",
   };
   if (input.createdBy) row.created_by = input.createdBy;
-  const { error } = await sb.from("sms_queue").insert(row);
+  const { data, error } = await sb
+    .from("sms_queue")
+    .insert(row)
+    .select("id")
+    .single();
   if (!error) {
     notifyQueueChanged();
+    // Button dabakar bheja hai, isliye app me usi samay SIM se
+    // bhej do. Browser me kataar me rahega — Settings ki suchi
+    // se ek tap par jayega.
+    if (data?.id) await sendQueuedSmsNow({ id: data.id, mobile, message: input.message });
     return true;
   }
   // Naya kind database me na ho (migration baki) to purane kind se
@@ -280,9 +331,13 @@ export const queueSmsMessage = async (
   if (error.code !== "23505" && input.kind !== "fees_reminder") {
     const retry = await sb
       .from("sms_queue")
-      .insert({ ...row, kind: "fees_reminder" });
+      .insert({ ...row, kind: "fees_reminder" })
+      .select("id")
+      .single();
     if (!retry.error) {
       notifyQueueChanged();
+      if (retry.data?.id)
+        await sendQueuedSmsNow({ id: retry.data.id, mobile, message: input.message });
       return true;
     }
   }
@@ -320,6 +375,10 @@ export const runPendingSms = async (): Promise<{
   failed: number;
 }> => {
   const tally = { sent: 0, failed: 0 };
+  // Auto SMS band hai (23 Dec 2026): kataar me pade purane SMS
+  // bhi apne aap nahi jayenge. Ve Settings ki suchi se ek-ek
+  // karke haath se bheje ja sakte hain.
+  return tally;
   if (running || !isAndroidApp() || !autoSmsEnabled()) return tally;
   running = true;
   try {
@@ -364,6 +423,9 @@ export const runPendingSms = async (): Promise<{
  * Band karne ke liye lautaya gaya function bulao.
  */
 export const startSmsRunner = (): (() => void) => {
+  // Auto SMS band hai: app khulne par koi SMS apne aap nahi
+  // jayega, na har minute, na kataar me naya padne par.
+  return () => {};
   if (!isAndroidApp()) return () => {};
   ensureResultHandler();
   const kick = () => {
@@ -445,14 +507,30 @@ export const queueSmsBatch = async (
       status: "pending",
     };
     if (input.createdBy) row.created_by = input.createdBy;
-    const { error } = await sb.from("sms_queue").insert(row);
-    if (!error) tally.queued += 1;
+    const { data, error } = await sb
+      .from("sms_queue")
+      .insert(row)
+      .select("id")
+      .single();
+    if (!error) {
+      tally.queued += 1;
+      // Ye samooh hamesha button dabane par banta hai (anupasthiti,
+      // janmadin, smaran aadi), isliye app me usi samay bhejo.
+      if (data?.id)
+        await sendQueuedSmsNow({ id: data.id, mobile, message: input.message });
+    }
     else if (error.code === "23505") tally.already += 1;
     else if (input.kind !== "fees_reminder") {
       const retry = await sb
         .from("sms_queue")
-        .insert({ ...row, kind: "fees_reminder" });
-      if (!retry.error) tally.queued += 1;
+        .insert({ ...row, kind: "fees_reminder" })
+        .select("id")
+        .single();
+      if (!retry.error) {
+        tally.queued += 1;
+        if (retry.data?.id)
+          await sendQueuedSmsNow({ id: retry.data.id, mobile, message: input.message });
+      }
       else if (retry.error.code === "23505") tally.already += 1;
       else tally.failed += 1;
     } else tally.failed += 1;

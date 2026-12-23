@@ -352,6 +352,7 @@ export const AbsentStreakPanel: React.FC<{
       studentId: r.student.id,
       month: todayISO().slice(0, 7),
       dedupeKey: `absent-streak:${r.student.id}:${todayISO()}:${r.streak}`,
+      manual: true,
       createdBy: profile?.id || null,
       values: {
         name: smsFirstName(r.student.name),

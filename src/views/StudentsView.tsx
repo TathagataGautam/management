@@ -40,7 +40,7 @@ import {
   smsFirstName,
   smsMobile,
 } from "../lib/templates";
-import { queueTemplateSms } from "../lib/smsBridge";
+import { queueTemplateSms, sendQueuedSmsNowByDedupe } from "../lib/smsBridge";
 import {
   downloadFile,
   formatDate,
@@ -1466,6 +1466,7 @@ export const StudentsView: React.FC<{ initialSub?: string }> = ({ initialSub }) 
         }
         throw error;
       }
+      await sendQueuedSmsNowByDedupe(dedupeKey);
       toast(
         hi
           ? "अभिभावक लिंक का संदेश बन गया — ऐप से जाएगा या संदेश सूची से भेजिए। लिंक बंद करना हो तो सेटिंग्स → SMS और अभिभावक लिंक से होगा।"
