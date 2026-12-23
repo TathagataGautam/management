@@ -108,7 +108,8 @@ const crc32 = (bytes: Uint8Array): number => {
   return (crc ^ 0xffffffff) >>> 0;
 };
 
-const zipStore = (files: Array<{ name: string; data: Uint8Array }>): Blob => {
+export const buildZip = (files: Array<{ name: string; data: Uint8Array }>, mime = "application/zip"): Blob => zipStore(files, mime);
+const zipStore = (files: Array<{ name: string; data: Uint8Array }>, mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"): Blob => {
   const enc = new TextEncoder();
   const chunks: Uint8Array[] = [];
   const central: Uint8Array[] = [];
@@ -158,7 +159,7 @@ const zipStore = (files: Array<{ name: string; data: Uint8Array }>): Blob => {
   return new Blob(
     [...chunks, ...central, new Uint8Array(end.buffer)] as BlobPart[],
     {
-      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      type: mime,
     }
   );
 };
@@ -254,7 +255,7 @@ const inflateRaw = async (bytes: Uint8Array): Promise<Uint8Array> => {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 };
 
-const unzip = async (
+export const unzip = async (
   buf: ArrayBuffer
 ): Promise<Map<string, Uint8Array>> => {
   const view = new DataView(buf);
@@ -322,9 +323,9 @@ export interface ParsedXlsxSheet {
 // XLSX file -> har sheet ke record (pehli pankti khane ke naam).
 // "json:{...}" wale cell wapas object ban jate hain, khali = null.
 export const parseXlsx = async (
-  file: File
+  file: File | ArrayBuffer
 ): Promise<ParsedXlsxSheet[]> => {
-  const files = await unzip(await file.arrayBuffer());
+  const files = await unzip(file instanceof ArrayBuffer ? file : await file.arrayBuffer());
   const dec = new TextDecoder();
   const workbookBytes = files.get("xl/workbook.xml");
   if (!workbookBytes) throw new Error("not-xlsx");

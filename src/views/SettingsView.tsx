@@ -62,7 +62,8 @@ import { AdminMfa } from "../components/AdminMfa";
 import { LoginsPanel } from "../components/port/SettingsExtras";
 import { TemplatesPanel } from "../components/TemplatesPanel";
 import { EskoolyImportPanel } from "../components/EskoolyImportPanel";
-import { buildXlsx, parseXlsx, rowsToSheet } from "../lib/xlsx";
+import { buildXlsx, buildZip, parseXlsx, rowsToSheet, unzip } from "../lib/xlsx";
+import { collectPhotos, readableSheets } from "../lib/readableBackup";
 import { ACADEMY_INFO } from "../lib/utils";
 import {
   cancelPendingSms,
@@ -1030,63 +1031,100 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     }
   };
 
-  // Excel (xlsx) prati: pehli sheet saransh (tarikh + har table
-  // ke record ki ginti), phir har table ki alag sheet.
+  // Excel (xlsx) prati: aage padhne layak Hindi sheets (saransh,
+  // vidyarthi, fees, bakaya...), peeche har table ki code-naam
+  // sheet restore ke liye. Restore padhne wali sheets chhod deta hai.
+  const buildBackupXlsx = (
+    tablesObj: Record<string, Record<string, unknown>[]>,
+    photoCount: number
+  ): Blob =>
+    buildXlsx([
+      ...readableSheets(tablesObj, { today: todayISO(), photoCount }),
+      ...BACKUP_TABLES.map((tbl) =>
+        rowsToSheet(
+          tbl,
+          tbl === "app_settings"
+            ? tablesObj[tbl].filter((r) => r.key !== "logo_data_url")
+            : tablesObj[tbl]
+        )
+      ),
+    ]);
+
   const exportFullXlsxBackup = async () => {
     if (!isAdmin) return;
     setBusy(true);
     try {
-      const { tablesObj, counts, total } = await fetchAllBackupTables();
-      const now = new Date();
-      const summaryRows: Array<Array<string | number | null>> = [
-        [
-          hi
-            ? `${ACADEMY_INFO.nameHi} — पूरी प्रति (Excel)`
-            : `${ACADEMY_INFO.nameEn} — Full Backup (Excel)`,
-          null,
-        ],
-        [
-          hi ? "प्रति की तारीख़" : "Backup date",
-          `${formatDate(todayISO(), hi ? "hi" : "en")} ${now.toLocaleTimeString(hi ? "hi-IN" : "en-IN")}`,
-        ],
-        [hi ? "कुल तालिकाएँ" : "Total tables", BACKUP_TABLES.length],
-        [hi ? "कुल रिकॉर्ड" : "Total records", total],
-        [
-          hi ? "इसमें नहीं हैं" : "Not included",
-          hi
-            ? "SMS सूची और अभिभावक लिंक (मोबाइल नंबर और लिंक की जानकारी)"
-            : "SMS list and parent links (mobile numbers and link details)",
-        ],
-        [
-          hi ? "ध्यान दीजिए" : "Please note",
-          hi
-            ? "हर तालिका की अलग शीट है। json: से शुरू होने वाले खाने वैसे ही रहने दीजिए — पुनर्स्थापना में वे अपने आप सही हो जाते हैं।"
-            : "Each table has its own sheet. Leave cells starting with json: as they are — restore converts them back automatically.",
-        ],
-        [null, null],
-        [hi ? "तालिका" : "Table", hi ? "रिकॉर्ड" : "Records"],
-        ...BACKUP_TABLES.map(
-          (tbl) => [tbl, counts[tbl]] as Array<string | number | null>
-        ),
-      ];
-      const blob = buildXlsx([
-        { name: hi ? "सारांश" : "Summary", rows: summaryRows },
-        ...BACKUP_TABLES.map((tbl) =>
-          rowsToSheet(
-            tbl,
-            tbl === "app_settings"
-              ? tablesObj[tbl].filter((r) => r.key !== "logo_data_url")
-              : tablesObj[tbl]
-          )
-        ),
-      ]);
-      downloadBlob(`tathagata-backup-${todayISO()}.xlsx`, blob);
+      const { tablesObj, total } = await fetchAllBackupTables();
+      downloadBlob(
+        `tathagata-backup-${todayISO()}.xlsx`,
+        buildBackupXlsx(tablesObj, 0)
+      );
       await recordBackupTaken();
       toast(
         hi
-          ? `Excel प्रति डाउनलोड हो गई है — ${BACKUP_TABLES.length} तालिकाएँ, कुल ${total} रिकॉर्ड। पहली शीट में तारीख़ और गिनती है।`
-          : `Excel backup downloaded — ${BACKUP_TABLES.length} tables, ${total} records in total. The first sheet has the date and counts.`,
+          ? `Excel प्रति डाउनलोड हो गई है — कुल ${total} रिकॉर्ड। आगे सारांश, विद्यार्थी, फीस जमा, बकाया जैसी पढ़ने वाली शीट हैं; फ़ोटो के लिए ZIP वाली प्रति लीजिए।`
+          : `Excel backup downloaded — ${total} records in total. The first sheets are readable (summary, students, fees, dues); use the ZIP backup for photos.`,
         { tone: "success" }
+      );
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? err.message
+          : hi
+            ? "प्रति नहीं बन सकी। कृपया फिर प्रयास कीजिए।"
+            : "The backup could not be made. Please try again.",
+        { tone: "error" }
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Photo ke saath poori prati (ZIP): andar Excel prati +
+  // photo/ folder me naam ke saath photo + photo-suchi.
+  // Restore me yahi ZIP chunne par photo bhi wapas lag jati hai.
+  const exportFullZipBackup = async () => {
+    if (!isAdmin) return;
+    setBusy(true);
+    try {
+      const { tablesObj, total } = await fetchAllBackupTables();
+      const photos = collectPhotos(tablesObj);
+      const files: Array<{ name: string; data: Uint8Array }> = [];
+      const got: typeof photos = [];
+      const missed: string[] = [];
+      for (const ph of photos) {
+        const { data, error } = await sb.storage.from("photos").download(ph.path);
+        if (error || !data) { missed.push(ph.name); continue; }
+        files.push({ name: ph.fileName, data: new Uint8Array(await data.arrayBuffer()) });
+        got.push(ph);
+      }
+      const xlsx = buildBackupXlsx(tablesObj, got.length);
+      const enc = new TextEncoder();
+      const suchi = [
+        "फ़ोटो सूची — तथागत PSC Academy",
+        `तारीख़: ${todayISO()}`,
+        "",
+        ...got.map((ph) => `${ph.fileName}  <-  ${ph.kindHi}: ${ph.name}${ph.batch ? ` (${ph.batch})` : ""}`),
+        ...(missed.length ? ["", "ये फ़ोटो नहीं मिल सकीं:", ...missed] : []),
+        "",
+        "पुनर्स्थापना के लिए व्यवस्था में यही ZIP फ़ाइल चुनिए — Excel के साथ फ़ोटो भी वापस लग जाएँगी।",
+      ].join("\n");
+      downloadBlob(
+        `tathagata-backup-photo-${todayISO()}.zip`,
+        buildZip([
+          { name: `tathagata-backup-${todayISO()}.xlsx`, data: new Uint8Array(await xlsx.arrayBuffer()) },
+          { name: "photo-suchi.txt", data: enc.encode(suchi) },
+          // Restore ke liye asal storage rasta (naam wali photo se jod)
+          { name: "photo-rasta.json", data: enc.encode(JSON.stringify(got.map((ph) => ({ file: ph.fileName, path: ph.path, kind: ph.kind, id: ph.id, name: ph.name })), null, 2)) },
+          ...files,
+        ])
+      );
+      await recordBackupTaken();
+      toast(
+        hi
+          ? `फ़ोटो वाली ZIP प्रति डाउनलोड हो गई है — कुल ${total} रिकॉर्ड और ${got.length} फ़ोटो (photo folder में नाम के साथ)${missed.length ? `; ${missed.length} फ़ोटो नहीं मिल सकीं` : ""}।`
+          : `ZIP backup with photos downloaded — ${total} records and ${got.length} photos (in the photo folder, named)${missed.length ? `; ${missed.length} photos could not be fetched` : ""}.`,
+        { tone: missed.length ? "error" : "success" }
       );
     } catch (err) {
       toast(
@@ -1133,6 +1171,44 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
     setRestoreStep(0);
     setRestoreFailures([]);
     try {
+      if (file.name.toLowerCase().endsWith(".zip")) {
+        const entries = await unzip(await file.arrayBuffer());
+        const xlsxName = [...entries.keys()].find((k) => k.toLowerCase().endsWith(".xlsx"));
+        if (!xlsxName)
+          throw new Error(hi ? "इस ZIP में Excel प्रति नहीं मिली।" : "No Excel backup found in this ZIP.");
+        const sheets = await parseXlsx(entries.get(xlsxName)!.buffer as ArrayBuffer);
+        const tables: Record<string, Record<string, unknown>[]> = {};
+        const counts: Array<{ table: string; count: number }> = [];
+        const skipped: string[] = [];
+        for (const sheet of sheets) {
+          if (BACKUP_TABLES.includes(sheet.name)) {
+            tables[sheet.name] = sheet.rows;
+            counts.push({ table: sheet.name, count: sheet.rows.length });
+          } else skipped.push(sheet.name);
+        }
+        if (counts.length === 0)
+          throw new Error(hi ? "इस ZIP की Excel फ़ाइल में पुनर्स्थापित करने योग्य कोई तालिका नहीं है।" : "The Excel file in this ZIP has no table that can be restored.");
+        counts.sort((a, b) => BACKUP_TABLES.indexOf(a.table) - BACKUP_TABLES.indexOf(b.table));
+        // Photo: photo-rasta.json se asal raste par wapas
+        const photos: Array<{ file: string; path: string; name: string; data: Uint8Array }> = [];
+        const mapBytes = entries.get("photo-rasta.json");
+        if (mapBytes) {
+          try {
+            const list = JSON.parse(new TextDecoder().decode(mapBytes)) as Array<{ file: string; path: string; name: string }>;
+            for (const item of list) {
+              const data = entries.get(item.file);
+              if (data && item.path) photos.push({ ...item, data });
+            }
+          } catch { /* photo suchi kharab ho to table restore chale */ }
+        }
+        setImportPreview({
+          table: "__full_xlsx__",
+          rows: [{ raw: tables, photos }],
+          counts,
+          skipped: [...skipped, ...(photos.length ? [`फ़ोटो: ${photos.length}`] : [])],
+        });
+        return;
+      }
       if (file.name.toLowerCase().endsWith(".xlsx")) {
         const sheets = await parseXlsx(file);
         const tables: Record<string, Record<string, unknown>[]> = {};
@@ -1301,6 +1377,15 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
           );
       }
 
+      // ZIP prati se aayi photo asal raste par wapas chadhaiye
+      const zipPhotos = (importPreview.rows[0] as { photos?: Array<{ path: string; name: string; data: Uint8Array }> }).photos || [];
+      let photoOk = 0;
+      for (const ph of zipPhotos) {
+        const { error } = await sb.storage.from("photos").upload(ph.path, new Blob([ph.data as BlobPart], { type: "image/jpeg" }), { contentType: "image/jpeg", upsert: true });
+        if (error) failures.push(`फ़ोटो ${ph.name}: ${error.message}`);
+        else photoOk++;
+      }
+      if (photoOk > 0) restored += 0; // photo ginti toast me alag
       setRestoreFailures(failures);
       if (failures.length === 0) {
         toast(
@@ -2191,7 +2276,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               title={hi ? "पूरी प्रति डाउनलोड कीजिए" : "Download Full Backup"}
               subtitle={
                 hi
-                  ? `सभी ${BACKUP_TABLES.length} तालिकाओं की एक फ़ाइल — JSON या Excel। Excel में पहली शीट पर तारीख़ और गिनती, फिर हर तालिका की अलग शीट। SMS सूची और अभिभावक लिंक इसमें नहीं आते। यह सुविधा केवल एडमिन के लिए है।`
+                  ? `Excel प्रति में आगे सारांश, विद्यार्थी, फीस जमा, बकाया, उपस्थिति, हिसाब जैसी पढ़ने वाली शीट हैं। फ़ोटो ZIP वाली प्रति में photo folder के अंदर नाम के साथ मिलेगी। SMS सूची और अभिभावक लिंक इसमें नहीं आते। यह सुविधा केवल एडमिन के लिए है।`
                   : `One file with all ${BACKUP_TABLES.length} tables — JSON or Excel. In Excel the first sheet has the date and counts, then each table has its own sheet. The SMS list and parent links are not included. This is for the Admin only.`
               }
             />
@@ -2258,6 +2343,20 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                       ? "पूरी Excel प्रति डाउनलोड कीजिए"
                       : "Download Full Excel Backup"}
                 </Button>
+                <Button
+                  disabled={busy}
+                  onClick={exportFullZipBackup}
+                  className="w-full sm:w-auto"
+                >
+                  <Download size={15} />{" "}
+                  {busy
+                    ? hi
+                      ? "प्रति बन रही है…"
+                      : "Preparing backup…"
+                    : hi
+                      ? "फ़ोटो के साथ पूरी प्रति (ZIP) डाउनलोड कीजिए"
+                      : "Download Full Backup with Photos (ZIP)"}
+                </Button>
               </div>
               <div className="pt-3 border-t border-slate-100 dark:border-[#1A2940]">
                 <div className="text-xs font-medium text-slate-500 mb-2.5">
@@ -2292,7 +2391,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               title={hi ? "प्रति से पुनर्स्थापना कीजिए" : "Restore from Backup"}
               subtitle={
                 hi
-                  ? "JSON, Excel (xlsx) प्रति या CSV फ़ाइल चुनिए। पहले विवरण दिखेगा, फिर दो बार पुष्टि करने पर ही रिकॉर्ड रखे जाएँगे।"
+                  ? "फ़ोटो वाली ZIP प्रति, Excel (xlsx), JSON या CSV फ़ाइल चुनिए। ZIP चुनने पर फ़ोटो भी वापस लग जाएँगी। पहले विवरण दिखेगा, फिर दो बार पुष्टि करने पर ही रिकॉर्ड रखे जाएँगे।"
                   : "Choose a JSON or Excel (xlsx) backup, or a CSV file. You will see the details first, and records are put back only after you confirm twice."
               }
             />
@@ -2332,7 +2431,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 </span>
                 <input
                   type="file"
-                  accept=".json,.xlsx,.csv"
+                  accept=".zip,.json,.xlsx,.csv"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
