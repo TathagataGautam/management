@@ -7,8 +7,11 @@ import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ContentValues;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -240,6 +243,48 @@ public class MainActivity extends Activity {
                     i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     startActivity(Intent.createChooser(i, "साझा कीजिए"));
                 });
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        // Download: chhavi seedha phone ke Downloads me sahajo
+        // (share sheet nahi). Android 10+ par MediaStore se bina
+        // permission ke ho jata hai; purane par app ke bahari
+        // Downloads folder me.
+        @JavascriptInterface
+        public boolean saveFile(final String base64, final String filename,
+                                final String mime) {
+            try {
+                String name = new File(filename).getName();
+                byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                String type = mime != null && !mime.isEmpty() ? mime : "image/jpeg";
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                    values.put(MediaStore.Downloads.MIME_TYPE, type);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH,
+                            Environment.DIRECTORY_DOWNLOADS);
+                    Uri uri = getContentResolver().insert(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) return false;
+                    java.io.OutputStream out =
+                            getContentResolver().openOutputStream(uri);
+                    if (out == null) return false;
+                    out.write(bytes);
+                    out.close();
+                } else {
+                    File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (dir == null) return false;
+                    if (!dir.exists()) dir.mkdirs();
+                    FileOutputStream out = new FileOutputStream(new File(dir, name));
+                    out.write(bytes);
+                    out.close();
+                }
+                runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                        "छवि Downloads में सहेज दी गई है।",
+                        Toast.LENGTH_SHORT).show());
                 return true;
             } catch (Exception e) {
                 return false;

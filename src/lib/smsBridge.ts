@@ -36,6 +36,7 @@ export interface AndroidSmsBridge {
   sendSms: (queueId: string, mobile: string, message: string) => void;
   shareText?: (text: string) => void;
   shareFile?: (base64: string, filename: string, mime: string) => boolean;
+  saveFile?: (base64: string, filename: string, mime: string) => boolean;
 }
 
 declare global {

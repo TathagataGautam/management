@@ -11,6 +11,13 @@
 // Ilaaj: har tasveer ko pehle data-URL me badlo (na bane to hata
 // do), CSS se bahari url()/@font-face hatao, aur phir bhi fail
 // ho to bina tasveer ke ek baar aur koshish karo.
+//
+// Doosri wajah (23 Dec 2026 jaanch): SVG <img> me XML ki tarah
+// padha jata hai. Page ki CSS me kachche & aur < hote hain
+// (jaise .[\&\>\*] selector aur @media (width<=767px)) —
+// <style> me seedha daalne se poora SVG kharab ho jata tha aur
+// img load hi nahi hota tha, dono koshish fail. Ilaaj: CSS ko
+// CDATA me lapeto.
 
 const TRANSPARENT_PIXEL =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
@@ -99,17 +106,19 @@ const prepareClone = async (
 
 const renderJpeg = async (
   el: HTMLElement,
-  stripImages: boolean
+  stripImages: boolean,
+  stripCss = false
 ): Promise<Blob> => {
   const width = Math.max(320, Math.ceil(el.scrollWidth || el.clientWidth || 794));
   const height = Math.max(200, Math.ceil(el.scrollHeight || el.clientHeight || 600));
   const clone = await prepareClone(el, width, stripImages);
-  const css = collectCss();
+  const css = stripCss ? "" : collectCss();
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
     `<foreignObject x="0" y="0" width="${width}" height="${height}">` +
     `<div xmlns="http://www.w3.org/1999/xhtml" style="background:#ffffff;width:${width}px">` +
-    `<style>${css.replace(/]]>/g, "")}</style>` +
+    // CSS CDATA me: uske & aur < SVG ke XML ko na todein
+    `<style><![CDATA[${css.replace(/]]>/g, "")}]]></style>` +
     new XMLSerializer().serializeToString(clone) +
     `</div></foreignObject></svg>`;
   const url = URL.createObjectURL(
@@ -166,7 +175,13 @@ export async function elementToJpegBlob(el: HTMLElement): Promise<Blob> {
   } catch {
     // Tasveer ki wajah se ruka ho to bina tasveer ke phir koshish —
     // raseed ka hisaab har haal me jana chahiye.
-    return renderJpeg(el, true);
+    try {
+      return await renderJpeg(el, true);
+    } catch {
+      // Aakhri koshish: bina page-CSS ke (sirf inline style) —
+      // sajawat kam ho sakti hai, par chhavi banegi zaroor.
+      return renderJpeg(el, true, true);
+    }
   }
 }
 
@@ -211,9 +226,14 @@ export async function downloadElementImage(
   filename: string
 ): Promise<void> {
   const blob = await elementToJpegBlob(el);
-  // Android app (WebView) me a[download] aksar chup-chaap rukta hai;
-  // wahan shareFile bridge hi pakka rasta hai.
+  // Android app (WebView) me a[download] aksar chup-chaap rukta hai.
+  // Naye app me saveFile seedha Downloads me sahajta hai; purane
+  // app me shareFile (share sheet) hi pakka rasta hai.
   try {
+    if (window.AndroidSms?.saveFile) {
+      const b64 = await blobToBase64(blob);
+      if (window.AndroidSms.saveFile(b64, filename, "image/jpeg")) return;
+    }
     if (window.AndroidSms?.shareFile) {
       const b64 = await blobToBase64(blob);
       if (window.AndroidSms.shareFile(b64, filename, "image/jpeg")) return;
