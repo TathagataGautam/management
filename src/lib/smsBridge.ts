@@ -275,17 +275,12 @@ export const queueSmsMessage = async (
     return true;
   }
   // Naya kind database me na ho (migration baki) to purane kind se
-  // bhej do, taaki SMS ruke nahi.
-  if (
-    input.kind === "parent_link" ||
-    input.kind === "library_link" ||
-    input.kind === "absent_streak"
-  ) {
-    const fallbackKind =
-      input.kind === "absent_streak" ? "absent_alert" : "fees_reminder";
+  // bhej do, taaki SMS chup-chaap ruke nahi. Dedupe takraav
+  // (23505) par dobara nahi — woh SMS pehle se kataar me hai.
+  if (error.code !== "23505" && input.kind !== "fees_reminder") {
     const retry = await sb
       .from("sms_queue")
-      .insert({ ...row, kind: fallbackKind });
+      .insert({ ...row, kind: "fees_reminder" });
     if (!retry.error) {
       notifyQueueChanged();
       return true;
@@ -329,6 +324,7 @@ export const runPendingSms = async (): Promise<{
   running = true;
   try {
     const staleBefore = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const attempted = new Set<string>();
     for (let i = 0; i < 100; i++) {
       const { data, error } = await sb
         .from("sms_queue")
@@ -340,12 +336,17 @@ export const runPendingSms = async (): Promise<{
         .limit(1);
       if (error || !data || data.length === 0) break;
       const row = data[0] as SmsQueueRow;
+      if (attempted.has(row.id)) break;
+      attempted.add(row.id);
       const from =
         row.status === "sending" ? ["sending"] : ["pending"];
       const outcome = await sendSmsViaApp(row, from);
       if (outcome === "sent") tally.sent += 1;
       else if (outcome === "failed") tally.failed += 1;
-      else break; // timeout / daava kahin aur — is chakkar me ruk jao
+      // timeout / daava kahin aur: woh row 'sending' me rahegi,
+      // baaki pending SMS is chakkar me bhi jayen — ek atka SMS
+      // poori kataar na roke.
+      else if (outcome === "no-app") break;
       await new Promise((r) => window.setTimeout(r, 300));
     }
   } catch {
@@ -375,10 +376,14 @@ export const startSmsRunner = (): (() => void) => {
   };
   document.addEventListener("visibilitychange", onVisible);
   window.addEventListener("online", kick);
+  // Naya SMS kataar me padte hi turant bhejo — minute bhar ka
+  // intezaar nahi (fees/admission SMS usi samay jaye).
+  window.addEventListener("tpa:sms-queue-changed", kick);
   return () => {
     window.clearInterval(timer);
     document.removeEventListener("visibilitychange", onVisible);
     window.removeEventListener("online", kick);
+    window.removeEventListener("tpa:sms-queue-changed", kick);
   };
 };
 
@@ -443,7 +448,14 @@ export const queueSmsBatch = async (
     const { error } = await sb.from("sms_queue").insert(row);
     if (!error) tally.queued += 1;
     else if (error.code === "23505") tally.already += 1;
-    else tally.failed += 1;
+    else if (input.kind !== "fees_reminder") {
+      const retry = await sb
+        .from("sms_queue")
+        .insert({ ...row, kind: "fees_reminder" });
+      if (!retry.error) tally.queued += 1;
+      else if (retry.error.code === "23505") tally.already += 1;
+      else tally.failed += 1;
+    } else tally.failed += 1;
   }
   if (tally.queued > 0) notifyQueueChanged();
   return tally;

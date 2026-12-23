@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
     private long splashStart;
     private ValueCallback<Uri[]> fileCallback;
     private String pendingId, pendingMobile, pendingMessage;
+    private int smsRequestCode = 1000;
     private BroadcastReceiver smsReceiver;
 
     @Override
@@ -307,11 +308,13 @@ public class MainActivity extends Activity {
             ArrayList<PendingIntent> sentIntents = new ArrayList<>();
             for (int i = 0; i < parts.size(); i++) {
                 Intent intent = new Intent(SMS_SENT).putExtra("queue_id", queueId);
-                int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                int flags = PendingIntent.FLAG_CANCEL_CURRENT
                         | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
-                // Sirf aakhri hisse par jawab chahiye; baaki par khali intent
+                // Har SMS ka alag request code — ek SMS ka jawab
+                // doosre ke queue_id se na takraye. Sirf aakhri
+                // hisse par jawab chahiye; baaki par khali intent
                 sentIntents.add(i == parts.size() - 1
-                        ? PendingIntent.getBroadcast(this, queueId.hashCode(), intent, flags)
+                        ? PendingIntent.getBroadcast(this, ++smsRequestCode, intent, flags)
                         : null);
             }
             if (parts.size() == 1) {
