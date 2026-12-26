@@ -73,6 +73,23 @@ const cellXml = (value: XlsxCell, ref: string): string => {
 };
 
 const sheetXml = (rows: XlsxCell[][]): string => {
+  // Column ki chaudai sabse lambe cell ke hisab se, taaki Excel
+  // kholte hi naam/rashi kate bina padhi ja sake.
+  const widths: number[] = [];
+  for (const row of rows)
+    row.forEach((v, c) => {
+      if (v === null || v === undefined) return;
+      const len = String(v).length;
+      if (len > (widths[c] || 0)) widths[c] = len;
+    });
+  const cols = widths.length
+    ? `<cols>${widths
+        .map(
+          (w, c) =>
+            `<col min="${c + 1}" max="${c + 1}" width="${Math.min(44, Math.max(10, w + 2))}" customWidth="1"/>`
+        )
+        .join("")}</cols>`
+    : "";
   const body = rows
     .map((row, r) => {
       const cells = row
@@ -87,7 +104,7 @@ const sheetXml = (rows: XlsxCell[][]): string => {
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
     `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` +
-    `<sheetData>${body}</sheetData></worksheet>`
+    `${cols}<sheetData>${body}</sheetData></worksheet>`
   );
 };
 

@@ -259,7 +259,7 @@ const GUIDE_SECTIONS: Array<[[string, string], [string, string]]> = [
   [["6. लाइब्रेरी", "6. Library"], ["सदस्य, सीट, फीस और किताबें यहीं हैं। सदस्य को ‘Link भेजिए’ से उसका अपना dashboard जाएगा।", "Members, seats, fees and books are here. Send Link gives a member their own dashboard."]],
   [["7. हिसाब और वेतन", "7. Accounts and Salary"], ["आय, ख़र्च और बचत महीने-वार दिखते हैं। कुल संग्रह और वेतन केवल Admin को दिखता है।", "Income, expenses and savings show month-wise. Total collection and salary are visible only to Admin."]],
   [["8. हटाना और वापस लाना", "8. Delete and Restore"], ["निष्क्रिय या हटाने से पहले पूरा नाम लिखना होगा। ग़लती हो जाए तो Settings की गतिविधि विवरण से पूर्ववत कीजिए।", "Type the full name before making inactive or deleting. If something goes wrong, undo it from Activity Log in Settings."]],
-  [["9. प्रति (Backup)", "9. Backup"], ["रोज़ रात 8 बजे Admin पूरी प्रति उतारकर Drive पर रखिए।", "Every night at 8, Admin should download the full backup and keep it on Drive."]],
+  [["9. प्रति (Backup)", "9. Backup"], ["रोज़ रात 8 बजे Admin फ़ोटो के साथ ZIP प्रति उतारकर Drive पर रखिए। उसके अंदर Excel में आगे सारांश, विद्यार्थी, फीस, बकाया जैसी पढ़ने वाली शीट हैं और photo folder में नाम के साथ फ़ोटो। पुनर्स्थापना में वही ZIP चुनने से रिकॉर्ड के साथ फ़ोटो भी वापस लग जाती हैं।", "Every night at 8, Admin should download the ZIP backup with photos and keep it on Drive. Inside it, the Excel starts with readable sheets (summary, students, fees, dues) and the photo folder holds named photos. Restoring from that ZIP puts the photos back too."]],
   [["10. SMS Template", "10. SMS Template"], ["Settings के ‘SMS Template’ में Admin हर SMS, WhatsApp संदेश, प्रवेश/नियुक्ति पत्र, रसीद की पंक्ति और शर्तें बदल सकता है। {name} जैसी जगह पर असली नाम और रकम अपने आप आएगी।", "In Settings → SMS Template, Admin can change every SMS, WhatsApp message, admission/joining letter, receipt note and terms. Places like {name} fill themselves with the real name and amount."]],
   [["11. विद्यार्थी-अभिभावक लॉगिन (पोर्टल)", "11. Student-Parent Login (Portal)"], ["नया खाता बनाते समय नाम लिखकर भूमिका चुनिए — शिक्षक, स्टाफ या विद्यार्थी-अभिभावक। विद्यार्थी-अभिभावक उसी ईमेल से खाता बनाएँ जो विद्यार्थी के रिकॉर्ड में पोर्टल ईमेल के रूप में दर्ज है; भाई-बहन एक ही ईमेल पर हों तो सब एक ही खाते में दिखेंगे। लॉगिन करते ही पोर्टल खुलेगा — फीस, उपस्थिति, टेस्ट के अंक, तिथि-पत्रक और सूचना वहीं दिखेंगी। ईमेल जुड़ा न हो तो अकादमी से जुड़वाइए।", "While creating a new account, write the name and choose the role — Teacher, Staff or Student-Parent. A student-parent must use the same email that is recorded as the portal email in the student record; siblings on one email all appear in the same account. On login the portal opens directly — fees, attendance, test marks, date sheet and notices are shown there. If the email is not linked, please get it linked at the academy."]],
   [["12. दस्तावेज़: भाषा और छवि", "12. Documents: Language and Image"], ["रसीद, पहचान-पत्र, प्रमाण-पत्र और परीक्षा प्रवेश-पत्र हिंदी या English — दोनों में बन सकते हैं; दस्तावेज़ खोलकर ऊपर से भाषा चुनिए। प्रवेश पत्र हमेशा हिंदी में रहेगा। ‘छवि साझा कीजिए’ से दस्तावेज़ की तस्वीर WhatsApp आदि पर जाएगी और ‘छवि उतारिए’ से फ़ोन में सहेज जाएगी। छापना हो तो ‘छापिए’ दबाइए।", "Receipt, identity card, certificate and exam admit card can be made in Hindi or English; open the document and choose the language at the top. The admission letter always stays in Hindi. Share Image sends a picture of the document to WhatsApp etc., and Download Image saves it on the phone. Use Print for a paper copy."]],
@@ -1036,10 +1036,11 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
   // sheet restore ke liye. Restore padhne wali sheets chhod deta hai.
   const buildBackupXlsx = (
     tablesObj: Record<string, Record<string, unknown>[]>,
-    photoCount: number
+    photoCount: number,
+    photosInZip = false
   ): Blob =>
     buildXlsx([
-      ...readableSheets(tablesObj, { today: todayISO(), photoCount }),
+      ...readableSheets(tablesObj, { today: todayISO(), photoCount, photosInZip }),
       ...BACKUP_TABLES.map((tbl) =>
         rowsToSheet(
           tbl,
@@ -1057,7 +1058,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
       const { tablesObj, total } = await fetchAllBackupTables();
       downloadBlob(
         `tathagata-backup-${todayISO()}.xlsx`,
-        buildBackupXlsx(tablesObj, 0)
+        buildBackupXlsx(tablesObj, collectPhotos(tablesObj).length)
       );
       await recordBackupTaken();
       toast(
@@ -1098,7 +1099,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         files.push({ name: ph.fileName, data: new Uint8Array(await data.arrayBuffer()) });
         got.push(ph);
       }
-      const xlsx = buildBackupXlsx(tablesObj, got.length);
+      const xlsx = buildBackupXlsx(tablesObj, got.length, true);
       const enc = new TextEncoder();
       const suchi = [
         "फ़ोटो सूची — तथागत PSC Academy",
@@ -1385,13 +1386,12 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
         if (error) failures.push(`फ़ोटो ${ph.name}: ${error.message}`);
         else photoOk++;
       }
-      if (photoOk > 0) restored += 0; // photo ginti toast me alag
       setRestoreFailures(failures);
       if (failures.length === 0) {
         toast(
           hi
-            ? `पुनर्स्थापना पूरी हो गई है — कुल ${restored} रिकॉर्ड रख दिए गए हैं।`
-            : `Restore complete — ${restored} records were put back.`,
+            ? `पुनर्स्थापना पूरी हो गई है — कुल ${restored} रिकॉर्ड${photoOk ? ` और ${photoOk} फ़ोटो` : ""} रख दिए गए हैं।`
+            : `Restore complete — ${restored} records${photoOk ? ` and ${photoOk} photos` : ""} were put back.`,
           { tone: "success" }
         );
         setImportPreview(null);
@@ -2277,7 +2277,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               subtitle={
                 hi
                   ? `Excel प्रति में आगे सारांश, विद्यार्थी, फीस जमा, बकाया, उपस्थिति, हिसाब जैसी पढ़ने वाली शीट हैं। फ़ोटो ZIP वाली प्रति में photo folder के अंदर नाम के साथ मिलेगी। SMS सूची और अभिभावक लिंक इसमें नहीं आते। यह सुविधा केवल एडमिन के लिए है।`
-                  : `One file with all ${BACKUP_TABLES.length} tables — JSON or Excel. In Excel the first sheet has the date and counts, then each table has its own sheet. The SMS list and parent links are not included. This is for the Admin only.`
+                  : `The Excel backup starts with readable sheets (summary, students, fees, dues, attendance, accounts), then one sheet per table for restore. Photos come named inside the photo folder of the ZIP backup. The SMS list and parent links are not included. Admin only.`
               }
             />
             <div className="space-y-4">
@@ -2392,7 +2392,7 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               subtitle={
                 hi
                   ? "फ़ोटो वाली ZIP प्रति, Excel (xlsx), JSON या CSV फ़ाइल चुनिए। ZIP चुनने पर फ़ोटो भी वापस लग जाएँगी। पहले विवरण दिखेगा, फिर दो बार पुष्टि करने पर ही रिकॉर्ड रखे जाएँगे।"
-                  : "Choose a JSON or Excel (xlsx) backup, or a CSV file. You will see the details first, and records are put back only after you confirm twice."
+                  : "Choose the ZIP backup with photos, an Excel (xlsx) or JSON backup, or a CSV file. Choosing the ZIP also puts the photos back. You will see the details first, and records are put back only after you confirm twice."
               }
             />
             <div className="space-y-3.5">
@@ -2421,8 +2421,8 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 />
                 <span className="text-sm font-medium text-slate-800 dark:text-slate-100">
                   {hi
-                    ? ".json, .xlsx या .csv प्रति फ़ाइल चुनिए"
-                    : "Choose a .json, .xlsx or .csv backup file"}
+                    ? ".zip, .json, .xlsx या .csv प्रति फ़ाइल चुनिए"
+                    : "Choose a .zip, .json, .xlsx or .csv backup file"}
                 </span>
                 <span className="text-xs text-slate-500 mt-0.5">
                   {hi

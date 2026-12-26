@@ -73,7 +73,7 @@ export const collectPhotos = (tables: Tables): PhotoEntry[] => {
 
 export const readableSheets = (
   tables: Tables,
-  opts: { today: string; photoCount: number }
+  opts: { today: string; photoCount: number; photosInZip?: boolean }
 ): XlsxSheet[] => {
   const batches = (tables.batches || []).filter(alive);
   const batchName = new Map(batches.map((b) => [s(b.id), s(b.name)]));
@@ -122,7 +122,11 @@ export const readableSheets = (
     ["अन्य आय (कुल)", income.reduce((sum, r) => sum + n(r.amount), 0)],
     ["व्यय (कुल, वेतन छोड़कर)", expenses.reduce((sum, r) => sum + n(r.amount), 0)],
     ["वेतन दिया (कुल)", salary.reduce((sum, r) => sum + n(r.amount), 0)],
-    ["फ़ोटो", opts.photoCount > 0 ? `${opts.photoCount} फ़ोटो ZIP के photo folder में नाम के साथ हैं` : "कोई फ़ोटो नहीं है"],
+    ["फ़ोटो", opts.photoCount === 0
+      ? "कोई फ़ोटो नहीं है"
+      : opts.photosInZip
+        ? `${opts.photoCount} फ़ोटो ZIP के photo folder में नाम के साथ हैं`
+        : `${opts.photoCount} फ़ोटो हैं — वे इस Excel में नहीं, ZIP वाली प्रति में नाम के साथ आती हैं`],
     [null, null],
     ["आगे की sheets पढ़ने के लिए हैं। सबसे पीछे code-नाम वाली sheets पुनर्स्थापना (restore) के लिए हैं — उन्हें मत बदलिए।", null],
   ];
