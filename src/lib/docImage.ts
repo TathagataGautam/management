@@ -220,6 +220,34 @@ export async function shareElementImage(
   return false;
 }
 
+
+/** Bani hui chhavi screen par dikhao — download ruk jaye to yahi pakka rasta hai. */
+const showImagePreview = (url: string, filename: string): void => {
+  document.getElementById("doc-image-preview")?.remove();
+  const box = document.createElement("div");
+  box.id = "doc-image-preview";
+  box.style.cssText =
+    "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.85);overflow:auto;padding:16px;text-align:center";
+  const bar = document.createElement("div");
+  bar.style.cssText = "display:flex;gap:10px;justify-content:center;margin-bottom:12px;flex-wrap:wrap";
+  const save = document.createElement("a");
+  save.href = url; save.download = filename; save.textContent = "छवि सहेजिए";
+  save.style.cssText = "background:#15803d;color:#fff;padding:12px 20px;border-radius:10px;font-weight:700;text-decoration:none";
+  const close = document.createElement("button");
+  close.textContent = "बंद कीजिए";
+  close.style.cssText = "background:#fff;color:#111;padding:12px 20px;border-radius:10px;font-weight:700;border:0";
+  close.onclick = () => box.remove();
+  const hint = document.createElement("p");
+  hint.textContent = "छवि पर देर तक दबाकर भी सहेज सकते हैं।";
+  hint.style.cssText = "color:#fff;margin:0 0 12px";
+  const img = document.createElement("img");
+  img.src = url; img.alt = filename;
+  img.style.cssText = "max-width:100%;height:auto;background:#fff;border-radius:8px";
+  bar.append(save, close);
+  box.append(bar, hint, img);
+  document.body.appendChild(box);
+};
+
 /** Chhavi seedha download kijiye (app me bridge se sajha bhi chalega). */
 export async function downloadElementImage(
   el: HTMLElement,
@@ -242,6 +270,9 @@ export async function downloadElementImage(
     // bridge fail ho to neeche wala rasta
   }
   const url = URL.createObjectURL(blob);
+  // Browser me download chup-chaap ruk sakta hai — chhavi screen
+  // par bhi khol do taaki lamba dabakar / button se sahaj sakein.
+  showImagePreview(url, filename);
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
@@ -251,5 +282,5 @@ export async function downloadElementImage(
   a.remove();
   // Kuch Android browser download shuru hone me samay lete hain;
   // URL jaldi band karne se file adhoori reh jati hai.
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  setTimeout(() => URL.revokeObjectURL(url), 600000);
 }
