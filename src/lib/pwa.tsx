@@ -59,24 +59,52 @@ export const PWAInstallButton: React.FC<{
   const [showIOS, setShowIOS] = useState(false);
   const { t, lang } = useI18n();
   const hi = lang === "hi";
+  // Website se "app install" karne par PWA banta hai, jisme SIM
+  // se SMS bhejne ka bridge hi nahi hota — isliye Android par
+  // asal APK utrega, jisse SMS Admin ke SIM se jata hai.
+  const isAndroid =
+    typeof navigator !== "undefined" &&
+    /android/i.test(navigator.userAgent) &&
+    !(window as unknown as { AndroidSms?: { sendSms?: unknown } }).AndroidSms?.sendSms;
 
-  if (isInstalled) return null;
-  if (!isInstallable && !isIOS) return null;
+  if (isInstalled && !isAndroid) return null;
+  if (!isAndroid && !isInstallable && !isIOS) return null;
 
   return (
     <>
       <button
         type="button"
-        onClick={() => (isInstallable ? install() : setShowIOS(true))}
+        onClick={() =>
+          isAndroid
+            ? (window.location.href =
+                "/Tathagata-PSC-Academy-Manage.apk")
+            : isInstallable
+              ? install()
+              : setShowIOS(true)
+        }
         className={`flex items-center justify-center gap-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
           compact
             ? "p-2 text-slate-300 hover:bg-navy-800 hover:text-white"
             : "w-full px-3 py-2.5 bg-gold-500/15 text-gold-300 hover:bg-gold-500/25 border border-gold-500/30"
         } ${className}`}
-        title={t("installApp")}
+        title={
+          isAndroid
+            ? hi
+              ? "SMS वाला ऐप डाउनलोड कीजिए"
+              : "Download the SMS app"
+            : t("installApp")
+        }
       >
         <Download size={15} className="shrink-0" />
-        {!compact && <span>{t("installApp")}</span>}
+        {!compact && (
+          <span>
+            {isAndroid
+              ? hi
+                ? "SMS वाला ऐप डाउनलोड कीजिए"
+                : "Download the SMS app"
+              : t("installApp")}
+          </span>
+        )}
       </button>
 
       {showIOS && (

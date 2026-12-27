@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
         // WebView me wo link dabane par kuchh hota hi nahi tha
         st.setSupportMultipleWindows(true);
         st.setJavaScriptCanOpenWindowsAutomatically(true);
-        st.setUserAgentString(st.getUserAgentString() + " TathagataManageApp/1.0");
+        st.setUserAgentString(st.getUserAgentString() + " TathagataManageApp/1.6");
 
         web.addJavascriptInterface(new SmsBridge(), "AndroidSms");
         web.setWebViewClient(new WebViewClient() {
@@ -209,6 +209,23 @@ public class MainActivity extends Activity {
         public boolean isApp() { return true; }
 
         @JavascriptInterface
+        public boolean smsPermission() {
+            return checkSelfPermission(Manifest.permission.SEND_SMS)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+
+        @JavascriptInterface
+        public void requestSmsPermission() {
+            runOnUiThread(() -> {
+                if (checkSelfPermission(Manifest.permission.SEND_SMS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(
+                            new String[]{Manifest.permission.SEND_SMS}, REQ_SMS);
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void sendSms(final String queueId, final String mobile,
                             final String message) {
             runOnUiThread(() -> doSendSms(queueId, mobile, message));
@@ -294,6 +311,11 @@ public class MainActivity extends Activity {
     }
 
     private void doSendSms(String queueId, String mobile, String message) {
+        if (mobile == null || mobile.trim().isEmpty()
+                || message == null || message.trim().isEmpty()) {
+            report(queueId, false, "मोबाइल नंबर या संदेश खाली है");
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.SEND_SMS)
                 != PackageManager.PERMISSION_GRANTED) {
             pendingId = queueId; pendingMobile = mobile; pendingMessage = message;
@@ -307,7 +329,9 @@ public class MainActivity extends Activity {
             ArrayList<String> parts = sms.divideMessage(message);
             ArrayList<PendingIntent> sentIntents = new ArrayList<>();
             for (int i = 0; i < parts.size(); i++) {
-                Intent intent = new Intent(SMS_SENT).putExtra("queue_id", queueId);
+                Intent intent = new Intent(SMS_SENT)
+                        .setPackage(getPackageName())
+                        .putExtra("queue_id", queueId);
                 int flags = PendingIntent.FLAG_CANCEL_CURRENT
                         | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
                 // Har SMS ka alag request code — ek SMS ka jawab
@@ -354,9 +378,9 @@ public class MainActivity extends Activity {
                 String id = pendingId, mob = pendingMobile, msg = pendingMessage;
                 pendingId = pendingMobile = pendingMessage = null;
                 doSendSms(id, mob, msg);
-            } else {
-                web.reload(); // pending SMS ab apne aap jayenge
             }
+            // Auto SMS band hai — anumati milne par bhi koi SMS
+            // apne aap nahi jayega, sirf button dabane par jayega.
         } else {
             if (pendingId != null) {
                 report(pendingId, false, "SMS की अनुमति नहीं मिली");
@@ -364,8 +388,8 @@ public class MainActivity extends Activity {
             }
             new AlertDialog.Builder(this)
                     .setTitle("SMS की अनुमति")
-                    .setMessage("SMS की अनुमति नहीं मिली, इसलिए फीस/प्रवेश का SMS "
-                            + "SIM से अपने आप नहीं जाएगा। कृपया फ़ोन की सेटिंग्स > ऐप्स > "
+                    .setMessage("SMS की अनुमति नहीं मिली, इसलिए बटन दबाकर भेजा गया SMS भी "
+                            + "SIM से नहीं जाएगा। कृपया फ़ोन की सेटिंग्स > ऐप्स > "
                             + "Tathagata PSC Academy Manage > अनुमतियाँ में SMS चालू कर दीजिए।")
                     .setPositiveButton("समझ गया", null)
                     .show();

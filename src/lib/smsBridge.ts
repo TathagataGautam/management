@@ -33,6 +33,8 @@ import {
 
 export interface AndroidSmsBridge {
   isApp?: () => boolean;
+  smsPermission?: () => boolean;
+  requestSmsPermission?: () => void;
   sendSms: (queueId: string, mobile: string, message: string) => void;
   shareText?: (text: string) => void;
   shareFile?: (base64: string, filename: string, mime: string) => boolean;
@@ -54,6 +56,54 @@ export const AUTO_SMS_KEY = "tpa_auto_sms";
 // purana tick on ho tab bhi nahi chalega. SMS sirf tab jayega
 // jab Tathagata khud button dabakar bhejein.
 export const autoSmsEnabled = (): boolean => false;
+
+/**
+ * Tathagata ka niyam (27 Dec 2026): SMS sirf usi mobile se
+ * jayega jisme Admin login ho. Bhejne se pehle database se
+ * taaza role jaancha jata hai (fail-closed) — Principal/
+ * teacher/staff ke phone se SIM SMS bhi nahi jayega aur
+ * ek-tap SMS bhi nahi; unka SMS kataar me pada rahega aur
+ * Admin login wale mobile se hi niklega.
+ */
+export const canSendSmsFromThisDevice = async (): Promise<boolean> => {
+  try {
+    const { data: auth } = await sb.auth.getUser();
+    const uid = auth?.user?.id;
+    if (!uid) return false;
+    const { data, error } = await sb
+      .from("profiles")
+      .select("role,active")
+      .eq("id", uid)
+      .maybeSingle();
+    if (error || !data) return false;
+    return (
+      data.active === true &&
+      typeof data.role === "string" &&
+      data.role.trim().toLowerCase() === "admin"
+    );
+  } catch {
+    return false;
+  }
+};
+
+/** App me SMS ki anumati mili hai ya nahi (purane app me null). */
+export const smsPermissionGranted = (): boolean | null => {
+  try {
+    return window.AndroidSms?.smsPermission
+      ? Boolean(window.AndroidSms.smsPermission())
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+export const requestSmsPermission = (): void => {
+  try {
+    window.AndroidSms?.requestSmsPermission?.();
+  } catch {
+    // ignore
+  }
+};
 
 /** Kya website Android app ke andar khuli hai (SIM se SMS ja sakta hai)? */
 export const isAndroidApp = (): boolean => {
@@ -178,8 +228,11 @@ const markResult = async (
 export const sendSmsViaApp = async (
   row: SmsQueueRow,
   fromStatuses: string[] = ["pending"]
-): Promise<"sent" | "failed" | "claimed-elsewhere" | "timeout" | "no-app"> => {
+): Promise<
+  "sent" | "failed" | "claimed-elsewhere" | "timeout" | "no-app" | "not-admin"
+> => {
   if (!isAndroidApp()) return "no-app";
+  if (!(await canSendSmsFromThisDevice())) return "not-admin";
   if (!(await claimRow(row.id, fromStatuses, row.updated_at))) return "claimed-elsewhere";
   ensureResultHandler();
   const result = await new Promise<{ ok: boolean; error: string } | null>(
@@ -219,6 +272,7 @@ export const sendSmsOneTap = async (
   row: SmsQueueRow,
   fromStatuses: string[] = ["pending", "failed", "sending"]
 ): Promise<boolean> => {
+  if (!(await canSendSmsFromThisDevice())) return false;
   if (!(await claimRow(row.id, fromStatuses, row.updated_at))) return false;
   const href = `sms:${row.mobile}?&body=${encodeURIComponent(row.message)}`;
   window.location.href = href;

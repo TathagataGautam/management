@@ -68,8 +68,10 @@ import { ACADEMY_INFO } from "../lib/utils";
 import {
   cancelPendingSms,
   isAndroidApp,
+  requestSmsPermission,
   sendSmsOneTap,
   sendSmsViaApp,
+  smsPermissionGranted,
 } from "../lib/smsBridge";
 
 // Saare template (janmadin samet) Settings ke Templates hisse me
@@ -551,9 +553,13 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 ? hi
                   ? "SMS का जवाब नहीं आया। कृपया कुछ देर बाद सूची फिर देखिए — दोबारा भेजने से पहले जाँच लीजिए कि संदेश गया तो नहीं।"
                   : "No reply came back for this SMS. Please check the list again after a while before resending."
-                : hi
-                  ? "यह SMS किसी और जगह से भेजा जा रहा है।"
-                  : "This SMS is already being sent from somewhere else.",
+                : outcome === "not-admin"
+                  ? hi
+                    ? "SMS केवल Admin login वाले मोबाइल से जाएगा।"
+                    : "SMS will go only from the mobile where the Admin is logged in."
+                  : hi
+                    ? "यह SMS किसी और जगह से भेजा जा रहा है।"
+                    : "This SMS is already being sent from somewhere else.",
           { tone: outcome === "sent" ? "success" : "error" }
         );
       } else {
@@ -771,7 +777,14 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
                 : " · Sent with one tap"
             : ""}
         </div>
-        {["pending", "sending", "failed"].includes(row.status) && (
+        {["pending", "sending", "failed"].includes(row.status) && !isAdmin && (
+          <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+            {hi
+              ? "यह SMS केवल Admin login वाले मोबाइल से जाएगा।"
+              : "This SMS will go only from the mobile where the Admin is logged in."}
+          </p>
+        )}
+        {["pending", "sending", "failed"].includes(row.status) && isAdmin && (
           <div className="mt-2 flex flex-wrap gap-2">
             <Button
               size="sm"
@@ -2602,14 +2615,45 @@ export const SettingsView: React.FC<{ initialSub?: string }> = ({
               </StatusText>
             </label>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
-              {inApp
+              {!isAdmin
                 ? hi
-                  ? "आप ऐप में हैं — बटन दबाकर भेजा गया SMS इस फ़ोन के SIM से उसी समय जाएगा। कतार में पड़े पुराने SMS अपने आप नहीं जाएँगे; उन्हें नीचे की सूची से एक-एक करके भेजिए।"
-                  : "You are in the app — an SMS you send with a button will go from this phone's SIM at once. Older pending messages will not go automatically; send them one by one from the list below."
-                : hi
-                  ? "आप ब्राउज़र में हैं — कोई SMS अपने आप नहीं जाएगा। नीचे की सूची से एक बार दबाकर SMS भेज सकते हैं; वहाँ संदेश ऐप खुलेगा और ‘भेजिए’ दबाना होगा।"
-                  : "You are in the browser — no SMS will go automatically. You can send from the list below with one tap; your messaging app will open and you will tap Send there."}
+                  ? "SMS केवल Admin login वाले मोबाइल से जाएगा। यहाँ से भेजा गया संदेश कतार में रहेगा और Admin के मोबाइल से ही निकलेगा।"
+                  : "SMS will go only from the mobile where the Admin is logged in. A message queued here will stay pending and go out only from the Admin's mobile."
+                : inApp
+                  ? hi
+                    ? "आप ऐप में हैं और Admin login है — बटन दबाकर भेजा गया SMS इस फ़ोन के SIM से उसी समय जाएगा। कतार में पड़े पुराने SMS अपने आप नहीं जाएँगे; उन्हें नीचे की सूची से एक-एक करके भेजिए।"
+                    : "You are in the app with the Admin login — an SMS you send with a button will go from this phone's SIM at once. Older pending messages will not go automatically; send them one by one from the list below."
+                  : hi
+                    ? "आप ब्राउज़र में हैं — website से लगाया गया app (PWA) SIM से SMS नहीं भेज सकता। SIM से SMS के लिए नीचे से असली ऐप (APK) उतारकर Admin login कीजिए। ब्राउज़र में नीचे की सूची से एक बार दबाकर संदेश ऐप से भी भेज सकते हैं।"
+                    : "You are in the browser — the app installed from the website (PWA) cannot send SMS from the SIM. For SIM SMS, download the real app (APK) below and log in as Admin. In the browser you can also send from the list below through your messaging app."}
             </p>
+            {isAdmin && !inApp && (
+              <div className="mt-3">
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    window.location.href =
+                      "/Tathagata-PSC-Academy-Manage.apk";
+                  }}
+                >
+                  {hi
+                    ? "SMS वाला ऐप (APK) डाउनलोड कीजिए"
+                    : "Download the SMS app (APK)"}
+                </Button>
+              </div>
+            )}
+            {isAdmin && inApp && smsPermissionGranted() === false && (
+              <div className="mt-3 space-y-2">
+                <p className="text-[11px] text-rose-600 dark:text-rose-400 leading-relaxed">
+                  {hi
+                    ? "इस ऐप को SMS की अनुमति नहीं मिली है, इसलिए SMS SIM से नहीं जाएगा।"
+                    : "This app does not have SMS permission, so SMS will not go from the SIM."}
+                </p>
+                <Button size="sm" onClick={requestSmsPermission}>
+                  {hi ? "SMS की अनुमति दीजिए" : "Allow SMS permission"}
+                </Button>
+              </div>
+            )}
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
               {hi
                 ? `एक SMS में ${SMS_CHAR_LIMIT} अक्षर आते हैं। इससे लंबा संदेश दो या अधिक SMS में जाता है, इसलिए हर संदेश के नीचे अक्षर और SMS की संख्या लिखी है।`
