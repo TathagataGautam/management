@@ -52,9 +52,13 @@ function detectPortalToken(): string | null {
   const fromQuery = (q: string): string | null => {
     const s = q.replace(/^\?/, "").trim();
     if (!s) return null;
-    if (!s.includes("=")) return /^[A-Za-z0-9_-]{16,}$/.test(s) ? s : null;
+    // Naye token 10 akshar ke hain (sms_short_token), purane 32 ke.
+    // Pehle yahan 16+ ki shart thi, isliye naya parent link token
+    // pehchana hi nahi jata tha aur Login khul jata tha (27 Dec fix).
+    if (!s.includes("=")) return /^[A-Za-z0-9_-]{8,64}$/.test(s) ? s : null;
     const params = new URLSearchParams(s);
-    return params.get("token") || params.get("p") || null;
+    const named = params.get("token") || params.get("p");
+    return named && /^[A-Za-z0-9_-]{8,64}$/.test(named) ? named : null;
   };
   // Aam link: /?token — kuchh phone/WhatsApp hash jod dete hain,
   // isliye #/?token aur #token bhi padho.
@@ -62,6 +66,9 @@ function detectPortalToken(): string | null {
   if (direct) return direct;
   const hash = window.location.hash.replace(/^#\/?/, "");
   if (hash.includes("?")) return fromQuery(hash.slice(hash.indexOf("?")));
+  // App ke apne route (#/students, #/settings/...) token nahi hain —
+  // 8 akshar ki nayi shart me ye bhi aa jate, isliye pehle chhodo.
+  if (VALID_IDS.includes(hash.split("/")[0] as AppRoute["id"])) return null;
   return fromQuery(hash);
 }
 
